@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Telinha</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px system-ui, sans-serif; background: #111318; color: #e6e6e6; }
+  button, input { font: inherit; border-radius: 8px; border: 1px solid #333; padding: 8px 12px; }
+  input { background: #1b1e25; color: #fff; }
+  button { background: #2b6cff; color: #fff; border: none; cursor: pointer; }
+  button.secondary { background: #2a2d35; }
+  button:disabled { opacity: .4; cursor: default; }
+  #join { max-width: 340px; margin: 15vh auto; display: flex; flex-direction: column; gap: 10px; }
+  #join h1 { margin: 0 0 8px; }
+  #room { display: none; height: 100vh; flex-direction: column; }
+  header { display: flex; gap: 10px; align-items: center; padding: 10px 14px; background: #181a20; border-bottom: 1px solid #262930; flex-wrap: wrap; }
+  header .grow { flex: 1; }
+  #members { display: flex; gap: 6px; flex-wrap: wrap; font-size: 13px; }
+  .member { padding: 3px 8px; border-radius: 99px; background: #2a2d35; }
+  .member.connected { background: #1d4d2c; }
+  .member.failed { background: #5a1f1f; }
+  #grid { flex: 1; display: grid; gap: 10px; padding: 10px; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); align-content: start; overflow: auto; }
+  .tile { position: relative; background: #000; border-radius: 10px; overflow: hidden; }
+  .tile video { width: 100%; display: block; max-height: 80vh; }
+  .tile span { position: absolute; top: 8px; left: 8px; background: #000a; padding: 2px 8px; border-radius: 6px; font-size: 13px; }
+  #empty { color: #777; padding: 40px; text-align: center; grid-column: 1 / -1; }
+</style>
+</head>
+<body>
+
+<div id="join">
+  <h1>📺 Telinha</h1>
+  <input id="nameInput" placeholder="Seu nome" maxlength="32">
+  <input id="roomInput" placeholder="Nome da sala (use algo difícil de adivinhar)" maxlength="64">
+  <button id="joinBtn">Entrar</button>
+</div>
+
+<div id="room">
+  <header>
+    <strong id="roomLabel"></strong>
+    <div id="members"></div>
+    <div class="grow"></div>
+    <button id="shareBtn">Compartilhar tela</button>
+    <button id="stopBtn" class="secondary" disabled>Parar</button>
+    <button id="copyBtn" class="secondary">Copiar link</button>
+  </header>
+  <div id="grid"><div id="empty">Ninguém compartilhando ainda.</div></div>
+</div>
+
+<script>
+// ---- quality settings ----
+const WIDTH = 1920, HEIGHT = 1080, FPS = 60;
+const MAX_BITRATE = 12_000_000; // 12 Mbps per viewer (uploaded once per viewer!)
+
+const $ = (id) => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+$('roomInput').value = params.get('room') || '';
+$('nameInput').value = localStorage.getItem('telinha-name') || '';
+
+let ws, myId, iceServers;
+let localStream = null;
+const peers = new Map(); // id -> { pc, name, polite, makingOffer, ignoreOffer, senders, streams:Set }
+
+// ---------- UI helpers ----------
+function renderMembers() {
+  $('members').innerHTML = '';
+  for (const [, p] of peers) {
+    const el = document.createElement('span');
+    const st = p.pc.connectionState;
+    el.className = 'member ' + (st === 'connected' ? 'connected' : st === 'failed' ? 'failed' : '');
+    el.textContent = p.name + (st === 'failed' ? ' (falhou)' : '');
+    $('members').appendChild(el);
+  }
+}
+
+function showTile(key, stream, label, isLocal) {
+  if (document.querySelector(`[data-key="${key}"]`)) return;
+  $('empty').style.display = 'none';
+  const tile = document.createElement('div');
+  tile.className = 'tile';
+  tile.dataset.key = key;
+  const v = document.createElement('video');
+  v.autoplay = true; v.playsInline = true; v.controls = !isLocal; v.muted = !!isLocal;
+  v.srcObject = stream;
+  v.ondblclick = () => v.requestFullscreen?.();
+  v.play().catch(() => { v.muted = true; v.play(); }); // autoplay blocked → muted, unmute via controls
+  const s = document.createElement('span');
+  s.textContent = label;
+  tile.append(v, s);
+  $('grid').appendChild(tile);
+}
+
+function removeTile(key) {
+  document.querySelector(`[data-key="${key}"]`)?.remove();
+  if (!document.querySelector('.tile')) $('empty').style.display = '';
+}
+
+// ---------- signaling ----------
+const signal = (to, data) => ws.send(JSON.stringify({ type: 'signal', to, data }));
+
+$('joinBtn').onclick = async () => {
+  const name = $('nameInput').value.trim() || 'anon';
+  const room = $('roomInput').value.trim();
+  if (!room) return $('roomInput').focus();
+  if (!navigator.mediaDevices?.getDisplayMedia) {
+    alert('Este navegador não suporta compartilhamento de tela (precisa de HTTPS ou localhost).');
+  }
+  localStorage.setItem('telinha-name', name);
+  history.replaceState(null, '', '?room=' + encodeURIComponent(room));
+  iceServers = await fetch('/ice').then((r) => r.json());
+
+  ws = new WebSocket(location.origin.replace(/^http/, 'ws'));
+  ws.onopen = () => {
+    ws.send(JSON.stringify({ type: 'join', room, name }));
+    // keepalive so free hosts (Render etc.) don't treat an active room as idle
+    setInterval(() => ws.readyState === 1 && ws.send('{"type":"ping"}'), 4 * 60 * 1000);
+  };
+  ws.onclose = () => { $('roomLabel').textContent = room + ' — desconectado (recarregue)'; };
+  ws.onmessage = async ({ data }) => {
+    const msg = JSON.parse(data);
+    if (msg.type === 'full') alert('Sala cheia.');
+    if (msg.type === 'welcome') {
+      myId = Number(msg.id);
+      $('join').style.display = 'none';
+      $('room').style.display = 'flex';
+      $('roomLabel').textContent = room;
+      msg.peers.forEach((p) => createPeer(p.id, p.name));
+    }
+    if (msg.type === 'peer-joined') createPeer(msg.id, msg.name);
+    if (msg.type === 'peer-left') closePeer(msg.id);
+    if (msg.type === 'signal') onSignal(msg.from, msg.data);
+  };
+};
+
+$('copyBtn').onclick = () => navigator.clipboard.writeText(location.href);
+
+// ---------- WebRTC (perfect negotiation pattern) ----------
+function createPeer(id, name) {
+  const pc = new RTCPeerConnection({ iceServers });
+  const peer = { pc, name, polite: myId > Number(id), makingOffer: false, ignoreOffer: false, senders: [], streams: new Set() };
+  peers.set(id, peer);
+
+  pc.onnegotiationneeded = async () => {
+    try {
+      peer.makingOffer = true;
+      await pc.setLocalDescription();
+      signal(id, { description: pc.localDescription });
+    } catch (e) { console.error(e); } finally { peer.makingOffer = false; }
+  };
+  pc.onicecandidate = ({ candidate }) => candidate && signal(id, { candidate });
+  pc.onconnectionstatechange = () => { renderMembers(); if (pc.connectionState === 'failed') pc.restartIce(); };
+  pc.ontrack = ({ streams: [stream] }) => {
+    if (!stream) return;
+    peer.streams.add(stream.id);
+    showTile(stream.id, stream, name);
+    stream.onremovetrack = () => { if (!stream.getTracks().length) removeTile(stream.id); };
+  };
+
+  if (localStream) addLocalTracks(peer);
+  renderMembers();
+}
+
+function closePeer(id) {
+  const p = peers.get(id);
+  if (!p) return;
+  p.streams.forEach(removeTile);
+  p.pc.close();
+  peers.delete(id);
+  renderMembers();
+}
+
+async function onSignal(from, data) {
+  const peer = peers.get(from);
+  if (!peer) return;
+  const { pc } = peer;
+  try {
+    if (data.stopped) {
+      peer.streams.forEach(removeTile);
+      peer.streams.clear();
+    } else if (data.description) {
+      const offerCollision = data.description.type === 'offer' && (peer.makingOffer || pc.signalingState !== 'stable');
+      peer.ignoreOffer = !peer.polite && offerCollision;
+      if (peer.ignoreOffer) return;
+      // ask for stereo, high-bitrate Opus (default is mono-ish ~32 kbps, bad for game/music audio)
+      const sdp = data.description.sdp.replace(/(a=fmtp:\d+ [^\r\n]*useinbandfec=1)/g,
+        '$1;stereo=1;sprop-stereo=1;maxaveragebitrate=256000');
+      await pc.setRemoteDescription({ type: data.description.type, sdp });
+      if (data.description.type === 'offer') {
+        await pc.setLocalDescription();
+        signal(from, { description: pc.localDescription });
+      }
+    } else if (data.candidate) {
+      try { await pc.addIceCandidate(data.candidate); } catch (e) { if (!peer.ignoreOffer) throw e; }
+    }
+  } catch (e) { console.error(e); }
+}
+
+// ---------- screen sharing ----------
+function addLocalTracks(peer) {
+  peer.senders = localStream.getTracks().map((track) => {
+    const isVideo = track.kind === 'video';
+    const { sender } = peer.pc.addTransceiver(track, {
+      direction: 'sendonly',
+      streams: [localStream],
+      sendEncodings: isVideo
+        ? [{ maxBitrate: MAX_BITRATE, maxFramerate: FPS, scaleResolutionDownBy: 1 }]
+        : [{ maxBitrate: 256_000 }],
+    });
+    if (isVideo) {
+      // when bandwidth gets tight, drop resolution before framerate
+      const p = sender.getParameters();
+      p.degradationPreference = 'maintain-framerate';
+      sender.setParameters(p).catch(() => {});
+    }
+    return sender;
+  });
+}
+
+$('shareBtn').onclick = async () => {
+  try {
+    localStream = await navigator.mediaDevices.getDisplayMedia({
+      video: { width: { ideal: WIDTH }, height: { ideal: HEIGHT }, frameRate: { ideal: FPS, max: FPS } },
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+      systemAudio: 'include',
+    });
+  } catch { return; } // user cancelled
+  const [video] = localStream.getVideoTracks();
+  video.contentHint = 'motion'; // favour smooth framerate (games/video); use 'detail' for text
+  video.onended = stopShare;    // browser's own "Stop sharing" button
+  showTile(localStream.id, localStream, 'Você', true);
+  peers.forEach(addLocalTracks);
+  $('shareBtn').disabled = true;
+  $('stopBtn').disabled = false;
+};
+
+function stopShare() {
+  if (!localStream) return;
+  for (const [id, p] of peers) {
+    p.senders.forEach((s) => { try { p.pc.removeTrack(s); } catch {} });
+    p.senders = [];
+    signal(id, { stopped: true });
+  }
+  localStream.getTracks().forEach((t) => t.stop());
+  removeTile(localStream.id);
+  localStream = null;
+  $('shareBtn').disabled = false;
+  $('stopBtn').disabled = true;
+}
+$('stopBtn').onclick = stopShare;
+</script>
+</body>
+</html>
