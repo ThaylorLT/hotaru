@@ -1,75 +1,188 @@
 <!DOCTYPE html>
-<html lang="pt-BR">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Telinha</title>
 <style>
-  * { box-sizing: border-box; }
-  body { margin: 0; font: 15px system-ui, sans-serif; background: #111318; color: #e6e6e6; }
-  button, input { font: inherit; border-radius: 8px; border: 1px solid #333; padding: 8px 12px; }
-  input { background: #1b1e25; color: #fff; }
-  button { background: #2b6cff; color: #fff; border: none; cursor: pointer; }
-  button.secondary { background: #2a2d35; }
-  button:disabled { opacity: .4; cursor: default; }
-  #join { max-width: 340px; margin: 15vh auto; display: flex; flex-direction: column; gap: 10px; }
-  #join h1 { margin: 0 0 8px; }
-  #join small { color: #888; font-size: 12px; }
-  #room { display: none; height: 100vh; flex-direction: column; }
-  header { display: flex; gap: 10px; align-items: center; padding: 10px 14px; background: #181a20; border-bottom: 1px solid #262930; flex-wrap: wrap; }
-  header .grow { flex: 1; }
-  #members { display: flex; gap: 6px; flex-wrap: wrap; font-size: 13px; }
-  .member { padding: 3px 8px; border-radius: 99px; background: #2a2d35; }
-  .member.connected { background: #1d4d2c; }
-  .member.failed { background: #5a1f1f; }
-  #main { flex: 1; display: flex; min-height: 0; }
-  #grid { flex: 1; display: grid; gap: 10px; padding: 10px; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); align-content: start; overflow: auto; }
-  #chat { width: 320px; display: flex; flex-direction: column; background: #15171c; border-left: 1px solid #262930; }
-  #messages { flex: 1; overflow-y: auto; padding: 10px 12px; font-size: 14px; line-height: 1.4; }
-  .msg { margin: 0 0 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .msg time { color: #6b6f78; font-size: 12px; margin-right: 6px; }
-  .msg b { color: #8ab4ff; font-weight: 600; }
-  .msg.me b { color: #7fd6b0; }
-  .msg.sys { color: #7a7e87; font-style: italic; font-size: 13px; }
-  .msg a { color: #8ab4ff; }
-  #chatForm input { width: 100%; border: none; border-top: 1px solid #262930; border-radius: 0; padding: 12px; background: #1b1e25; }
-  @media (max-width: 800px) {
-    #main { flex-direction: column; }
-    #chat { width: auto; height: 40vh; border-left: none; border-top: 1px solid #262930; }
+  :root, [data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #1f2023; --panel: #26272b; --panel2: #2e2f34; --hover: #383a40; --line: #393a40;
+    --text: #d9dadd; --dim: #8b8e96; --accent: #3d74c9; --accent-hover: #4682dc;
+    --field: #18191c; --stage: #141518; --name: #7aa7e8; --name-me: #7fcf9f;
+    --ok: #4caf6a; --warn: #d6a035; --bad: #d0533f;
   }
-  .tile { position: relative; background: #000; border-radius: 10px; overflow: hidden; }
-  .tile video { width: 100%; display: block; max-height: 80vh; }
-  .tile span { position: absolute; top: 8px; left: 8px; background: #000a; padding: 2px 8px; border-radius: 6px; font-size: 13px; }
-  #empty { color: #777; padding: 40px; text-align: center; grid-column: 1 / -1; }
+  [data-theme="light"] {
+    color-scheme: light;
+    --bg: #f4f4f5; --panel: #e8e8ea; --panel2: #dcdce0; --hover: #d2d2d7; --line: #c5c5cb;
+    --text: #1f2024; --dim: #696b72; --accent: #2f6bc4; --accent-hover: #2a5fae;
+    --field: #ffffff; --stage: #d7d7dc; --name: #2a5ca8; --name-me: #23824c;
+    --ok: #2f9a52; --warn: #b8821c; --bad: #c0412d;
+  }
+  :root { font: 13px/1.35 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--text); }
+  button, input { font: inherit; color: inherit; }
+  button { background: var(--panel2); border: 1px solid var(--line); border-radius: 2px; padding: 4px 10px; cursor: pointer; }
+  button:hover { background: var(--hover); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.primary:hover { background: var(--accent-hover); }
+  .icon-btn { display: inline-flex; background: none; border: none; padding: 2px; color: var(--dim); }
+  .icon-btn:hover { background: none; color: var(--text); }
+  input { background: var(--field); border: 1px solid var(--line); border-radius: 2px; padding: 5px 8px; outline: none; }
+  input:focus { border-color: var(--accent); }
+  .ic { width: 14px; height: 14px; flex: none; vertical-align: -2px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+  /* join dialog */
+  #join { width: 320px; margin: 18vh auto 0; background: var(--panel); border: 1px solid var(--line); }
+  #join .title { display: flex; align-items: center; gap: 6px; padding: 5px 6px 5px 10px; background: var(--panel2); border-bottom: 1px solid var(--line); font-weight: 600; }
+  #join .title > .ic { width: 16px; height: 16px; color: var(--accent); }
+  #join .title .icon-btn { margin-left: auto; }
+  #join .body { padding: 12px; display: flex; flex-direction: column; gap: 6px; }
+  #join label { color: var(--dim); font-size: 12px; margin-top: 2px; }
+  #join button.primary { margin-top: 6px; }
+  #join small { color: var(--dim); font-size: 12px; }
+  #roomInfo .ic { color: var(--dim); margin-left: 4px; }
+
+  /* main window */
+  #app { display: none; height: 100%; grid-template-columns: 220px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) 22px; }
+  #side { background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+  #roomLabel { padding: 7px 10px; font-weight: 600; border-bottom: 1px solid var(--line); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #roomLabel .ic { color: var(--dim); margin-right: 4px; }
+  .section { padding: 8px 10px 3px; color: var(--dim); font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; }
+  #members { flex: 1; overflow-y: auto; }
+  .member { display: flex; align-items: center; gap: 7px; height: 22px; padding: 0 10px 0 14px; white-space: nowrap; }
+  .member:hover { background: var(--panel2); }
+  .member .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); flex: none; }
+  .member.connected .dot { background: var(--ok); }
+  .member.failed .dot { background: var(--bad); }
+  .member .name { overflow: hidden; text-overflow: ellipsis; }
+  .member .tag { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; color: var(--dim); font-size: 11px; }
+  .member .tag .ic { width: 13px; height: 13px; }
+  #controls { padding: 8px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 5px; }
+
+  #center { display: flex; flex-direction: column; min-height: 0; }
+  #tabs { display: flex; flex: none; height: 25px; background: var(--panel); border-bottom: 1px solid var(--line); overflow-x: auto; }
+  .tab { padding: 0 12px; line-height: 24px; border-right: 1px solid var(--line); cursor: pointer; white-space: nowrap; color: var(--dim); user-select: none; }
+  .tab:hover { color: var(--text); }
+  .tab.active { background: var(--bg); color: var(--text); box-shadow: inset 0 2px var(--accent); }
+
+  /* streams: each tile is a grid cell; the frame inside keeps the video's real aspect ratio */
+  #stage { flex: 1; min-height: 60px; display: grid; gap: 6px; padding: 6px; background: var(--stage); }
+  #stage.single .tile:not(.focus) { display: none; }
+  #empty { color: var(--dim); align-self: center; justify-self: center; }
+  .tile { position: relative; min-width: 0; min-height: 0; container-type: size; display: grid; place-items: center; }
+  .frame { position: relative; aspect-ratio: var(--ar, 1.7778); width: min(100cqw, calc(100cqh * var(--ar, 1.7778))); background: #000; }
+  .frame video { width: 100%; height: 100%; display: block; object-fit: contain; }
+  .label { position: absolute; top: 6px; left: 6px; padding: 1px 6px; background: #000a; color: #fff; font-size: 12px; pointer-events: none; }
+  .controls { position: absolute; left: 0; right: 0; bottom: 0; display: flex; align-items: center; gap: 8px; padding: 14px 10px 7px;
+              background: linear-gradient(transparent, #000b); color: #fff; opacity: 0; transition: opacity .15s; }
+  .frame:hover .controls, .controls:focus-within { opacity: 1; }
+  .tile.idle .controls { opacity: 0; }
+  .tile.idle { cursor: none; }
+  .controls button { display: inline-flex; background: none; border: none; padding: 2px; color: #fff; opacity: .85; }
+  .controls button:hover { background: none; opacity: 1; }
+  .controls .ic { width: 17px; height: 17px; }
+  .controls input[type="range"] { width: 90px; accent-color: #fff; }
+  .controls .grow { flex: 1; }
+  .tile:fullscreen { background: #000; }
+
+  #splitter { flex: none; height: 5px; cursor: row-resize; background: var(--panel); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+  #splitter:hover { background: var(--panel2); }
+
+  /* chat: left-aligned. First line of a run: time + name + text.
+     Following lines: text aligned under the first one; their time appears on hover, in the time column. */
+  #chat { flex: none; height: 240px; min-height: 60px; display: flex; flex-direction: column; }
+  #messages { flex: 1; overflow-y: auto; padding: 3px 0 6px; }
+  .msg { display: flex; align-items: baseline; padding: 1px 12px 1px 10px; }
+  .msg:not(.cont) { margin-top: 4px; }
+  .msg:hover { background: var(--panel); }
+  .msg time { color: var(--dim); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .msg .lead { flex: none; width: 38px; }
+  .msg.cont .lead { opacity: 0; }
+  .msg.cont:hover .lead { opacity: 1; }
+  .msg .who { flex: none; max-width: 180px; margin-right: 7px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .msg .who b { color: var(--name); font-weight: 600; }
+  .msg.me .who b { color: var(--name-me); }
+  .msg.cont .who b { visibility: hidden; }
+  .msg .text { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .msg.sys .text { color: var(--dim); font-style: italic; }
+  .msg a { color: var(--name); }
+  #chatForm { padding: 5px 6px; border-top: 1px solid var(--line); background: var(--panel); }
+  #chatInput { width: 100%; }
+
+  #status { grid-column: 1 / -1; display: flex; gap: 16px; align-items: center; padding: 0 4px 0 10px; background: var(--panel); border-top: 1px solid var(--line); color: var(--dim); font-size: 12px; white-space: nowrap; overflow: hidden; }
+  #status span { display: inline-flex; align-items: center; gap: 5px; }
+  #status .grow { flex: 1; }
+  #stShare .ic { color: var(--ok); }
+
+  @media (max-width: 800px) {
+    #app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) 22px; }
+    #side { border-right: none; border-bottom: 1px solid var(--line); }
+    #members { max-height: 88px; }
+    #controls { flex-direction: row; flex-wrap: wrap; }
+    #chat { height: 200px; }
+  }
 </style>
+<script>
+  // pick the theme before first paint (saved choice, else follow the system)
+  document.documentElement.dataset.theme = localStorage.getItem('telinha-theme')
+    || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+</script>
 </head>
 <body>
+<svg style="display:none" aria-hidden="true">
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+  <symbol id="i-screen" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8M12 16v4"/></symbol>
+  <symbol id="i-speaker" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></symbol>
+  <symbol id="i-speaker-off" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="m16 9 6 6m0-6-6 6"/></symbol>
+  <symbol id="i-maximize" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+  <symbol id="i-minimize" viewBox="0 0 24 24"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></symbol>
+</svg>
 
 <div id="join">
-  <h1>📺 Telinha</h1>
-  <input id="nameInput" placeholder="Seu nome" maxlength="32">
-  <input id="roomInput" placeholder="Nome da sala (opcional)" maxlength="32">
-  <div id="roomInfo" style="display:none">Sala: <strong id="roomInfoLabel"></strong> 🔒</div>
-  <button id="joinBtn">Criar sala</button>
-  <small id="joinHint">Cria uma sala nova com link criptografado. Quem tem o link entra, então mande só pros seus amigos.</small>
+  <div class="title"><svg class="ic"><use href="#i-screen"/></svg>Telinha<button class="icon-btn theme-btn"></button></div>
+  <div class="body">
+    <label for="nameInput">Your name</label>
+    <input id="nameInput" maxlength="32">
+    <label for="roomInput" id="roomInputLabel">Room name (optional)</label>
+    <input id="roomInput" maxlength="32">
+    <div id="roomInfo" style="display:none">Room: <strong id="roomInfoLabel"></strong><svg class="ic"><use href="#i-lock"/></svg></div>
+    <button id="joinBtn" class="primary">Create room</button>
+    <small id="joinHint">Creates a new room with an encrypted link. Anyone with the link can join, so only share it with friends.</small>
+  </div>
 </div>
 
-<div id="room">
-  <header>
-    <strong id="roomLabel"></strong>
+<div id="app">
+  <aside id="side">
+    <div id="roomLabel"><svg class="ic"><use href="#i-lock"/></svg><span id="roomName"></span></div>
+    <div class="section">In this room</div>
     <div id="members"></div>
-    <div class="grow"></div>
-    <button id="shareBtn">Compartilhar tela</button>
-    <button id="stopBtn" class="secondary" disabled>Parar</button>
-    <button id="copyBtn" class="secondary">Copiar link</button>
-  </header>
-  <div id="main">
-    <div id="grid"><div id="empty">Ninguém compartilhando ainda.</div></div>
-    <aside id="chat">
+    <div id="controls">
+      <button id="shareBtn" class="primary">Share screen</button>
+      <button id="stopBtn" style="display:none">Stop sharing</button>
+      <button id="copyBtn">Copy room link</button>
+    </div>
+  </aside>
+  <main id="center">
+    <div id="tabs"></div>
+    <div id="stage"><div id="empty">Nobody is sharing yet.</div></div>
+    <div id="splitter" title="Drag to resize"></div>
+    <section id="chat">
       <div id="messages"></div>
-      <form id="chatForm"><input id="chatInput" placeholder="Mensagem" maxlength="2000" autocomplete="off"></form>
-    </aside>
-  </div>
+      <form id="chatForm"><input id="chatInput" placeholder="Message" maxlength="2000" autocomplete="off"></form>
+    </section>
+  </main>
+  <footer id="status">
+    <span title="Video, audio and messages can only be read by people in this room"><svg class="ic"><use href="#i-lock"/></svg>End-to-end encrypted</span>
+    <span id="stConn"></span>
+    <span class="grow"></span>
+    <span id="stShare"></span>
+    <button class="icon-btn theme-btn"></button>
+  </footer>
 </div>
 
 <script>
@@ -138,50 +251,215 @@ $('nameInput').value = localStorage.getItem('telinha-name') || '';
 const linked = parseFragment(location.hash);
 if (linked) {
   $('roomInput').style.display = 'none';
+  $('roomInputLabel').style.display = 'none';
   $('roomInfo').style.display = '';
-  $('roomInfoLabel').textContent = linked.label || 'sem nome';
-  $('joinBtn').textContent = 'Entrar';
-  $('joinHint').textContent = 'O link é a chave da sala: quem tem o link entra. Não compartilhe fora do grupo.';
+  $('roomInfoLabel').textContent = linked.label || 'unnamed';
+  $('joinBtn').textContent = 'Join';
+  $('joinHint').textContent = 'The link is the key to this room: anyone who has it can join. Keep it within the group.';
+}
+for (const el of [$('nameInput'), $('roomInput')]) {
+  el.addEventListener('keydown', (e) => { if (e.key === 'Enter') $('joinBtn').click(); });
 }
 
 let ws, myId, myName, iceServers;
 let localStream = null;
-const peers = new Map(); // id -> { pc, name, polite, makingOffer, ignoreOffer, senders, streams:Set }
+const peers = new Map(); // id -> { pc, dc, name, polite, makingOffer, ignoreOffer, senders, streams:Set, relay }
 
-// ---------- UI helpers ----------
+// ---------- sidebar & status bar ----------
+function icon(name, title) {
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('class', 'ic');
+  if (title) { const t = document.createElementNS(NS, 'title'); t.textContent = title; svg.append(t); }
+  const use = document.createElementNS(NS, 'use');
+  use.setAttribute('href', '#i-' + name);
+  svg.append(use);
+  return svg;
+}
+
+function memberRow(name, cls, tag) {
+  const el = document.createElement('div');
+  el.className = 'member ' + cls;
+  const dot = document.createElement('span'); dot.className = 'dot';
+  const n = document.createElement('span'); n.className = 'name'; n.textContent = name;
+  const t = document.createElement('span'); t.className = 'tag';
+  if (tag.sharing) t.append(icon('screen', 'Sharing their screen'));
+  if (tag.text) t.append(tag.text);
+  el.append(dot, n, t);
+  return el;
+}
+
 function renderMembers() {
-  $('members').innerHTML = '';
-  for (const [, p] of peers) {
-    const el = document.createElement('span');
+  const box = $('members');
+  box.replaceChildren(memberRow(`${myName} (you)`, 'self connected', { sharing: !!localStream }));
+  let ok = 0, relayed = 0;
+  for (const p of peers.values()) {
     const st = p.pc.connectionState;
-    el.className = 'member ' + (st === 'connected' ? 'connected' : st === 'failed' ? 'failed' : '');
-    el.textContent = p.name + (st === 'failed' ? ' (falhou)' : '');
-    $('members').appendChild(el);
+    if (st === 'connected') ok++;
+    if (p.relay) relayed++;
+    const cls = st === 'connected' ? 'connected' : st === 'failed' ? 'failed' : 'connecting';
+    const text = [p.relay && 'relay', st === 'failed' && 'failed'].filter(Boolean).join(' · ');
+    box.append(memberRow(p.name, cls, { sharing: p.streams.size > 0, text }));
   }
+  $('stConn').textContent = `${peers.size + 1} in room · ${ok}/${peers.size} connected` + (relayed ? ` · ${relayed} via relay` : '');
+  $('stShare').replaceChildren(...(localStream ? [icon('screen'), 'Sharing your screen'] : []));
+}
+
+// Which connections go through the TURN relay (shown as "relay" in the sidebar)
+async function pollRelay() {
+  for (const p of peers.values()) {
+    if (p.pc.connectionState !== 'connected') continue;
+    const stats = await p.pc.getStats();
+    let pair;
+    stats.forEach((r) => {
+      if (r.type === 'transport' && r.selectedCandidatePairId) pair = stats.get(r.selectedCandidatePairId);
+    });
+    if (!pair) stats.forEach((r) => { if (r.type === 'candidate-pair' && (r.selected || (r.nominated && r.state === 'succeeded'))) pair = r; });
+    p.relay = !!pair && [pair.localCandidateId, pair.remoteCandidateId].some((cid) => stats.get(cid)?.candidateType === 'relay');
+  }
+  renderMembers();
+}
+
+// ---------- stage: stream tiles + tabs ----------
+let focus = null; // key of the stream shown alone, or null = all of them
+
+function layout() {
+  const stage = $('stage');
+  const tiles = [...stage.querySelectorAll('.tile')];
+  if (focus && !tiles.some((t) => t.dataset.key === focus)) focus = null;
+  $('empty').style.display = tiles.length ? 'none' : '';
+  stage.classList.toggle('single', !!focus);
+  tiles.forEach((t) => t.classList.toggle('focus', t.dataset.key === focus));
+  const n = focus ? 1 : Math.max(tiles.length, 1);
+  const cols = n <= 1 ? 1 : n <= 4 ? 2 : 3;
+  stage.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+  stage.style.gridTemplateRows = `repeat(${Math.ceil(n / cols)}, minmax(0, 1fr))`;
+
+  const tab = (label, key) => {
+    const t = document.createElement('div');
+    t.className = 'tab' + (focus === key ? ' active' : '');
+    t.textContent = label;
+    t.onclick = () => { focus = key; layout(); };
+    return t;
+  };
+  $('tabs').replaceChildren(tab(`All (${tiles.length})`, null),
+    ...tiles.map((t) => tab(t.querySelector('.label').textContent, t.dataset.key)));
 }
 
 function showTile(key, stream, label, isLocal, peerId = 'me') {
   if (document.querySelector(`[data-key="${key}"]`)) return;
-  $('empty').style.display = 'none';
   const tile = document.createElement('div');
   tile.className = 'tile';
   tile.dataset.key = key;
   tile.dataset.peer = peerId;
+  const frame = document.createElement('div');
+  frame.className = 'frame';
+
   const v = document.createElement('video');
-  v.autoplay = true; v.playsInline = true; v.controls = !isLocal; v.muted = !!isLocal;
+  v.autoplay = true; v.playsInline = true; v.muted = !!isLocal;
   v.srcObject = stream;
-  v.ondblclick = () => v.requestFullscreen?.();
-  v.play().catch(() => { v.muted = true; v.play(); }); // autoplay blocked → muted, unmute via controls
-  const s = document.createElement('span');
-  s.textContent = label;
-  tile.append(v, s);
-  $('grid').appendChild(tile);
+  const fit = () => { if (v.videoWidth) tile.style.setProperty('--ar', (v.videoWidth / v.videoHeight).toFixed(4)); };
+  v.addEventListener('loadedmetadata', fit);
+  v.addEventListener('resize', fit); // sharer switched windows / resolution
+
+  const name = document.createElement('span');
+  name.className = 'label';
+  name.textContent = label;
+
+  const bar = document.createElement('div');
+  bar.className = 'controls';
+  const button = (ic, title, onclick) => {
+    const b = document.createElement('button');
+    b.title = title; b.onclick = onclick; b.append(icon(ic));
+    return b;
+  };
+  if (!isLocal) {
+    const vol = Object.assign(document.createElement('input'), { type: 'range', min: 0, max: 1, step: 0.05, title: 'Volume' });
+    const muteBtn = button('speaker', 'Mute', () => { v.muted = !v.muted; if (!v.muted && v.volume === 0) v.volume = 0.5; });
+    const sync = () => {
+      const silent = v.muted || v.volume === 0;
+      muteBtn.replaceChildren(icon(silent ? 'speaker-off' : 'speaker'));
+      muteBtn.title = silent ? 'Unmute' : 'Mute';
+      vol.value = silent ? 0 : v.volume;
+    };
+    vol.oninput = () => { v.volume = Number(vol.value); v.muted = v.volume === 0; };
+    v.onvolumechange = sync;
+    bar.append(muteBtn, vol);
+    v.play().catch(() => { v.muted = true; v.play(); }); // autoplay blocked → start muted, unmute from the bar
+    sync();
+  } else {
+    v.play().catch(() => {});
+  }
+  const grow = document.createElement('span');
+  grow.className = 'grow';
+  bar.append(grow, button('maximize', 'Fullscreen', () => toggleFullscreen(tile)));
+
+  frame.append(v, name, bar);
+  tile.append(frame);
+  tile.ondblclick = (e) => { if (!e.target.closest('.controls')) toggleFullscreen(tile); };
+  let idle;
+  tile.onmousemove = () => { // hide the bar and cursor after a moment without movement
+    tile.classList.remove('idle');
+    clearTimeout(idle);
+    idle = setTimeout(() => tile.classList.add('idle'), 2500);
+  };
+  $('stage').appendChild(tile);
+  layout();
 }
+
+function toggleFullscreen(tile) {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else tile.requestFullscreen?.();
+}
+document.addEventListener('fullscreenchange', () => {
+  for (const t of document.querySelectorAll('.tile')) {
+    const full = document.fullscreenElement === t;
+    const b = t.querySelector('.controls button:last-child');
+    b.replaceChildren(icon(full ? 'minimize' : 'maximize'));
+    b.title = full ? 'Exit fullscreen' : 'Fullscreen';
+  }
+});
 
 function removeTile(key) {
   document.querySelector(`[data-key="${key}"]`)?.remove();
-  if (!document.querySelector('.tile')) $('empty').style.display = '';
+  layout();
 }
+
+// ---------- theme ----------
+function setTheme(theme, save) {
+  document.documentElement.dataset.theme = theme;
+  if (save) localStorage.setItem('telinha-theme', theme);
+  for (const b of document.querySelectorAll('.theme-btn')) {
+    b.replaceChildren(icon(theme === 'dark' ? 'sun' : 'moon'));
+    b.title = theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme';
+  }
+}
+for (const b of document.querySelectorAll('.theme-btn')) {
+  b.onclick = () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark', true);
+}
+matchMedia('(prefers-color-scheme: light)').addEventListener('change', (e) => {
+  if (!localStorage.getItem('telinha-theme')) setTheme(e.matches ? 'light' : 'dark');
+});
+setTheme(document.documentElement.dataset.theme);
+
+// ---------- chat/stage splitter ----------
+const savedChatH = Number(localStorage.getItem('telinha-chat-h'));
+if (savedChatH) $('chat').style.height = savedChatH + 'px';
+$('splitter').onpointerdown = (e) => {
+  e.preventDefault();
+  const startY = e.clientY, startH = $('chat').offsetHeight;
+  const move = (ev) => {
+    const h = Math.max(60, Math.min(window.innerHeight - 160, startH - (ev.clientY - startY)));
+    $('chat').style.height = h + 'px';
+  };
+  const up = () => {
+    removeEventListener('pointermove', move);
+    removeEventListener('pointerup', up);
+    localStorage.setItem('telinha-chat-h', $('chat').offsetHeight);
+  };
+  addEventListener('pointermove', move);
+  addEventListener('pointerup', up);
+};
 
 // ---------- signaling (encrypted) ----------
 // Encryption is async, so sends and receives each go through a queue to keep their order
@@ -195,11 +473,11 @@ function signal(to, data) {
 }
 
 $('joinBtn').onclick = async () => {
-  if (!window.isSecureContext) return alert('O Telinha precisa de HTTPS (ou localhost).');
+  if (!window.isSecureContext) return alert('Telinha needs HTTPS (or localhost).');
   myName = $('nameInput').value.trim() || 'anon';
   localStorage.setItem('telinha-name', myName);
   const frag = linked ? linked.frag : newFragment($('roomInput').value.trim());
-  roomLabel = parseFragment(frag).label || 'sala';
+  roomLabel = parseFragment(frag).label || 'room';
   history.replaceState(null, '', location.pathname + '#' + frag);
   await deriveRoom(frag);
   iceServers = await fetch('/ice').then((r) => r.json());
@@ -210,7 +488,7 @@ $('joinBtn').onclick = async () => {
     // keepalive so free hosts (Render etc.) don't treat an active room as idle
     setInterval(() => ws.readyState === 1 && ws.send('{"type":"ping"}'), 4 * 60 * 1000);
   };
-  ws.onclose = () => { $('roomLabel').textContent = roomLabel + ' — desconectado (recarregue)'; };
+  ws.onclose = () => { $('roomName').textContent = roomLabel + ' (disconnected, reload)'; $('stConn').textContent = 'Disconnected from server'; };
   ws.onmessage = ({ data }) => {
     const msg = JSON.parse(data);
     recvQueue = recvQueue.then(() => onServerMessage(msg)).catch(console.error);
@@ -218,13 +496,14 @@ $('joinBtn').onclick = async () => {
 };
 
 async function onServerMessage(msg) {
-  if (msg.type === 'full') alert('Sala cheia.');
+  if (msg.type === 'full') alert('This room is full.');
   if (msg.type === 'welcome') {
     myId = msg.id;
     $('join').style.display = 'none';
-    $('room').style.display = 'flex';
-    $('roomLabel').textContent = '🔒 ' + roomLabel;
-    addSystem('Você entrou. Vídeo, áudio e mensagens são criptografados ponta a ponta.');
+    $('app').style.display = 'grid';
+    setInterval(pollRelay, 5000);
+    $('roomName').textContent = roomLabel;
+    addSystem('You joined. Video, audio and messages are end-to-end encrypted.');
     for (const id of msg.peers) { createPeer(id, true); signal(id, { hello: { name: myName } }); }
   }
   if (msg.type === 'peer-joined') {
@@ -233,7 +512,7 @@ async function onServerMessage(msg) {
   }
   if (msg.type === 'peer-left') {
     const p = peers.get(msg.id);
-    if (p && p.name !== '…') addSystem(`${p.name} saiu`);
+    if (p && p.name !== '…') addSystem(`${p.name} left`);
     closePeer(msg.id);
   }
   if (msg.type === 'signal') {
@@ -244,7 +523,11 @@ async function onServerMessage(msg) {
   }
 }
 
-$('copyBtn').onclick = () => navigator.clipboard.writeText(location.href);
+$('copyBtn').onclick = async () => {
+  await navigator.clipboard.writeText(location.href);
+  $('copyBtn').textContent = 'Link copied';
+  setTimeout(() => { $('copyBtn').textContent = 'Copy room link'; }, 1500);
+};
 
 // ---------- WebRTC (perfect negotiation pattern) ----------
 // The newcomer is the "initiator": it opens the chat channel and makes the first offer.
@@ -267,9 +550,16 @@ function createPeer(id, initiator) {
   pc.onconnectionstatechange = () => { renderMembers(); if (pc.connectionState === 'failed') pc.restartIce(); };
   pc.ontrack = ({ streams: [stream] }) => {
     if (!stream) return;
+    if (!peer.streams.has(stream.id)) addSystem(`${peer.name} started sharing`);
     peer.streams.add(stream.id);
     showTile(stream.id, stream, peer.name, false, id);
-    stream.onremovetrack = () => { if (!stream.getTracks().length) removeTile(stream.id); };
+    renderMembers();
+    stream.onremovetrack = () => {
+      if (stream.getTracks().length) return;
+      peer.streams.delete(stream.id);
+      removeTile(stream.id);
+      renderMembers();
+    };
   };
 
   if (initiator) setupChannel(peer, pc.createDataChannel('chat'));
@@ -308,12 +598,14 @@ async function onSignal(from, data) {
   try {
     if (data.hello) {
       peer.name = String(data.hello.name || 'anon').slice(0, 32);
-      if (peer.isNew) { addSystem(`${peer.name} entrou`); peer.isNew = false; }
-      document.querySelectorAll(`.tile[data-peer="${from}"] span`).forEach((s) => { s.textContent = peer.name; });
+      if (peer.isNew) { addSystem(`${peer.name} joined`); peer.isNew = false; }
+      document.querySelectorAll(`.tile[data-peer="${from}"] .label`).forEach((s) => { s.textContent = peer.name; });
       renderMembers();
+      layout();
     } else if (data.stopped) {
       peer.streams.forEach(removeTile);
       peer.streams.clear();
+      renderMembers();
     } else if (data.description) {
       const offerCollision = data.description.type === 'offer' && (peer.makingOffer || pc.signalingState !== 'stable');
       peer.ignoreOffer = !peer.polite && offerCollision;
@@ -358,7 +650,7 @@ function addLocalTracks(peer) {
 }
 
 $('shareBtn').onclick = async () => {
-  if (!navigator.mediaDevices?.getDisplayMedia) return alert('Este navegador não suporta compartilhar tela.');
+  if (!navigator.mediaDevices?.getDisplayMedia) return alert("This browser can't share its screen.");
   try {
     localStream = await navigator.mediaDevices.getDisplayMedia({
       video: { width: { ideal: WIDTH }, height: { ideal: HEIGHT }, frameRate: { ideal: FPS, max: FPS } },
@@ -369,10 +661,11 @@ $('shareBtn').onclick = async () => {
   const [video] = localStream.getVideoTracks();
   video.contentHint = 'motion'; // favour smooth framerate (games/video); use 'detail' for text
   video.onended = stopShare;    // browser's own "Stop sharing" button
-  showTile(localStream.id, localStream, 'Você', true);
+  showTile(localStream.id, localStream, 'You', true);
   peers.forEach((p) => { if (!p.deferTracks) addLocalTracks(p); });
-  $('shareBtn').disabled = true;
-  $('stopBtn').disabled = false;
+  $('shareBtn').style.display = 'none';
+  $('stopBtn').style.display = '';
+  renderMembers();
 };
 
 function stopShare() {
@@ -385,8 +678,9 @@ function stopShare() {
   localStream.getTracks().forEach((t) => t.stop());
   removeTile(localStream.id);
   localStream = null;
-  $('shareBtn').disabled = false;
-  $('stopBtn').disabled = true;
+  $('shareBtn').style.display = '';
+  $('stopBtn').style.display = 'none';
+  renderMembers();
 }
 $('stopBtn').onclick = stopShare;
 
@@ -404,21 +698,43 @@ const dcSend = (peer, obj) => { if (peer.dc?.readyState === 'open') peer.dc.send
 function messageEl(m) {
   const el = document.createElement('div');
   el.className = 'msg' + (m.sys ? ' sys' : '') + (myIds.has(m.id) ? ' me' : '');
-  const t = document.createElement('time');
-  t.textContent = new Date(m.ts).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-  el.append(t);
-  if (m.sys) { el.append(m.text); return el; }
+  const d = new Date(m.ts);
+  const stamp = (cls) => {
+    const t = document.createElement('time');
+    t.className = cls;
+    t.textContent = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+    t.title = d.toLocaleString();
+    return t;
+  };
+  const text = document.createElement('span');
+  text.className = 'text';
+  if (m.sys) {
+    text.textContent = m.text;
+    el.append(stamp('lead'), text);
+    return el;
+  }
+  // on continuation lines the name is invisible but still takes its space, so the text stays aligned
+  const who = document.createElement('span');
+  who.className = 'who';
   const b = document.createElement('b');
   b.textContent = m.name;
-  el.append(b, ' ');
+  who.append(b);
   for (const part of m.text.split(/(https?:\/\/\S+)/g)) { // text nodes only, links built safely
     if (/^https?:\/\//.test(part)) {
       const a = document.createElement('a');
       Object.assign(a, { href: part, textContent: part, target: '_blank', rel: 'noopener noreferrer' });
-      el.append(a);
-    } else if (part) el.append(part);
+      text.append(a);
+    } else if (part) text.append(part);
   }
+  el.append(stamp('lead'), who, text);
   return el;
+}
+
+// consecutive messages from the same person (within 5 min) show the name only once
+const sameRun = (prev, m) => !!prev && !prev.sys && !m.sys && prev.name === m.name && m.ts - prev.ts < 5 * 60_000;
+function regroup(i) {
+  const box = $('messages');
+  for (const j of [i, i + 1]) box.children[j]?.classList.toggle('cont', sameRun(chatLog[j - 1], chatLog[j]));
 }
 
 function insertMessage(msg) {
@@ -428,7 +744,12 @@ function insertMessage(msg) {
   while (i > 0 && chatLog[i - 1].ts > msg.ts) i--;
   chatLog.splice(i, 0, msg);
   box.insertBefore(messageEl(msg), box.children[i] || null);
-  if (chatLog.length > MAX_HISTORY) { seenIds.delete(chatLog.shift().id); box.firstChild.remove(); }
+  regroup(i);
+  if (chatLog.length > MAX_HISTORY) {
+    seenIds.delete(chatLog.shift().id);
+    box.firstChild.remove();
+    regroup(0);
+  }
   if (atBottom || myIds.has(msg.id)) box.scrollTop = box.scrollHeight;
 }
 
@@ -462,6 +783,7 @@ $('chatForm').onsubmit = (e) => {
   addChat(m);
   for (const p of peers.values()) dcSend(p, { type: 'chat', ...m });
 };
+layout();
 </script>
 </body>
 </html>

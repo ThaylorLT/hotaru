@@ -41,15 +41,15 @@ async function openPage(browser, url, name, roomName) {
   await page.$eval('#nameInput', (e, n) => { e.value = n; }, name);
   if (roomName) await page.type('#roomInput', roomName);
   await page.click('#joinBtn');
-  await page.waitForSelector('#room', { visible: true, timeout: 5000 });
+  await page.waitForSelector('#app', { visible: true, timeout: 5000 });
   return page;
 }
 
 const click = async (p, sel) => { await p.bringToFront(); await p.$eval(sel, (e) => e.click()); };
-const members = (p) => p.$$eval('.member', (els) => els.map((e) => `${e.textContent}:${e.className}`));
+const members = (p) => p.$$eval('.member:not(.self)', (els) => els.map((e) => `${e.textContent}:${e.className}`));
 const tiles = (p) => p.$$eval('.tile', (els) => els.map((t) => {
   const v = t.querySelector('video');
-  return { label: t.querySelector('span').textContent, w: v.videoWidth, audio: v.srcObject?.getAudioTracks().length || 0, local: v.muted && !v.controls };
+  return { label: t.querySelector('.label').textContent, w: v.videoWidth, audio: v.srcObject?.getAudioTracks().length || 0, local: t.dataset.peer === 'me' };
 }));
 
 (async () => {
@@ -85,6 +85,18 @@ const tiles = (p) => p.$$eval('.tile', (els) => els.map((t) => {
     check('Suélen receives Lucas stream with video', remote && remote.w > 0, JSON.stringify(tb));
     check('…with audio track', remote && remote.audio === 1);
     check('…labelled with Lucas', remote && remote.label === 'Lucas');
+    const ui = await b.evaluate(async () => {
+      const tile = document.querySelector('.tile:not([data-peer="me"])');
+      const v = tile.querySelector('video');
+      const mute = tile.querySelector('.controls button');
+      const before = v.muted; mute.click(); await new Promise((r) => setTimeout(r, 50));
+      const after = v.muted; mute.click();
+      return { ar: tile.style.getPropertyValue('--ar'), slider: !!tile.querySelector('.controls input[type=range]'),
+               nativeControls: v.controls, toggled: before !== after, fsBtn: !!tile.querySelector('.controls button:last-child') };
+    });
+    check('player: custom controls (mute, volume, fullscreen), no native bar', ui.slider && ui.fsBtn && !ui.nativeControls, JSON.stringify(ui));
+    check('player: mute button toggles audio', ui.toggled);
+    check('player: frame uses the real aspect ratio', Math.abs(Number(ui.ar) - 640 / 360) < 0.01, ui.ar);
     check('peers connected (green)', (await members(b)).some((m) => m.includes('connected')));
 
     // 4. Both share at the same time (offer collision / perfect negotiation through the encrypted queue)
@@ -115,7 +127,23 @@ const tiles = (p) => p.$$eval('.tile', (els) => els.map((t) => {
     await sleep(800);
     const ma1 = await msgs(a);
     check('chat: order preserved on both sides', ma1.map((m) => m.name).join() === 'Lucas,Suélen', JSON.stringify(ma1.map((m) => m.name)));
-    check('chat: system message when someone joins', (await a.$$eval('#messages .sys', (els) => els.map((e) => e.textContent))).some((t) => t.includes('Suélen entrou')));
+    await say(b, 'segunda linha');
+    await sleep(500);
+    const grouping = await a.$$eval('#messages .msg:not(.sys)', (els) => els.map((e) => e.classList.contains('cont')));
+    check('chat: same-author run shows the name once', grouping.join() === 'false,false,true', JSON.stringify(grouping));
+    const times = await a.evaluate(() => {
+      const [first, , cont] = document.querySelectorAll('#messages .msg:not(.sys)');
+      const vis = (el) => getComputedStyle(el).visibility !== 'hidden' && getComputedStyle(el).opacity !== '0';
+      const rect = (el) => el.getBoundingClientRect().left;
+      const prevText = cont.previousElementSibling.querySelector('.text');
+      return { firstLead: vis(first.querySelector('.lead')), contLead: vis(cont.querySelector('.lead')),
+               title: !!cont.querySelector('.lead').title,
+               aligned: Math.abs(rect(cont.querySelector('.text')) - rect(prevText)) < 0.5,
+               leftEdge: Math.round(rect(first.querySelector('.lead')) - rect(document.getElementById('messages'))) };
+    });
+    check('chat: first line shows time, continuation time only on hover', times.firstLead && !times.contLead && times.title, JSON.stringify(times));
+    check('chat: continuation text aligned with the line above, rows start at the left edge', times.aligned && times.leftEdge <= 12, JSON.stringify(times));
+    check('chat: system message when someone joins', (await a.$$eval('#messages .sys', (els) => els.map((e) => e.textContent))).some((t) => t.includes('Suélen joined')));
 
     // 7. Late joiner gets history (from both peers, deduplicated)
     await click(a, '#shareBtn'); // Lucas is already sharing when Pedro arrives
@@ -123,15 +151,23 @@ const tiles = (p) => p.$$eval('.tile', (els) => els.map((t) => {
     const late = await until(async () => (await tiles(p3)).find((t) => t.label === 'Lucas' && t.w > 0));
     check('newcomer sees a stream that was already running', !!late, late ? '' : JSON.stringify({ tiles: await tiles(p3), p: await dcStates(p3) }));
     await click(a, '#stopBtn');
-    await until(async () => (await msgs(p3)).length >= 2);
+    await until(async () => (await msgs(p3)).length >= 3);
     const mp = await msgs(p3);
-    check('chat: late joiner gets history once', mp.map((m) => m.name).join() === 'Lucas,Suélen', JSON.stringify(mp.map((m) => m.name)));
+    check('chat: late joiner gets history once', mp.map((m) => m.name).join() === 'Lucas,Suélen,Suélen', JSON.stringify(mp.map((m) => m.name)));
     await say(p3, 'cheguei');
-    const ok = await until(async () => (await msgs(a)).length === 3 && (await msgs(b)).length === 3);
+    const ok = await until(async () => (await msgs(a)).length === 4 && (await msgs(b)).length === 4);
     check('chat: late joiner message reaches everyone', ok, ok ? '' : JSON.stringify({ a: await dcStates(a), b: await dcStates(b), p: await dcStates(p3), bmsgs: (await msgs(b)).map((m) => m.name) }));
     await p3.close();
     await sleep(1000);
-    check('chat: system message when someone leaves', (await a.$$eval('#messages .sys', (els) => els.map((e) => e.textContent))).some((t) => t.includes('Pedro saiu')));
+    check('chat: system message when someone leaves', (await a.$$eval('#messages .sys', (els) => els.map((e) => e.textContent))).some((t) => t.includes('Pedro left')));
+
+    // Theme toggle
+    const theme = await a.evaluate(() => {
+      const before = document.documentElement.dataset.theme;
+      document.querySelector('#status .theme-btn').click();
+      return { before, after: document.documentElement.dataset.theme, saved: localStorage.getItem('telinha-theme') };
+    });
+    check('theme toggle flips and is remembered', theme.before !== theme.after && theme.saved === theme.after, JSON.stringify(theme));
 
     // 8. Tampered ciphertext is rejected
     const tamper = await b.evaluate(async () => {
