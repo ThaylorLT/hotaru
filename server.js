@@ -8,22 +8,39 @@ const { WebSocketServer } = require('ws');
 const PORT = process.env.PORT || 3000;
 const MAX_PER_ROOM = 8;
 
-// Optional TURN relay for friends behind strict NAT/CGNAT
-const iceServers = [{ urls: 'stun:stun.l.google.com:19302' }];
-if (process.env.TURN_URL) {
-  iceServers.push({
-    urls: process.env.TURN_URL,
-    username: process.env.TURN_USER,
-    credential: process.env.TURN_PASS,
-  });
+// TURN relay for when a direct connection fails (strict NAT/CGNAT).
+// Uses Cloudflare TURN if CF_TURN_KEY_ID + CF_TURN_TOKEN are set (1000 GB/month free).
+const STUN_ONLY = [{ urls: 'stun:stun.cloudflare.com:3478' }, { urls: 'stun:stun.l.google.com:19302' }];
+let cached = null, cachedAt = 0;
+
+async function getIceServers() {
+  const { CF_TURN_KEY_ID: keyId, CF_TURN_TOKEN: token } = process.env;
+  if (!keyId || !token) return STUN_ONLY;
+  if (cached && Date.now() - cachedAt < 12 * 3600 * 1000) return cached; // creds last 24h
+  try {
+    const r = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${keyId}/credentials/generate-ice-servers`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ttl: 86400 }),
+    });
+    if (!r.ok) throw new Error(`Cloudflare TURN HTTP ${r.status}`);
+    const { iceServers } = await r.json();
+    // browsers block port 53, drop those URLs
+    for (const s of iceServers) s.urls = [].concat(s.urls).filter((u) => !/:53\b/.test(u));
+    cached = iceServers; cachedAt = Date.now();
+    return cached;
+  } catch (e) {
+    console.error('TURN credentials failed, using STUN only:', e.message);
+    return STUN_ONLY;
+  }
 }
 
 const html = fs.readFileSync(path.join(__dirname, 'index.html'));
 
-const server = http.createServer((req, res) => {
+const server = http.createServer(async (req, res) => {
   if (req.url === '/ice') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    return res.end(JSON.stringify(iceServers));
+    return res.end(JSON.stringify(await getIceServers()));
   }
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
   res.end(html);
