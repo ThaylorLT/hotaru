@@ -14,17 +14,25 @@ const STUN_ONLY = [{ urls: 'stun:stun.cloudflare.com:3478' }, { urls: 'stun:stun
 let cached = null, cachedAt = 0;
 
 async function getIceServers() {
-  const { CF_TURN_KEY_ID: keyId, CF_TURN_TOKEN: token } = process.env;
-  if (!keyId || !token) return STUN_ONLY;
+  const { CF_TURN_KEY_ID: keyId, CF_TURN_TOKEN: token, METERED_URL } = process.env;
+  if (!(keyId && token) && !METERED_URL) return STUN_ONLY;
   if (cached && Date.now() - cachedAt < 12 * 3600 * 1000) return cached; // creds last 24h
   try {
-    const r = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${keyId}/credentials/generate-ice-servers`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ttl: 86400 }),
-    });
-    if (!r.ok) throw new Error(`Cloudflare TURN HTTP ${r.status}`);
-    const { iceServers } = await r.json();
+    let iceServers;
+    if (keyId && token) {
+      const r = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${keyId}/credentials/generate-ice-servers`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ttl: 86400 }),
+      });
+      if (!r.ok) throw new Error(`Cloudflare TURN HTTP ${r.status}`);
+      ({ iceServers } = await r.json());
+    } else {
+      // Metered / Open Relay: https://<app>.metered.live/api/v1/turn/credentials?apiKey=...
+      const r = await fetch(METERED_URL);
+      if (!r.ok) throw new Error(`Metered TURN HTTP ${r.status}`);
+      iceServers = await r.json();
+    }
     // browsers block port 53, drop those URLs
     for (const s of iceServers) s.urls = [].concat(s.urls).filter((u) => !/:53\b/.test(u));
     cached = iceServers; cachedAt = Date.now();
@@ -46,8 +54,10 @@ const server = http.createServer(async (req, res) => {
   res.end(html);
 });
 
-const wss = new WebSocketServer({ server });
-const rooms = new Map(); // roomName -> Map(id -> { ws, name })
+// The server is deliberately dumb: rooms are opaque ids derived from the secret link,
+// and signal payloads are AES-GCM ciphertext it can't read. It never sees names, the link or SDP.
+const wss = new WebSocketServer({ server, maxPayload: 128 * 1024 });
+const rooms = new Map(); // roomId -> Map(peerId -> ws)
 let nextId = 1;
 
 const send = (ws, obj) => ws.readyState === 1 && ws.send(JSON.stringify(obj));
@@ -61,22 +71,22 @@ wss.on('connection', (ws) => {
     try { msg = JSON.parse(raw); } catch { return; }
 
     if (msg.type === 'join' && !room) {
-      const roomName = String(msg.room || '').slice(0, 64);
-      if (!roomName) return;
-      if (!rooms.has(roomName)) rooms.set(roomName, new Map());
-      const peers = rooms.get(roomName);
+      const roomId = String(msg.room || '');
+      if (!/^[0-9a-f]{32}$/.test(roomId)) return ws.close(); // old clients / garbage
+      if (!rooms.has(roomId)) rooms.set(roomId, new Map());
+      const peers = rooms.get(roomId);
       if (peers.size >= MAX_PER_ROOM) { send(ws, { type: 'full' }); return ws.close(); }
 
-      room = roomName;
+      room = roomId;
       id = String(nextId++);
-      const name = String(msg.name || 'anon').slice(0, 32);
-      send(ws, { type: 'welcome', id, peers: [...peers].map(([pid, p]) => ({ id: pid, name: p.name })) });
-      for (const p of peers.values()) send(p.ws, { type: 'peer-joined', id, name });
-      peers.set(id, { ws, name });
-      console.log(`[${room}] ${name} joined (${peers.size} in room)`);
+      send(ws, { type: 'welcome', id, peers: [...peers.keys()] });
+      for (const peerWs of peers.values()) send(peerWs, { type: 'peer-joined', id });
+      peers.set(id, ws);
+      console.log(`[room ${room.slice(0, 6)}] peer ${id} joined (${peers.size} in room)`);
     } else if (msg.type === 'signal' && room) {
+      if (typeof msg.data !== 'string') return;
       const target = rooms.get(room)?.get(String(msg.to));
-      if (target) send(target.ws, { type: 'signal', from: id, data: msg.data });
+      if (target) send(target, { type: 'signal', from: id, data: msg.data });
     }
   });
 
@@ -84,7 +94,7 @@ wss.on('connection', (ws) => {
     if (!room) return;
     const peers = rooms.get(room);
     if (!peers?.delete(id)) return;
-    for (const p of peers.values()) send(p.ws, { type: 'peer-left', id });
+    for (const peerWs of peers.values()) send(peerWs, { type: 'peer-left', id });
     if (peers.size === 0) rooms.delete(room);
   });
 });

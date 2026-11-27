@@ -14,6 +14,7 @@
   button:disabled { opacity: .4; cursor: default; }
   #join { max-width: 340px; margin: 15vh auto; display: flex; flex-direction: column; gap: 10px; }
   #join h1 { margin: 0 0 8px; }
+  #join small { color: #888; font-size: 12px; }
   #room { display: none; height: 100vh; flex-direction: column; }
   header { display: flex; gap: 10px; align-items: center; padding: 10px 14px; background: #181a20; border-bottom: 1px solid #262930; flex-wrap: wrap; }
   header .grow { flex: 1; }
@@ -33,8 +34,10 @@
 <div id="join">
   <h1>📺 Telinha</h1>
   <input id="nameInput" placeholder="Seu nome" maxlength="32">
-  <input id="roomInput" placeholder="Nome da sala (use algo difícil de adivinhar)" maxlength="64">
-  <button id="joinBtn">Entrar</button>
+  <input id="roomInput" placeholder="Nome da sala (opcional)" maxlength="32">
+  <div id="roomInfo" style="display:none">Sala: <strong id="roomInfoLabel"></strong> 🔒</div>
+  <button id="joinBtn">Criar sala</button>
+  <small id="joinHint">Cria uma sala nova com link criptografado. Quem tem o link entra, então mande só pros seus amigos.</small>
 </div>
 
 <div id="room">
@@ -55,11 +58,73 @@ const WIDTH = 1920, HEIGHT = 1080, FPS = 60;
 const MAX_BITRATE = 12_000_000; // 12 Mbps per viewer (uploaded once per viewer!)
 
 const $ = (id) => document.getElementById(id);
-const params = new URLSearchParams(location.search);
-$('roomInput').value = params.get('room') || '';
-$('nameInput').value = localStorage.getItem('telinha-name') || '';
 
-let ws, myId, iceServers;
+// ---------- room link & encryption (see PROTOCOL.md) ----------
+// Link: https://host/#<label>.<secret> — the part after # is never sent to the server.
+// Both the room id (sent to the server) and the AES key are derived from it with HKDF-SHA256,
+// so the server only ever sees an opaque id and ciphertext it can't read or forge.
+const te = new TextEncoder(), td = new TextDecoder();
+let roomId, roomKey, roomLabel;
+
+function toB64(u8) {
+  let s = '';
+  for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+const fromB64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+const b64url = (u8) => toB64(u8).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+function parseFragment(hash) {
+  const frag = decodeURIComponent(hash.replace(/^#/, ''));
+  const i = frag.lastIndexOf('.');
+  if (!/^[A-Za-z0-9_-]{22,}$/.test(frag.slice(i + 1))) return null;
+  return { frag, label: i > 0 ? frag.slice(0, i) : '' };
+}
+
+function newFragment(label) {
+  const slug = label.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 32);
+  const secret = b64url(crypto.getRandomValues(new Uint8Array(16))); // 128-bit random
+  return slug ? `${slug}.${secret}` : secret;
+}
+
+async function deriveRoom(frag) {
+  const ikm = await crypto.subtle.importKey('raw', te.encode(frag), 'HKDF', false, ['deriveKey', 'deriveBits']);
+  const hkdf = (info) => ({ name: 'HKDF', hash: 'SHA-256', salt: te.encode('telinha-v1'), info: te.encode(info) });
+  const id = new Uint8Array(await crypto.subtle.deriveBits(hkdf('room-id'), ikm, 128));
+  roomId = [...id].map((b) => b.toString(16).padStart(2, '0')).join('');
+  roomKey = await crypto.subtle.deriveKey(hkdf('signal-key'), ikm, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+
+// AES-256-GCM. The additional data ties each message to this room, its sender and its receiver.
+const aad = (from, to) => te.encode(`${roomId}|${from}|${to}`);
+async function seal(obj, from, to) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv, additionalData: aad(from, to) }, roomKey, te.encode(JSON.stringify(obj))));
+  const out = new Uint8Array(12 + ct.length);
+  out.set(iv); out.set(ct, 12);
+  return toB64(out);
+}
+async function unseal(b64, from, to) {
+  const buf = fromB64(b64);
+  const pt = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: buf.subarray(0, 12), additionalData: aad(from, to) }, roomKey, buf.subarray(12));
+  return JSON.parse(td.decode(pt));
+}
+
+// ---------- join screen ----------
+$('nameInput').value = localStorage.getItem('telinha-name') || '';
+const linked = parseFragment(location.hash);
+if (linked) {
+  $('roomInput').style.display = 'none';
+  $('roomInfo').style.display = '';
+  $('roomInfoLabel').textContent = linked.label || 'sem nome';
+  $('joinBtn').textContent = 'Entrar';
+  $('joinHint').textContent = 'O link é a chave da sala: quem tem o link entra. Não compartilhe fora do grupo.';
+}
+
+let ws, myId, myName, iceServers;
 let localStream = null;
 const peers = new Map(); // id -> { pc, name, polite, makingOffer, ignoreOffer, senders, streams:Set }
 
@@ -75,12 +140,13 @@ function renderMembers() {
   }
 }
 
-function showTile(key, stream, label, isLocal) {
+function showTile(key, stream, label, isLocal, peerId = 'me') {
   if (document.querySelector(`[data-key="${key}"]`)) return;
   $('empty').style.display = 'none';
   const tile = document.createElement('div');
   tile.className = 'tile';
   tile.dataset.key = key;
+  tile.dataset.peer = peerId;
   const v = document.createElement('video');
   v.autoplay = true; v.playsInline = true; v.controls = !isLocal; v.muted = !!isLocal;
   v.srcObject = stream;
@@ -97,49 +163,66 @@ function removeTile(key) {
   if (!document.querySelector('.tile')) $('empty').style.display = '';
 }
 
-// ---------- signaling ----------
-const signal = (to, data) => ws.send(JSON.stringify({ type: 'signal', to, data }));
+// ---------- signaling (encrypted) ----------
+// Encryption is async, so sends and receives each go through a queue to keep their order
+// (an ICE candidate must never overtake the offer it belongs to).
+let sendQueue = Promise.resolve(), recvQueue = Promise.resolve();
+
+function signal(to, data) {
+  sendQueue = sendQueue
+    .then(async () => ws.send(JSON.stringify({ type: 'signal', to, data: await seal(data, myId, to) })))
+    .catch(console.error);
+}
 
 $('joinBtn').onclick = async () => {
-  const name = $('nameInput').value.trim() || 'anon';
-  const room = $('roomInput').value.trim();
-  if (!room) return $('roomInput').focus();
-  if (!navigator.mediaDevices?.getDisplayMedia) {
-    alert('Este navegador não suporta compartilhamento de tela (precisa de HTTPS ou localhost).');
-  }
-  localStorage.setItem('telinha-name', name);
-  history.replaceState(null, '', '?room=' + encodeURIComponent(room));
+  if (!window.isSecureContext) return alert('O Telinha precisa de HTTPS (ou localhost).');
+  myName = $('nameInput').value.trim() || 'anon';
+  localStorage.setItem('telinha-name', myName);
+  const frag = linked ? linked.frag : newFragment($('roomInput').value.trim());
+  roomLabel = parseFragment(frag).label || 'sala';
+  history.replaceState(null, '', location.pathname + '#' + frag);
+  await deriveRoom(frag);
   iceServers = await fetch('/ice').then((r) => r.json());
 
   ws = new WebSocket(location.origin.replace(/^http/, 'ws'));
   ws.onopen = () => {
-    ws.send(JSON.stringify({ type: 'join', room, name }));
+    ws.send(JSON.stringify({ type: 'join', room: roomId }));
     // keepalive so free hosts (Render etc.) don't treat an active room as idle
     setInterval(() => ws.readyState === 1 && ws.send('{"type":"ping"}'), 4 * 60 * 1000);
   };
-  ws.onclose = () => { $('roomLabel').textContent = room + ' — desconectado (recarregue)'; };
-  ws.onmessage = async ({ data }) => {
+  ws.onclose = () => { $('roomLabel').textContent = roomLabel + ' — desconectado (recarregue)'; };
+  ws.onmessage = ({ data }) => {
     const msg = JSON.parse(data);
-    if (msg.type === 'full') alert('Sala cheia.');
-    if (msg.type === 'welcome') {
-      myId = Number(msg.id);
-      $('join').style.display = 'none';
-      $('room').style.display = 'flex';
-      $('roomLabel').textContent = room;
-      msg.peers.forEach((p) => createPeer(p.id, p.name));
-    }
-    if (msg.type === 'peer-joined') createPeer(msg.id, msg.name);
-    if (msg.type === 'peer-left') closePeer(msg.id);
-    if (msg.type === 'signal') onSignal(msg.from, msg.data);
+    recvQueue = recvQueue.then(() => onServerMessage(msg)).catch(console.error);
   };
 };
+
+async function onServerMessage(msg) {
+  if (msg.type === 'full') alert('Sala cheia.');
+  if (msg.type === 'welcome') {
+    myId = msg.id;
+    $('join').style.display = 'none';
+    $('room').style.display = 'flex';
+    $('roomLabel').textContent = '🔒 ' + roomLabel;
+    for (const id of msg.peers) { createPeer(id); signal(id, { hello: { name: myName } }); }
+  }
+  if (msg.type === 'peer-joined') { createPeer(msg.id); signal(msg.id, { hello: { name: myName } }); }
+  if (msg.type === 'peer-left') closePeer(msg.id);
+  if (msg.type === 'signal') {
+    let data;
+    try { data = await unseal(msg.data, msg.from, myId); }
+    catch { return console.warn('Discarded a message that failed decryption, from', msg.from); }
+    await onSignal(msg.from, data);
+  }
+}
 
 $('copyBtn').onclick = () => navigator.clipboard.writeText(location.href);
 
 // ---------- WebRTC (perfect negotiation pattern) ----------
-function createPeer(id, name) {
+function createPeer(id) {
   const pc = new RTCPeerConnection({ iceServers });
-  const peer = { pc, name, polite: myId > Number(id), makingOffer: false, ignoreOffer: false, senders: [], streams: new Set() };
+  // name arrives in the encrypted "hello" — the server never sees it
+  const peer = { pc, name: '…', polite: Number(myId) > Number(id), makingOffer: false, ignoreOffer: false, senders: [], streams: new Set() };
   peers.set(id, peer);
 
   pc.onnegotiationneeded = async () => {
@@ -154,7 +237,7 @@ function createPeer(id, name) {
   pc.ontrack = ({ streams: [stream] }) => {
     if (!stream) return;
     peer.streams.add(stream.id);
-    showTile(stream.id, stream, name);
+    showTile(stream.id, stream, peer.name, false, id);
     stream.onremovetrack = () => { if (!stream.getTracks().length) removeTile(stream.id); };
   };
 
@@ -176,7 +259,11 @@ async function onSignal(from, data) {
   if (!peer) return;
   const { pc } = peer;
   try {
-    if (data.stopped) {
+    if (data.hello) {
+      peer.name = String(data.hello.name || 'anon').slice(0, 32);
+      document.querySelectorAll(`.tile[data-peer="${from}"] span`).forEach((s) => { s.textContent = peer.name; });
+      renderMembers();
+    } else if (data.stopped) {
       peer.streams.forEach(removeTile);
       peer.streams.clear();
     } else if (data.description) {
@@ -219,6 +306,7 @@ function addLocalTracks(peer) {
 }
 
 $('shareBtn').onclick = async () => {
+  if (!navigator.mediaDevices?.getDisplayMedia) return alert('Este navegador não suporta compartilhar tela.');
   try {
     localStream = await navigator.mediaDevices.getDisplayMedia({
       video: { width: { ideal: WIDTH }, height: { ideal: HEIGHT }, frameRate: { ideal: FPS, max: FPS } },

@@ -1,0 +1,72 @@
+# Telinha protocol (v1)
+
+Every client (browser, and later the native Rust app) must follow this exactly to interoperate.
+
+## Room link
+
+```
+https://<host>/#<label>.<secret>
+```
+
+- `secret`: 16 random bytes, base64url without padding (22 chars).
+- `label`: optional human name, `[a-z0-9-]{0,32}`. If empty, the fragment is just `<secret>`.
+- The whole fragment (`label.secret`, URL-decoded) is the **room secret** (`frag`).
+- The fragment is never sent to the server (browsers don't send `#...`).
+
+## Key derivation
+
+HKDF-SHA256 with `ikm = UTF-8(frag)`, `salt = UTF-8("telinha-v1")`:
+
+| Output | `info` | Length |
+|---|---|---|
+| `roomId` | `"room-id"` | 16 bytes, sent as 32 lowercase hex chars |
+| `key` | `"signal-key"` | 32 bytes, AES-256-GCM key |
+
+## Server messages (WebSocket, JSON text frames)
+
+Client → server:
+- `{"type":"join","room":"<roomId>"}`: once, first message.
+- `{"type":"signal","to":"<peerId>","data":"<sealed>"}`
+- `{"type":"ping"}`: keepalive every 4 min (ignored by server).
+
+Server → client:
+- `{"type":"welcome","id":"<myId>","peers":["<peerId>", ...]}`
+- `{"type":"peer-joined","id":"<peerId>"}`
+- `{"type":"peer-left","id":"<peerId>"}`
+- `{"type":"signal","from":"<peerId>","data":"<sealed>"}`
+- `{"type":"full"}`: room has 8 peers, connection closed.
+
+Peer ids are decimal strings assigned by the server.
+
+## Sealed payloads
+
+```
+sealed = base64( iv[12] || AES-256-GCM(key, iv, plaintext, aad) )   // ciphertext includes the 16-byte tag
+aad    = UTF-8("<roomId>|<fromId>|<toId>")
+plaintext = UTF-8(JSON)
+```
+
+Drop any message that fails to decrypt.
+
+Messages must be sent and processed **in order** per connection (encryption is async in browsers, so clients queue).
+
+## Payload types (plaintext JSON)
+
+| Payload | Meaning |
+|---|---|
+| `{"hello":{"name":"Lucas"}}` | Sent to every peer on `welcome` (to existing peers) and on `peer-joined` (to the newcomer). |
+| `{"description":{"type":"offer"\|"answer","sdp":"..."}}` | WebRTC SDP. |
+| `{"candidate":{...RTCIceCandidateInit}}` | Trickle ICE candidate. |
+| `{"stopped":true}` | Sender stopped sharing; remove its tiles. |
+
+## WebRTC
+
+- One `RTCPeerConnection` per pair (mesh), ICE servers from `GET /ice`.
+- Perfect negotiation: the peer with the **numerically higher id is polite**.
+- Media is sent `sendonly` per shared track; receivers render whatever arrives.
+- Receivers add `stereo=1;sprop-stereo=1;maxaveragebitrate=256000` to Opus `fmtp` lines of incoming SDP.
+
+## Security notes
+
+- The server sees only `roomId`, peer ids, timing, sizes and IPs. It cannot read names, SDP or candidates, and it can't forge them, so it can't swap DTLS fingerprints to man-in-the-middle the media. Media and data channels are therefore end-to-end encrypted (DTLS-SRTP) between peers.
+- Anyone holding the link is a full member. Rotate by creating a new room.
