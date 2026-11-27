@@ -10,6 +10,9 @@ const PORT = 3200;
 const BASE = `http://localhost:${PORT}/`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
+// poll until fn() is truthy (or timeout) instead of guessing sleep lengths
+const until = async (fn, ms = 10000) => { const end = Date.now() + ms; let v; while (Date.now() < end) { if ((v = await fn())) return v; await sleep(200); } return v; };
+const dcStates = (p) => p.evaluate(() => [...peers.entries()].map(([id, x]) => `${id}:${x.name}:${x.pc.connectionState}/${x.dc?.readyState}`));
 const check = (name, ok, extra = '') => { results.push([name, ok]); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name} ${extra}`); };
 
 // Fake screen: animated canvas + 440 Hz tone, so we test real media flowing over WebRTC
@@ -72,6 +75,7 @@ const tiles = (p) => p.$$eval('.tile', (els) => els.map((t) => {
     const ma = await members(a), mb = await members(b);
     check('Lucas sees Suélen (name via encrypted hello)', ma.some((m) => m.startsWith('Suélen')), JSON.stringify(ma));
     check('Suélen sees Lucas', mb.some((m) => m.startsWith('Lucas')), JSON.stringify(mb));
+    check('connected before anyone shares', mb.some((m) => m.includes('connected')), JSON.stringify(mb));
 
     // 3. Lucas shares → Suélen gets video + audio
     await click(a, '#shareBtn');
@@ -97,7 +101,39 @@ const tiles = (p) => p.$$eval('.tile', (els) => els.map((t) => {
     await sleep(1500);
     check('stop removes tile for viewer', !(await tiles(b)).some((t) => t.label === 'Lucas'));
 
-    // 6. Tampered ciphertext is rejected
+    // 6. Chat
+    const say = async (p, text) => { await p.$eval('#chatInput', (e, t) => { e.value = t; }, text); await p.$eval('#chatForm', (f) => f.requestSubmit()); };
+    const msgs = (p) => p.$$eval('#messages .msg:not(.sys)', (els) => els.map((e) => ({
+      name: e.querySelector('b').textContent, text: e.textContent, links: [...e.querySelectorAll('a')].map((a) => a.href), bold: e.querySelectorAll('b').length })));
+    await say(a, 'oi gente <b>x</b> https://example.com/a?b=1');
+    await sleep(800);
+    const mb1 = await msgs(b);
+    check('chat: Suélen gets Lucas message', mb1.length === 1 && mb1[0].name === 'Lucas', JSON.stringify(mb1));
+    check('chat: link is clickable', mb1[0]?.links[0] === 'https://example.com/a?b=1');
+    check('chat: HTML shown as text, not rendered', mb1[0]?.bold === 1 && mb1[0]?.text.includes('<b>x</b>'));
+    await say(b, 'bora');
+    await sleep(800);
+    const ma1 = await msgs(a);
+    check('chat: order preserved on both sides', ma1.map((m) => m.name).join() === 'Lucas,Suélen', JSON.stringify(ma1.map((m) => m.name)));
+    check('chat: system message when someone joins', (await a.$$eval('#messages .sys', (els) => els.map((e) => e.textContent))).some((t) => t.includes('Suélen entrou')));
+
+    // 7. Late joiner gets history (from both peers, deduplicated)
+    await click(a, '#shareBtn'); // Lucas is already sharing when Pedro arrives
+    const p3 = await openPage(browser, link, 'Pedro');
+    const late = await until(async () => (await tiles(p3)).find((t) => t.label === 'Lucas' && t.w > 0));
+    check('newcomer sees a stream that was already running', !!late, late ? '' : JSON.stringify({ tiles: await tiles(p3), p: await dcStates(p3) }));
+    await click(a, '#stopBtn');
+    await until(async () => (await msgs(p3)).length >= 2);
+    const mp = await msgs(p3);
+    check('chat: late joiner gets history once', mp.map((m) => m.name).join() === 'Lucas,Suélen', JSON.stringify(mp.map((m) => m.name)));
+    await say(p3, 'cheguei');
+    const ok = await until(async () => (await msgs(a)).length === 3 && (await msgs(b)).length === 3);
+    check('chat: late joiner message reaches everyone', ok, ok ? '' : JSON.stringify({ a: await dcStates(a), b: await dcStates(b), p: await dcStates(p3), bmsgs: (await msgs(b)).map((m) => m.name) }));
+    await p3.close();
+    await sleep(1000);
+    check('chat: system message when someone leaves', (await a.$$eval('#messages .sys', (els) => els.map((e) => e.textContent))).some((t) => t.includes('Pedro saiu')));
+
+    // 8. Tampered ciphertext is rejected
     const tamper = await b.evaluate(async () => {
       const sealed = await seal({ hello: { name: 'x' } }, '1', '2');
       const bytes = fromB64(sealed); bytes[20] ^= 1;
@@ -110,16 +146,16 @@ const tiles = (p) => p.$$eval('.tile', (els) => els.map((t) => {
     });
     check('message redirected to another peer rejected', redirect === 'rejected');
 
-    // 7. Wrong secret = different room, sees nobody
+    // 9. Wrong secret = different room, sees nobody
     const wrong = link.replace(/.$/, (c) => (c === 'A' ? 'B' : 'A'));
     const c = await openPage(browser, wrong, 'Intruso');
     await sleep(1500);
     check('wrong key lands in an empty room', (await members(c)).length === 0);
     check('real room never sees the intruder', !(await members(a)).some((m) => m.startsWith('Intruso')) && (await members(a)).length === 1);
 
-    // 8. What the server saw
+    // 10. What the server saw
     const serverLog = fs.readFileSync('/tmp/telinha-server.log', 'utf8');
-    check('server log has no names or room label', !/Lucas|Suélen|Intruso|sala/i.test(serverLog.replace('Telinha on', '')), '\n' + serverLog.trim());
+    check('server log has no names, room label or chat', !/Lucas|Suélen|Pedro|Intruso|sala|bora|cheguei/i.test(serverLog.replace('Telinha on', '')), '\n' + serverLog.trim());
   } catch (e) {
     check('test crashed', false, e.stack);
   } finally {

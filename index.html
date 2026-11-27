@@ -22,7 +22,21 @@
   .member { padding: 3px 8px; border-radius: 99px; background: #2a2d35; }
   .member.connected { background: #1d4d2c; }
   .member.failed { background: #5a1f1f; }
+  #main { flex: 1; display: flex; min-height: 0; }
   #grid { flex: 1; display: grid; gap: 10px; padding: 10px; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); align-content: start; overflow: auto; }
+  #chat { width: 320px; display: flex; flex-direction: column; background: #15171c; border-left: 1px solid #262930; }
+  #messages { flex: 1; overflow-y: auto; padding: 10px 12px; font-size: 14px; line-height: 1.4; }
+  .msg { margin: 0 0 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .msg time { color: #6b6f78; font-size: 12px; margin-right: 6px; }
+  .msg b { color: #8ab4ff; font-weight: 600; }
+  .msg.me b { color: #7fd6b0; }
+  .msg.sys { color: #7a7e87; font-style: italic; font-size: 13px; }
+  .msg a { color: #8ab4ff; }
+  #chatForm input { width: 100%; border: none; border-top: 1px solid #262930; border-radius: 0; padding: 12px; background: #1b1e25; }
+  @media (max-width: 800px) {
+    #main { flex-direction: column; }
+    #chat { width: auto; height: 40vh; border-left: none; border-top: 1px solid #262930; }
+  }
   .tile { position: relative; background: #000; border-radius: 10px; overflow: hidden; }
   .tile video { width: 100%; display: block; max-height: 80vh; }
   .tile span { position: absolute; top: 8px; left: 8px; background: #000a; padding: 2px 8px; border-radius: 6px; font-size: 13px; }
@@ -49,7 +63,13 @@
     <button id="stopBtn" class="secondary" disabled>Parar</button>
     <button id="copyBtn" class="secondary">Copiar link</button>
   </header>
-  <div id="grid"><div id="empty">Ninguém compartilhando ainda.</div></div>
+  <div id="main">
+    <div id="grid"><div id="empty">Ninguém compartilhando ainda.</div></div>
+    <aside id="chat">
+      <div id="messages"></div>
+      <form id="chatForm"><input id="chatInput" placeholder="Mensagem" maxlength="2000" autocomplete="off"></form>
+    </aside>
+  </div>
 </div>
 
 <script>
@@ -204,10 +224,18 @@ async function onServerMessage(msg) {
     $('join').style.display = 'none';
     $('room').style.display = 'flex';
     $('roomLabel').textContent = '🔒 ' + roomLabel;
-    for (const id of msg.peers) { createPeer(id); signal(id, { hello: { name: myName } }); }
+    addSystem('Você entrou. Vídeo, áudio e mensagens são criptografados ponta a ponta.');
+    for (const id of msg.peers) { createPeer(id, true); signal(id, { hello: { name: myName } }); }
   }
-  if (msg.type === 'peer-joined') { createPeer(msg.id); signal(msg.id, { hello: { name: myName } }); }
-  if (msg.type === 'peer-left') closePeer(msg.id);
+  if (msg.type === 'peer-joined') {
+    createPeer(msg.id, false).isNew = true; // announce in chat once we learn the name
+    signal(msg.id, { hello: { name: myName } });
+  }
+  if (msg.type === 'peer-left') {
+    const p = peers.get(msg.id);
+    if (p && p.name !== '…') addSystem(`${p.name} saiu`);
+    closePeer(msg.id);
+  }
   if (msg.type === 'signal') {
     let data;
     try { data = await unseal(msg.data, msg.from, myId); }
@@ -219,7 +247,10 @@ async function onServerMessage(msg) {
 $('copyBtn').onclick = () => navigator.clipboard.writeText(location.href);
 
 // ---------- WebRTC (perfect negotiation pattern) ----------
-function createPeer(id) {
+// The newcomer is the "initiator": it opens the chat channel and makes the first offer.
+// Existing peers wait for that offer before adding their own stream, so the first
+// negotiation never collides (a collision there can leave the connection stuck).
+function createPeer(id, initiator) {
   const pc = new RTCPeerConnection({ iceServers });
   // name arrives in the encrypted "hello" — the server never sees it
   const peer = { pc, name: '…', polite: Number(myId) > Number(id), makingOffer: false, ignoreOffer: false, senders: [], streams: new Set() };
@@ -241,8 +272,24 @@ function createPeer(id) {
     stream.onremovetrack = () => { if (!stream.getTracks().length) removeTile(stream.id); };
   };
 
-  if (localStream) addLocalTracks(peer);
+  if (initiator) setupChannel(peer, pc.createDataChannel('chat'));
+  else pc.ondatachannel = ({ channel }) => { if (channel.label === 'chat') setupChannel(peer, channel); };
+  peer.deferTracks = !initiator;
+
+  if (localStream && !peer.deferTracks) addLocalTracks(peer);
   renderMembers();
+  return peer;
+}
+
+function setupChannel(peer, dc) {
+  peer.dc = dc;
+  const syncHistory = () => { for (const m of chatLog) if (!m.sys) dcSend(peer, { type: 'chat', ...m }); };
+  if (dc.readyState === 'open') syncHistory(); else dc.onopen = syncHistory;
+  dc.onmessage = ({ data }) => {
+    let m;
+    try { m = JSON.parse(data); } catch { return; }
+    if (m.type === 'chat') addChat(m);
+  };
 }
 
 function closePeer(id) {
@@ -261,6 +308,7 @@ async function onSignal(from, data) {
   try {
     if (data.hello) {
       peer.name = String(data.hello.name || 'anon').slice(0, 32);
+      if (peer.isNew) { addSystem(`${peer.name} entrou`); peer.isNew = false; }
       document.querySelectorAll(`.tile[data-peer="${from}"] span`).forEach((s) => { s.textContent = peer.name; });
       renderMembers();
     } else if (data.stopped) {
@@ -277,6 +325,10 @@ async function onSignal(from, data) {
       if (data.description.type === 'offer') {
         await pc.setLocalDescription();
         signal(from, { description: pc.localDescription });
+        if (peer.deferTracks) { // first offer handled, now it's safe to add our stream
+          peer.deferTracks = false;
+          if (localStream) addLocalTracks(peer);
+        }
       }
     } else if (data.candidate) {
       try { await pc.addIceCandidate(data.candidate); } catch (e) { if (!peer.ignoreOffer) throw e; }
@@ -318,7 +370,7 @@ $('shareBtn').onclick = async () => {
   video.contentHint = 'motion'; // favour smooth framerate (games/video); use 'detail' for text
   video.onended = stopShare;    // browser's own "Stop sharing" button
   showTile(localStream.id, localStream, 'Você', true);
-  peers.forEach(addLocalTracks);
+  peers.forEach((p) => { if (!p.deferTracks) addLocalTracks(p); });
   $('shareBtn').disabled = true;
   $('stopBtn').disabled = false;
 };
@@ -337,6 +389,79 @@ function stopShare() {
   $('stopBtn').disabled = true;
 }
 $('stopBtn').onclick = stopShare;
+
+// ---------- chat ----------
+// Messages go peer-to-peer over the data channels (DTLS, end-to-end). Nothing is stored on a server:
+// whoever is in the room sends the recent history to newcomers, duplicates are dropped by id.
+const MAX_HISTORY = 200;
+const chatLog = [];          // sorted by ts: { id, ts, name, text, sys? }
+const seenIds = new Set();
+const myIds = new Set();
+let unread = 0;
+
+const dcSend = (peer, obj) => { if (peer.dc?.readyState === 'open') peer.dc.send(JSON.stringify(obj)); };
+
+function messageEl(m) {
+  const el = document.createElement('div');
+  el.className = 'msg' + (m.sys ? ' sys' : '') + (myIds.has(m.id) ? ' me' : '');
+  const t = document.createElement('time');
+  t.textContent = new Date(m.ts).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  el.append(t);
+  if (m.sys) { el.append(m.text); return el; }
+  const b = document.createElement('b');
+  b.textContent = m.name;
+  el.append(b, ' ');
+  for (const part of m.text.split(/(https?:\/\/\S+)/g)) { // text nodes only, links built safely
+    if (/^https?:\/\//.test(part)) {
+      const a = document.createElement('a');
+      Object.assign(a, { href: part, textContent: part, target: '_blank', rel: 'noopener noreferrer' });
+      el.append(a);
+    } else if (part) el.append(part);
+  }
+  return el;
+}
+
+function insertMessage(msg) {
+  const box = $('messages');
+  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  let i = chatLog.length;
+  while (i > 0 && chatLog[i - 1].ts > msg.ts) i--;
+  chatLog.splice(i, 0, msg);
+  box.insertBefore(messageEl(msg), box.children[i] || null);
+  if (chatLog.length > MAX_HISTORY) { seenIds.delete(chatLog.shift().id); box.firstChild.remove(); }
+  if (atBottom || myIds.has(msg.id)) box.scrollTop = box.scrollHeight;
+}
+
+function addChat(m) {
+  if (!m || typeof m.id !== 'string' || seenIds.has(m.id)) return;
+  const text = String(m.text ?? '').slice(0, 2000);
+  if (!text.trim()) return;
+  const msg = { id: m.id.slice(0, 64), ts: Number(m.ts) || Date.now(), name: String(m.name || 'anon').slice(0, 32), text };
+  seenIds.add(msg.id);
+  insertMessage(msg);
+  if (document.hidden && !myIds.has(msg.id)) { unread++; document.title = `(${unread}) Telinha`; }
+}
+
+function addSystem(text) {
+  const msg = { id: 'sys-' + crypto.randomUUID(), ts: Date.now(), text, sys: true };
+  seenIds.add(msg.id);
+  insertMessage(msg);
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) { unread = 0; document.title = 'Telinha'; }
+});
+
+$('chatForm').onsubmit = (e) => {
+  e.preventDefault();
+  const text = $('chatInput').value.trim();
+  if (!text) return;
+  $('chatInput').value = '';
+  const m = { id: crypto.randomUUID(), ts: Date.now(), name: myName, text };
+  myIds.add(m.id);
+  addChat(m);
+  for (const p of peers.values()) dcSend(p, { type: 'chat', ...m });
+};
 </script>
 </body>
 </html>
