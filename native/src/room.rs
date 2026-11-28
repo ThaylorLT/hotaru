@@ -749,6 +749,7 @@ fn on_description(app: &Arc<App>, peer: &Arc<Peer>, desc: &Value) {
             app.problem("webrtc", format!("could not apply {}'s offer: {e}", peer2.name()));
             return;
         }
+        receive_only(&peer2);
         debug(format!("peer {}: offer applied, creating answer", peer2.id));
         let (app, peer3) = (app.clone(), peer2.clone());
         let answered = gst::Promise::with_change_func(move |reply| match reply {
@@ -880,6 +881,20 @@ fn negotiate(app: &Arc<App>, peer: &Arc<Peer>) {
     peer.webrtc.emit_by_name::<()>("create-offer", &[&None::<gst::Structure>, &created]);
 }
 
+/// Transceivers webrtcbin made for their media copy their offer's "sendonly", which would let it
+/// hand one of them to our own video later: they only ever receive. Done once their offer is applied:
+/// changing a direction from on-new-transceiver (while it's being applied) runs webrtcbin's
+/// negotiation check mid-update, which aborts on an assertion (seen with GStreamer 1.28).
+fn receive_only(peer: &Peer) {
+    let ours: Vec<WebRTCRTPTransceiver> = peer.media.lock().unwrap().as_ref().map(|m| m.transceivers.to_vec()).unwrap_or_default();
+    for i in 0.. {
+        let Some(t) = peer.webrtc.emit_by_name::<Option<WebRTCRTPTransceiver>>("get-transceiver", &[&i]) else { break };
+        if !ours.contains(&t) && t.property::<WebRTCRTPTransceiverDirection>("direction") == WebRTCRTPTransceiverDirection::Sendonly {
+            t.set_property("direction", WebRTCRTPTransceiverDirection::Recvonly);
+        }
+    }
+}
+
 /// An offer was asked for while we were busy (see `Nego::wanted`): make it now.
 fn negotiate_if_wanted(app: &Arc<App>, peer: &Arc<Peer>) {
     let wanted = std::mem::take(&mut peer.nego.lock().unwrap().wanted);
@@ -976,14 +991,6 @@ fn create_peer(app: &Arc<App>, id: &str, initiator: bool) -> Result<Arc<Peer>> {
             _ => return,
         };
         app.ui.event(Event::Peer { id: peer.key.clone(), name: peer.name(), change });
-    });
-    // Transceivers created for their media copy the direction of their offer ("sendonly"), which
-    // would let webrtcbin hand one of them to our own video later. They only ever receive.
-    webrtc.connect("on-new-transceiver", false, |values| {
-        if let Ok(t) = values[1].get::<WebRTCRTPTransceiver>() {
-            t.set_property("direction", WebRTCRTPTransceiverDirection::Recvonly);
-        }
-        None
     });
     // incoming media (someone shares their screen): the window shows the picture and plays the
     // sound (see incoming.rs); the terminal sends both to a sink that drops them
