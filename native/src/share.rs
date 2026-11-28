@@ -15,7 +15,6 @@
 //! the shared screen, is picked up on its own.
 
 use std::collections::{BTreeSet, HashMap};
-use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -74,10 +73,8 @@ impl Share {
             // see video.rs: GPU buffers → OpenGL NV12 (this also hands PipeWire its buffer back)
             let to_encoder = if gpu_encoder { "" } else { " ! gldownload ! videoconvert" };
             let src = format!(
-                "pipewiresrc name=src fd={} path={} do-timestamp=true keepalive-time=1000 resend-last=true \
-                 ! glupload ! glcolorconvert ! video/x-raw(memory:GLMemory),format=(string)NV12{to_encoder}",
-                p.fd.as_raw_fd(),
-                p.node_id
+                "{} ! glupload ! glcolorconvert ! video/x-raw(memory:GLMemory),format=(string)NV12{to_encoder}",
+                p.source()
             );
             let size = p.size;
             (Some(p), src, size)

@@ -9,13 +9,18 @@
 //!   - a screen    → every app with a window visible on that screen, except voice chat
 //!   - a workspace → every app with a window on that workspace, except voice chat
 //! Without the wrapper (or on other desktops), you pick the app in the terminal instead.
+//! (Hyprland is Linux only: on other systems, `setup` and the Hyprland queries just say so.)
 
+#[cfg(target_os = "linux")]
 use std::io::{Read, Write};
+#[cfg(target_os = "linux")]
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use anyhow::{Context, Result, bail};
+#[cfg(target_os = "linux")]
+use anyhow::Context;
+use anyhow::{Result, bail};
 use serde_json::Value;
 
 use crate::audio::AppStream;
@@ -54,6 +59,7 @@ impl Target {
 // ---------------------------------------------------------------------------------------------
 // `telinha setup`
 
+#[cfg(target_os = "linux")]
 const WRAPPER: &str = r#"#!/bin/sh
 # Telinha's screen-share picker for Hyprland: shows the usual picker (hyprland-share-picker)
 # and also writes down what you picked, so Telinha can share the matching audio.
@@ -70,8 +76,15 @@ printf '%s\n' "$picked"
 exit $status
 "#;
 
+#[cfg(target_os = "linux")]
 const CONFIG_KEY: &str = "custom_picker_binary";
 
+#[cfg(not(target_os = "linux"))]
+pub fn setup() -> Result<()> {
+    bail!("`telinha setup` is only for Hyprland (Linux)")
+}
+
+#[cfg(target_os = "linux")]
 pub fn setup() -> Result<()> {
     let home = PathBuf::from(std::env::var("HOME").context("HOME is not set")?);
     if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
@@ -119,6 +132,7 @@ pub fn setup() -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 fn in_path(binary: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|d| d.join(binary).is_file()))
 }
@@ -206,7 +220,13 @@ fn json_array(text: &str) -> Result<Vec<Value>> {
     Ok(serde_json::from_str::<Value>(text)?.as_array().cloned().unwrap_or_default())
 }
 
+#[cfg(not(target_os = "linux"))]
+fn ipc(_request: &str) -> Result<String> {
+    bail!("not in a Hyprland session")
+}
+
 /// One request to Hyprland's control socket (what `hyprctl` does).
+#[cfg(target_os = "linux")]
 fn ipc(request: &str) -> Result<String> {
     let signature = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").context("not in a Hyprland session")?;
     let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());

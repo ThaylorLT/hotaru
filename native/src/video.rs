@@ -3,12 +3,14 @@
 //! Opens the desktop's screen-share picker (xdg-desktop-portal), captures through PipeWire,
 //! encodes H.264 on the GPU (NVENC) and prints frames per second at each stage.
 
+#[cfg(target_os = "linux")]
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
+#[cfg(target_os = "linux")]
 use ashpd::desktop::{
     PersistMode, Session,
     screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType},
@@ -94,13 +96,8 @@ pub async fn capture_test(args: impl Iterator<Item = String>) -> Result<()> {
         println!("Pick a screen or window in the dialog…");
         let p = portal.insert(open_portal().await.context("screen-share portal failed")?);
         println!("Portal OK: PipeWire node {} (size {:?})", p.node_id, p.size);
-        format!(
-            // without --gpu, the bare `video/x-raw` asks for frames in normal memory instead of DMA-BUF
-            "pipewiresrc name=src fd={} path={} do-timestamp=true keepalive-time=1000 resend-last=true{}",
-            p.fd.as_raw_fd(),
-            p.node_id,
-            if opts.gpu { "" } else { " ! video/x-raw" }
-        )
+        // without --gpu, the bare `video/x-raw` asks for frames in normal memory instead of DMA-BUF
+        format!("{}{}", p.source(), if opts.gpu { "" } else { " ! video/x-raw" })
     };
 
     let (pipeline, stats) = build_pipeline(&source, &opts)?;
@@ -114,6 +111,7 @@ pub async fn capture_test(args: impl Iterator<Item = String>) -> Result<()> {
 
 /// A screen-share session from the desktop portal. Keep it alive while capturing: dropping it
 /// (or `close`) ends the session.
+#[cfg(target_os = "linux")]
 pub(crate) struct Portal {
     pub node_id: u32,
     pub size: Option<(i32, i32)>,
@@ -122,7 +120,17 @@ pub(crate) struct Portal {
     session: Session<Screencast>,
 }
 
+#[cfg(target_os = "linux")]
 impl Portal {
+    /// The GStreamer source that captures what was picked.
+    pub fn source(&self) -> String {
+        format!(
+            "pipewiresrc name=src fd={} path={} do-timestamp=true keepalive-time=1000 resend-last=true",
+            self.fd.as_raw_fd(),
+            self.node_id
+        )
+    }
+
     /// Tell the desktop we're done (removes its "sharing" indicator right away).
     pub async fn close(self) {
         let _ = self.session.close().await;
@@ -130,6 +138,7 @@ impl Portal {
 }
 
 /// Opens the desktop's "what do you want to share?" picker.
+#[cfg(target_os = "linux")]
 pub(crate) async fn open_portal() -> Result<Portal> {
     let proxy = Screencast::new().await?;
     let session = proxy.create_session(Default::default()).await?;
@@ -153,6 +162,27 @@ pub(crate) async fn open_portal() -> Result<Portal> {
         _proxy: proxy,
         session,
     })
+}
+
+// Not on Linux: no screen capture yet (Windows gets its own capture and picker next).
+#[cfg(not(target_os = "linux"))]
+pub(crate) struct Portal {
+    pub node_id: u32,
+    pub size: Option<(i32, i32)>,
+}
+
+#[cfg(not(target_os = "linux"))]
+impl Portal {
+    pub fn source(&self) -> String {
+        unreachable!("open_portal never returns a Portal on this system")
+    }
+
+    pub async fn close(self) {}
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) async fn open_portal() -> Result<Portal> {
+    bail!("sharing your screen isn't supported on this system yet (TELINHA_FAKE_SCREEN=1 shares a test picture)")
 }
 
 /// Frame counters along the chain: capture → encoder output → window.

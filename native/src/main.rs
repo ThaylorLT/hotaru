@@ -5,6 +5,9 @@
 //!   cargo run --release -- audio-test …     one app's audio, captured and encoded (step 4b)
 //!   cargo run --release -- join LINK …      join a room: chat, receive screens, /share yours (step 4c)
 //!   cargo run --release -- setup            once, on Hyprland: shared audio follows what you pick
+//!
+//! Linux (Hyprland) has everything. On Windows the window, chat and watching others work;
+//! sharing your own screen and app audio there are still to come.
 
 mod audio;
 mod crypto;

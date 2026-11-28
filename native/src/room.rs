@@ -49,7 +49,7 @@ pub const DEFAULT_BITRATE_KBPS: u32 = 12_000; // same as the website
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options> {
     let mut link = None;
-    let mut name = std::env::var("USER").unwrap_or_else(|_| "anon".into());
+    let mut name = crate::util::user_name().unwrap_or_else(|| "anon".into());
     let mut bitrate_kbps = DEFAULT_BITRATE_KBPS;
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -1139,6 +1139,10 @@ async fn start_share(app: &Arc<App>) {
 
 /// Whose audio goes with this share: what the picker wrapper saw (see picker.rs), or ask.
 async fn audio_target(app: &Arc<App>, since: SystemTime) -> Option<picker::Target> {
+    if !cfg!(target_os = "linux") {
+        app.ui.event(Event::Audio("no audio: sharing an app's sound isn't supported on this system yet".into()));
+        return None;
+    }
     if let Ok(pid) = std::env::var("TELINHA_FAKE_AUDIO_PID") {
         // tests: like picking the window of this process
         return Some(picker::Target::Window { pid: pid.parse().ok()?, name: "test app".into() });

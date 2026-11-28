@@ -6,7 +6,6 @@
 
 use std::io::Write;
 use std::collections::HashMap;
-use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -72,6 +71,7 @@ impl AppStream {
 }
 
 /// Turn `pw-dump` output into the list of app audio streams, playing ones first.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // only its tests use it there
 pub fn parse_pw_dump(json: &str) -> Result<Vec<AppStream>> {
     let objects: Vec<Value> = serde_json::from_str(json).context("unexpected pw-dump output")?;
     // The app's process: what the app reports (application.process.id) first. The client's
@@ -116,8 +116,14 @@ pub fn parse_pw_dump(json: &str) -> Result<Vec<AppStream>> {
     Ok(streams)
 }
 
+#[cfg(not(target_os = "linux"))]
 pub fn list_app_streams() -> Result<Vec<AppStream>> {
-    let out = Command::new("pw-dump")
+    bail!("listing the apps that play sound isn't supported on this system yet")
+}
+
+#[cfg(target_os = "linux")]
+pub fn list_app_streams() -> Result<Vec<AppStream>> {
+    let out = std::process::Command::new("pw-dump")
         .output()
         .context("could not run pw-dump (it comes with PipeWire: sudo pacman -S pipewire)")?;
     if !out.status.success() {

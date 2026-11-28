@@ -6,8 +6,7 @@ edition = "2024"
 [dependencies]
 aes-gcm = "0.11"
 anyhow = "1"
-arboard = { version = "3", features = ["wayland-data-control"] }
-ashpd = { version = "0.14", features = ["screencast"] }
+arboard = "3"
 base64 = "0.23"
 futures-util = "0.3"
 getrandom = "0.3"
@@ -18,7 +17,6 @@ gstreamer-video = "0.25"
 gstreamer-webrtc = { version = "0.25", features = ["v1_18"] }
 hkdf = "0.13"
 percent-encoding = "2"
-pipewire = "0.10"
 serde_json = "1"
 sha2 = "0.11"
 slint = "1.19"
@@ -26,6 +24,12 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "io-
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 ureq = "3"
 uuid = { version = "1", features = ["v4"] }
+
+# Linux only: the desktop's screen-share portal, PipeWire audio, Wayland clipboard
+[target.'cfg(target_os = "linux")'.dependencies]
+arboard = { version = "3", features = ["wayland-data-control"] }
+ashpd = { version = "0.14", features = ["screencast"] }
+pipewire = "0.10"
 
 [build-dependencies]
 slint-build = "1.19"

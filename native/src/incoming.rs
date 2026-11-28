@@ -85,9 +85,9 @@ pub fn show_video(pipeline: &gst::Pipeline, pad: &gst::Pad, on_frame: impl Fn(Fr
     Ok(Branch { pad: pad.clone(), elements: vec![queue, decode, convert, sink.upcast()] })
 }
 
-/// The speakers: through PulseAudio (pipewire-pulse), the dependable way from GStreamer to
-/// PipeWire today, as an app called "Telinha". Checked before use: no sound server means no
-/// sound, not a broken connection.
+/// The speakers: on Linux through PulseAudio (pipewire-pulse), the dependable way from GStreamer
+/// to PipeWire today, as an app called "Telinha"; elsewhere the system's default (WASAPI on
+/// Windows). Checked before use: no sound server means no sound, not a broken connection.
 fn audio_output() -> Result<gst::Element> {
     for name in ["pulsesink", "autoaudiosink"] {
         let Ok(sink) = gst::ElementFactory::make(name).build() else { continue };
@@ -100,7 +100,7 @@ fn audio_output() -> Result<gst::Element> {
             return Ok(sink);
         }
     }
-    anyhow::bail!("no sound output (is PipeWire or PulseAudio running?)")
+    anyhow::bail!("no sound output found")
 }
 
 /// The slider's position (0–1) to a gain: cubic, like Linux volume sliders (pavucontrol), so the

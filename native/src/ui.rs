@@ -662,7 +662,7 @@ fn now_ms() -> i64 {
 }
 
 // ---------------------------------------------------------------------------------------------
-// settings: ~/.config/telinha/settings.json
+// settings: ~/.config/telinha/settings.json (Windows: %APPDATA%\telinha\settings.json)
 
 struct Settings {
     name: String,
@@ -674,9 +674,13 @@ struct Settings {
 
 impl Settings {
     fn path() -> Option<std::path::PathBuf> {
-        let base = std::env::var_os("XDG_CONFIG_HOME")
-            .map(std::path::PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))?;
+        let base = if cfg!(windows) {
+            std::path::PathBuf::from(std::env::var_os("APPDATA")?)
+        } else {
+            std::env::var_os("XDG_CONFIG_HOME")
+                .map(std::path::PathBuf::from)
+                .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))?
+        };
         Some(base.join("telinha").join("settings.json"))
     }
 
@@ -686,7 +690,7 @@ impl Settings {
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or(Value::Null);
         Settings {
-            name: saved["name"].as_str().map(String::from).unwrap_or_else(|| std::env::var("USER").unwrap_or_default()),
+            name: saved["name"].as_str().map(String::from).unwrap_or_else(|| crate::util::user_name().unwrap_or_default()),
             dark: saved["theme"].as_str() != Some("light"),
             last_link: saved["lastRoom"].as_str().unwrap_or("").to_string(),
             volumes: saved["volumes"]

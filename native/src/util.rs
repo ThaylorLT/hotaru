@@ -5,6 +5,11 @@ use std::sync::OnceLock;
 use gst::prelude::*;
 use gstreamer as gst;
 
+/// The login name, to suggest as your name in rooms (USER on Linux, USERNAME on Windows).
+pub fn user_name() -> Option<String> {
+    ["USER", "USERNAME"].iter().find_map(|k| std::env::var(k).ok()).filter(|n| !n.is_empty())
+}
+
 static BASE_TIME: OnceLock<gst::ClockTime> = OnceLock::new();
 
 /// All our pipelines (one per peer, one for what we share) run on the same clock from the same
