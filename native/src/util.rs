@@ -1,7 +1,22 @@
 //! Small helpers shared by the video and audio code.
 
+use std::sync::OnceLock;
+
 use gst::prelude::*;
 use gstreamer as gst;
+
+static BASE_TIME: OnceLock<gst::ClockTime> = OnceLock::new();
+
+/// All our pipelines (one per peer, one for what we share) run on the same clock from the same
+/// starting point, so a timestamp means the same moment in each of them: audio and video can be
+/// handed from one pipeline to another untouched, and stay in sync.
+pub fn use_shared_clock(pipeline: &gst::Pipeline) {
+    let clock = gst::SystemClock::obtain();
+    let base = *BASE_TIME.get_or_init(|| clock.time());
+    pipeline.use_clock(Some(&clock));
+    pipeline.set_start_time(gst::ClockTime::NONE);
+    pipeline.set_base_time(base);
+}
 
 /// Set an element option only if this GStreamer version has it, so one build works across versions.
 pub fn set_if_supported(element: &gst::Element, name: &str, value: &str) {

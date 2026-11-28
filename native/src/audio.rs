@@ -5,6 +5,7 @@
 //! The app keeps playing to your speakers: the capture is an extra connection, not a redirect.
 
 use std::io::Write;
+use std::collections::HashMap;
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -54,6 +55,7 @@ pub struct AppStream {
     pub binary: String,  // application.process.binary, e.g. "zen-bin"
     pub title: String,   // media.name, e.g. a video's title
     pub playing: bool,   // node state is "running"
+    pub pid: Option<u32>, // the process playing it (from PipeWire's socket credentials when known)
 }
 
 impl AppStream {
@@ -72,6 +74,18 @@ impl AppStream {
 /// Turn `pw-dump` output into the list of app audio streams, playing ones first.
 pub fn parse_pw_dump(json: &str) -> Result<Vec<AppStream>> {
     let objects: Vec<Value> = serde_json::from_str(json).context("unexpected pw-dump output")?;
+    // The app's process: what the app reports (application.process.id) first. The client's
+    // pipewire.sec.pid comes from the socket, but for apps that play through PulseAudio (most
+    // games, browsers) that's pipewire-pulse's pid, not the app's: only a last resort.
+    let number = |v: &Value| v.as_u64().or_else(|| v.as_str()?.parse().ok()).and_then(|n| u32::try_from(n).ok());
+    let client_pids: HashMap<u64, u32> = objects
+        .iter()
+        .filter(|o| o["type"] == "PipeWire:Interface:Client")
+        .filter_map(|o| {
+            let props = &o["info"]["props"];
+            Some((o["id"].as_u64()?, number(&props["application.process.id"]).or_else(|| number(&props["pipewire.sec.pid"]))?))
+        })
+        .collect();
     let mut streams = Vec::new();
     for obj in &objects {
         if obj["type"] != "PipeWire:Interface:Node" {
@@ -94,13 +108,15 @@ pub fn parse_pw_dump(json: &str) -> Result<Vec<AppStream>> {
             binary: text("application.process.binary"),
             title: text("media.name"),
             playing: obj["info"]["state"] == "running",
+            pid: number(&props["application.process.id"])
+                .or_else(|| number(&props["client.id"]).and_then(|c| client_pids.get(&(c as u64)).copied())),
         });
     }
     streams.sort_by(|a, b| b.playing.cmp(&a.playing).then_with(|| a.app.to_lowercase().cmp(&b.app.to_lowercase())));
     Ok(streams)
 }
 
-fn list_app_streams() -> Result<Vec<AppStream>> {
+pub fn list_app_streams() -> Result<Vec<AppStream>> {
     let out = Command::new("pw-dump")
         .output()
         .context("could not run pw-dump (it comes with PipeWire: sudo pacman -S pipewire)")?;
@@ -191,11 +207,12 @@ pub async fn audio_test(args: impl Iterator<Item = String>) -> Result<()> {
 
     let meter = Meter::default();
     meter.attach(&pipeline)?;
+    let mut _capture = None; // keeps the PipeWire capture running until the test ends
     if let (Some(serial), true) = (target, opts.native) {
         let appsrc = src.downcast::<gstreamer_app::AppSrc>().map_err(|_| anyhow!("source is not an appsrc"))?;
         appsrc.set_caps(Some(&crate::pwcapture::caps()));
         pipeline.set_state(gst::State::Playing).context("could not start the audio pipeline")?;
-        crate::pwcapture::spawn(serial, appsrc)?;
+        _capture = Some(crate::pwcapture::spawn(serial, appsrc)?);
     }
     install_ctrl_c(&pipeline);
     let save = opts.save.clone();
@@ -327,6 +344,22 @@ fn run(pipeline: &gst::Pipeline, meter: &Meter, save: Option<&str>) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_pid_not_pipewire_pulse() {
+        // what pw-dump shows for a game playing through PulseAudio (pid 6152, pipewire-pulse 6143)
+        let dump = r#"[
+            {"id": 40, "type": "PipeWire:Interface:Client", "info": {"props": {"pipewire.sec.pid": 6143, "application.process.id": "6152"}}},
+            {"id": 41, "type": "PipeWire:Interface:Client", "info": {"props": {"pipewire.sec.pid": 7000}}},
+            {"id": 50, "type": "PipeWire:Interface:Node", "info": {"state": "running", "props": {
+                "media.class": "Stream/Output/Audio", "object.serial": 90, "application.name": "PulseGame", "application.process.id": "6152", "client.id": 40}}},
+            {"id": 51, "type": "PipeWire:Interface:Node", "info": {"state": "running", "props": {
+                "media.class": "Stream/Output/Audio", "object.serial": 91, "application.name": "Native", "client.id": 41}}}
+        ]"#;
+        let streams = parse_pw_dump(dump).unwrap();
+        assert_eq!(streams.iter().find(|s| s.serial == 90).unwrap().pid, Some(6152));
+        assert_eq!(streams.iter().find(|s| s.serial == 91).unwrap().pid, Some(7000), "no app pid: the socket's");
+    }
 
     // trimmed real-world shape of `pw-dump` output
     const SAMPLE: &str = r#"[

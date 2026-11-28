@@ -1,14 +1,21 @@
-//! Sending our screen to the room (step 4c, part 2).
+//! Sending our screen and its audio to the room (step 4c, parts 2 and 3).
 //!
-//! One capture and one encoder, whatever the number of viewers: the encoded H.264 is handed to
-//! every peer's connection (`add_output`). Same path as `capture-test`: PipeWire hands over GPU
-//! buffers, OpenGL converts them to NV12, NVENC encodes. Frames above 60 fps are dropped before
-//! any work is done on them (a 120 Hz screen would otherwise cost twice the bandwidth).
+//! One capture and one encoder per kind, whatever the number of viewers: the encoded H.264 and
+//! Opus are handed to every peer's connection (`add_outputs`).
 //!
-//! Browsers only all agree on H.264 "constrained baseline" (Firefox's decoder needs it), so
-//! that's the profile we ask the encoder for.
+//! Video: same path as `capture-test`. PipeWire hands over GPU buffers, OpenGL converts them to
+//! NV12, NVENC encodes. Frames above 60 fps are dropped before any work is done on them.
+//! Browsers only all agree on H.264 "constrained baseline" (Firefox's decoder needs it).
+//!
+//! Audio: the apps that go with what you picked (see picker.rs) are captured one PipeWire stream
+//! each, mixed, and encoded as stereo Opus. A silent source keeps the mix running, so viewers get
+//! an audio track even when nothing plays, and apps can come and go without renegotiating.
+//! Every 2 s the list of apps is checked again: a game that restarts its audio, or a new app on
+//! the shared screen, is picked up on its own.
 
+use std::collections::{BTreeSet, HashMap};
 use std::os::fd::AsRawFd;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -18,26 +25,39 @@ use gstreamer as gst;
 use gstreamer_app as gst_app;
 use gstreamer_video as gst_video;
 
+use crate::audio::{AppStream, list_app_streams};
+use crate::picker::{Hypr, Target, parent_from_proc, wanted};
+use crate::pwcapture;
+use crate::util::set_if_supported;
 use crate::video::{Portal, configure_encoder, open_portal, pick_encoder};
 
 pub const MAX_FPS: u64 = 60;
+pub const AUDIO_BITRATE: u32 = 256_000; // same as the website's stereo Opus
 
-/// One peer's input: a name (their id) and where their connection takes the video in.
-type Output = (String, gst_app::AppSrc);
+/// Where one peer's connection takes our media in (one per kind).
+pub struct Inputs {
+    pub video: gst_app::AppSrc,
+    pub audio: gst_app::AppSrc,
+}
+
+type Outputs = Arc<Mutex<Vec<(String, gst_app::AppSrc)>>>;
 
 pub struct Share {
     pipeline: gst::Pipeline,
     encoder: gst::Element,
-    outputs: Arc<Mutex<Vec<Output>>>,
+    video_out: Outputs,
+    audio_out: Outputs,
+    mix: Arc<Mix>,
     last_keyframe: Mutex<Option<Instant>>,
     portal: Option<Portal>,
-    /// what we're sending, for the terminal ("2560×1440, NVENC")
+    /// what we're sending, for the terminal ("1920×1080, up to 60 fps, …")
     pub description: String,
 }
 
 impl Share {
-    /// Opens the screen picker and starts capturing + encoding. `TELINHA_FAKE_SCREEN=1` uses a
-    /// moving test picture instead (for tests, and for trying it without a desktop).
+    /// Opens the screen picker and starts capturing + encoding (audio: silence until
+    /// `set_audio_target`). `TELINHA_FAKE_SCREEN=1` uses a moving test picture instead (for
+    /// tests, and for trying it without a desktop).
     pub async fn start(bitrate_kbps: u32) -> Result<Share> {
         let fake = std::env::var_os("TELINHA_FAKE_SCREEN").is_some();
         let encoder_name = pick_encoder(std::env::var("TELINHA_ENCODER").ok().as_deref())?;
@@ -61,74 +81,75 @@ impl Share {
             (Some(p), src, size)
         };
 
+        let pcm = "audio/x-raw,format=(string)F32LE,rate=(int)48000,channels=(int)2,layout=(string)interleaved";
         let description = format!(
             "{source} ! queue max-size-buffers=2 leaky=downstream ! {encoder_name} name=enc \
              ! video/x-h264,profile=(string)constrained-baseline ! h264parse config-interval=-1 \
              ! video/x-h264,stream-format=(string)byte-stream,alignment=(string)au \
-             ! appsink name=out sync=false max-buffers=8 drop=true"
+             ! appsink name=out sync=false max-buffers=8 drop=true \
+             audiotestsrc name=silence wave=silence is-live=true samplesperbuffer=960 ! {pcm} \
+             ! audiomixer name=mix ! {pcm} ! audioconvert ! opusenc name=opus \
+             ! appsink name=aout sync=false max-buffers=50 drop=true"
         );
         let pipeline = gst::parse::launch(&description)
             .context("could not build the sharing pipeline")?
             .downcast::<gst::Pipeline>()
             .map_err(|_| anyhow!("not a pipeline"))?;
+        crate::util::use_shared_clock(&pipeline);
         let encoder = pipeline.by_name("enc").context("encoder missing")?;
         configure_encoder(&encoder, &encoder_name, bitrate_kbps);
-
         if !fake {
             limit_fps(&pipeline.by_name("src").context("capture source missing")?);
         }
 
-        let outputs: Arc<Mutex<Vec<Output>>> = Arc::default();
-        let appsink = pipeline.by_name("out").context("output missing")?.downcast::<gst_app::AppSink>().unwrap();
-        let outs = outputs.clone();
-        appsink.set_callbacks(
-            gst_app::AppSinkCallbacks::builder()
-                .new_sample(move |sink| {
-                    let sample = sink.pull_sample().map_err(|_| gst::FlowError::Eos)?;
-                    let (Some(buffer), Some(caps)) = (sample.buffer(), sample.caps()) else { return Ok(gst::FlowSuccess::Ok) };
-                    outs.lock().unwrap().retain(|(_, src)| {
-                        if src.caps().as_deref() != Some(caps) {
-                            src.set_caps(Some(&caps.to_owned()));
-                        }
-                        // every connection has its own clock: let each timestamp the frame on arrival
-                        let mut copy = buffer.copy(); // shares the data, only the metadata is copied
-                        if let Some(b) = copy.get_mut() {
-                            b.set_pts(gst::ClockTime::NONE);
-                            b.set_dts(gst::ClockTime::NONE);
-                        }
-                        src.push_buffer(copy).is_ok() // fails once that connection is gone: drop it
-                    });
-                    Ok(gst::FlowSuccess::Ok)
-                })
-                .build(),
-        );
+        let mixer = pipeline.by_name("mix").context("audio mixer missing")?;
+        // live mixing: start from the first sound (not from 0), and wait up to 40 ms for each app
+        set_if_supported(&mixer, "start-time-selection", "first");
+        set_if_supported(&mixer, "latency", "40000000");
+        set_if_supported(&mixer, "ignore-inactive-pads", "true");
+        let opus = pipeline.by_name("opus").context("opus encoder missing")?;
+        for (name, value) in [("bitrate", AUDIO_BITRATE.to_string()), ("audio-type", "generic".into()), ("bitrate-type", "constrained-vbr".into())] {
+            set_if_supported(&opus, name, &value);
+        }
+
+        let video_out = fan_out(&pipeline, "out")?;
+        let audio_out = fan_out(&pipeline, "aout")?;
+        let mix = Arc::new(Mix { pipeline: pipeline.clone(), mixer, captures: Mutex::default(), stop: AtomicBool::new(false) });
 
         pipeline.set_state(gst::State::Playing).context("could not start screen capture")?;
-        let (w, h) = size.unwrap_or((0, 0));
         let kind = if gpu_encoder { "GPU" } else { "CPU" };
-        let description = if w > 0 {
-            format!("{w}×{h}, up to {MAX_FPS} fps, H.264 on the {kind}, {} Mbps", bitrate_kbps / 1000)
-        } else {
-            format!("up to {MAX_FPS} fps, H.264 on the {kind}, {} Mbps", bitrate_kbps / 1000)
-        };
-        Ok(Share { pipeline, encoder, outputs, last_keyframe: Mutex::new(None), portal, description })
+        let size = size.map(|(w, h)| format!("{w}×{h}, ")).unwrap_or_default();
+        let description = format!("{size}up to {MAX_FPS} fps, H.264 on the {kind}, {} Mbps", bitrate_kbps / 1000);
+        Ok(Share { pipeline, encoder, video_out, audio_out, mix, last_keyframe: Mutex::new(None), portal, description })
     }
 
     pub fn bus(&self) -> gst::Bus {
         self.pipeline.bus().expect("pipelines have a bus")
     }
 
+    /// Start (or switch) sending the audio of these apps; follows them until we stop sharing.
+    pub fn set_audio_target(&self, target: Target) {
+        let mix = self.mix.clone();
+        std::thread::Builder::new()
+            .name("audio-follower".into())
+            .spawn(move || mix.follow(target))
+            .expect("could not start a thread");
+    }
+
     /// Start sending to one more peer (or again, after a /stop).
-    pub fn add_output(&self, peer_id: &str, appsrc: gst_app::AppSrc) {
-        let mut outs = self.outputs.lock().unwrap();
-        outs.retain(|(id, _)| id != peer_id);
-        outs.push((peer_id.to_string(), appsrc));
-        drop(outs);
+    pub fn add_outputs(&self, peer_id: &str, inputs: &Inputs) {
+        for (outputs, appsrc) in [(&self.video_out, &inputs.video), (&self.audio_out, &inputs.audio)] {
+            let mut outs = outputs.lock().unwrap();
+            outs.retain(|(id, _)| id != peer_id);
+            outs.push((peer_id.to_string(), appsrc.clone()));
+        }
         self.request_keyframe(); // so they can start decoding right away
     }
 
-    pub fn remove_output(&self, peer_id: &str) {
-        self.outputs.lock().unwrap().retain(|(id, _)| id != peer_id);
+    pub fn remove_outputs(&self, peer_id: &str) {
+        for outputs in [&self.video_out, &self.audio_out] {
+            outputs.lock().unwrap().retain(|(id, _)| id != peer_id);
+        }
     }
 
     /// Someone joined or lost packets (their browser asked): make the next frame a keyframe.
@@ -147,16 +168,169 @@ impl Share {
 
     /// Stop capturing; the portal session is handed back so it can be closed (that's async).
     pub fn stop(mut self) -> Option<Portal> {
+        self.mix.stop.store(true, Ordering::SeqCst);
+        self.mix.captures.lock().unwrap().clear(); // disconnects from the apps
         let _ = self.pipeline.set_state(gst::State::Null);
         crate::util::release_bus_watch(&self.pipeline);
-        self.outputs.lock().unwrap().clear();
+        for outputs in [&self.video_out, &self.audio_out] {
+            outputs.lock().unwrap().clear();
+        }
         self.portal.take()
     }
 }
 
 impl Drop for Share {
     fn drop(&mut self) {
+        self.mix.stop.store(true, Ordering::SeqCst);
         let _ = self.pipeline.set_state(gst::State::Null);
+    }
+}
+
+/// Hand everything that reaches this appsink to each peer's appsrc. All pipelines share one
+/// clock (util::use_shared_clock), so a buffer's running time means the same moment in each:
+/// that's what goes across as its timestamp. (Not the raw timestamp: video encoders shift theirs
+/// by 1000 hours and say so in the segment, which doesn't travel with the buffer.)
+fn fan_out(pipeline: &gst::Pipeline, name: &str) -> Result<Outputs> {
+    let outputs: Outputs = Arc::default();
+    let appsink = pipeline.by_name(name).context("output missing")?.downcast::<gst_app::AppSink>().unwrap();
+    let outs = outputs.clone();
+    appsink.set_callbacks(
+        gst_app::AppSinkCallbacks::builder()
+            .new_sample(move |sink| {
+                let sample = sink.pull_sample().map_err(|_| gst::FlowError::Eos)?;
+                let (Some(mut buffer), Some(caps)) = (sample.buffer_owned(), sample.caps()) else { return Ok(gst::FlowSuccess::Ok) };
+                if let Some(segment) = sample.segment().and_then(|s| s.downcast_ref::<gst::ClockTime>()) {
+                    let b = buffer.make_mut(); // only the metadata is copied, not the data
+                    let (pts, dts) = (segment.to_running_time(b.pts()), segment.to_running_time(b.dts()));
+                    b.set_pts(pts);
+                    b.set_dts(dts);
+                }
+                outs.lock().unwrap().retain(|(_, src)| {
+                    if src.caps().as_deref() != Some(caps) {
+                        src.set_caps(Some(&caps.to_owned()));
+                    }
+                    src.push_buffer(buffer.clone()).is_ok() // fails once that connection is gone: drop it
+                });
+                Ok(gst::FlowSuccess::Ok)
+            })
+            .build(),
+    );
+    Ok(outputs)
+}
+
+/// The audio mix: one PipeWire capture per app stream, added and removed as apps come and go.
+struct Mix {
+    pipeline: gst::Pipeline,
+    mixer: gst::Element,
+    captures: Mutex<HashMap<u64, Capturing>>,
+    stop: AtomicBool,
+}
+
+struct Capturing {
+    app: String,
+    _capture: pwcapture::Capture,
+    appsrc: gst_app::AppSrc,
+    pad: gst::Pad,
+    mixer: gst::Element,
+    pipeline: gst::Pipeline,
+}
+
+impl Drop for Capturing {
+    fn drop(&mut self) {
+        // the PipeWire side stops with `_capture`; then take its input out of the mixer
+        let _ = self.appsrc.set_state(gst::State::Null);
+        if let Some(src) = self.appsrc.static_pad("src") {
+            let _ = src.unlink(&self.pad);
+        }
+        self.mixer.release_request_pad(&self.pad);
+        let _ = self.pipeline.remove(&self.appsrc);
+    }
+}
+
+impl Mix {
+    fn follow(&self, target: Target) {
+        println!("[media] audio: {}", target.describe());
+        let mut shown: Option<BTreeSet<String>> = None;
+        let mut warned = false;
+        while !self.stop.load(Ordering::SeqCst) {
+            match self.update(&target) {
+                Ok(apps) => {
+                    if shown.as_ref() != Some(&apps) {
+                        if apps.is_empty() {
+                            println!("[media] audio: nothing playing there right now");
+                        } else {
+                            println!("[media] sending audio from: {}", apps.iter().cloned().collect::<Vec<_>>().join(", "));
+                        }
+                        shown = Some(apps);
+                    }
+                }
+                Err(e) if !warned => {
+                    println!("[media] audio: {e:#}");
+                    warned = true;
+                }
+                Err(_) => {}
+            }
+            for _ in 0..20 {
+                if self.stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        self.captures.lock().unwrap().clear();
+    }
+
+    /// Capture exactly the streams that belong to the target now. Returns their app names.
+    fn update(&self, target: &Target) -> Result<BTreeSet<String>> {
+        let streams = list_app_streams()?;
+        let hypr = match target {
+            Target::Screen { .. } | Target::Workspace { .. } => Hypr::query()?,
+            _ => Hypr::default(),
+        };
+        let wanted: Vec<&AppStream> = wanted(target, &streams, &hypr, &parent_from_proc);
+        let mut captures = self.captures.lock().unwrap();
+        captures.retain(|serial, _| wanted.iter().any(|s| s.serial == *serial));
+        for s in wanted {
+            if !captures.contains_key(&s.serial) {
+                match self.capture(s) {
+                    Ok(c) => {
+                        captures.insert(s.serial, c);
+                    }
+                    Err(e) => println!("[media] could not capture {}: {e:#}", s.app),
+                }
+            }
+        }
+        Ok(captures.values().map(|c| c.app.clone()).collect())
+    }
+
+    fn capture(&self, stream: &AppStream) -> Result<Capturing> {
+        let appsrc = gst_app::AppSrc::builder()
+            .is_live(true)
+            .format(gst::Format::Time)
+            .do_timestamp(true)
+            .caps(&pwcapture::caps())
+            .build();
+        self.pipeline.add(&appsrc)?;
+        let pad = self.mixer.request_pad_simple("sink_%u").context("mixer refused an input")?;
+        appsrc.static_pad("src").context("appsrc has no src pad")?.link(&pad)?;
+        appsrc.sync_state_with_parent()?;
+        let capture = match pwcapture::spawn(stream.serial, appsrc.clone()) {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = appsrc.set_state(gst::State::Null);
+                self.mixer.release_request_pad(&pad);
+                let _ = self.pipeline.remove(&appsrc);
+                return Err(e);
+            }
+        };
+        Ok(Capturing {
+            app: stream.app.clone(),
+            _capture: capture,
+            appsrc,
+            pad,
+            mixer: self.mixer.clone(),
+            pipeline: self.pipeline.clone(),
+        })
     }
 }
 

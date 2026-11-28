@@ -29,25 +29,44 @@ pub fn caps() -> gst::Caps {
         .build()
 }
 
+/// A running capture. Dropping it (or `stop`) disconnects from the app and ends the thread.
+pub struct Capture {
+    quit: pw::channel::Sender<()>,
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        let _ = self.quit.send(());
+    }
+}
+
 /// Start capturing the PipeWire node with this object.serial into `appsrc`.
-/// PipeWire runs its own loop, so this lives on a dedicated thread for the rest of the program.
-pub fn spawn(target_serial: u64, appsrc: gst_app::AppSrc) -> Result<()> {
+/// PipeWire runs its own loop, so this lives on a dedicated thread until the capture is dropped.
+pub fn spawn(target_serial: u64, appsrc: gst_app::AppSrc) -> Result<Capture> {
     let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
+    let (quit_tx, quit_rx) = pw::channel::channel::<()>();
     std::thread::Builder::new().name("pipewire-audio".into()).spawn(move || {
-        if let Err(e) = run(target_serial, appsrc, &ready_tx) {
+        if let Err(e) = run(target_serial, appsrc, &ready_tx, quit_rx) {
             let _ = ready_tx.send(Err(e.to_string()));
         }
     })?;
     match ready_rx.recv_timeout(Duration::from_secs(5)) {
-        Ok(Ok(())) => Ok(()),
+        Ok(Ok(())) => Ok(Capture { quit: quit_tx }),
         Ok(Err(e)) => Err(anyhow!("PipeWire capture failed: {e}")),
         Err(_) => Err(anyhow!("PipeWire capture didn't start (no answer in 5 s)")),
     }
 }
 
-fn run(target_serial: u64, appsrc: gst_app::AppSrc, ready: &mpsc::Sender<Result<(), String>>) -> Result<(), pw::Error> {
+fn run(
+    target_serial: u64,
+    appsrc: gst_app::AppSrc,
+    ready: &mpsc::Sender<Result<(), String>>,
+    quit: pw::channel::Receiver<()>,
+) -> Result<(), pw::Error> {
     pw::init();
     let mainloop = pw::main_loop::MainLoopRc::new(None)?;
+    let ml = mainloop.clone();
+    let _quit = quit.attach(mainloop.loop_(), move |()| ml.quit());
     let context = pw::context::ContextRc::new(&mainloop, None)?;
     let core = context.connect_rc(None)?;
 

@@ -64,7 +64,7 @@ Messages must be sent and processed **in order** per connection (encryption is a
 - One `RTCPeerConnection` per pair (mesh), ICE servers from `GET /ice`.
 - **The newcomer is the initiator.** On `welcome`, it creates a data channel labelled `chat` (ordered, not pre-negotiated) for each existing peer, which makes it send the first offer. Existing peers (`peer-joined`) **must not add media until they have answered that first offer**, so the initial negotiation never collides.
 - After that, perfect negotiation handles collisions: the peer with the **numerically higher id is polite**, unless the other side's hello said `"rollback":false`: then you are the polite one. (The native app uses GStreamer's webrtcbin, which can't roll back an offer: it refuses every rollback, still true in GStreamer main as of 2026-11. So it always stays impolite towards browsers; between two native apps the id rule applies.)
-- H.264 sent by the native app is constrained baseline, announced as `profile-level-id=42e0..` (what Firefox requires), with `a=msid` in each media section.
+- The native app sends H.264 (constrained baseline, announced as `profile-level-id=42e0..`, what Firefox requires) and stereo Opus, both in one stream (same `a=msid` in each media section), so they share one tile. The audio track is always there while it shares, silent when nothing plays.
 - Media is sent `sendonly` per shared track; receivers render whatever arrives.
 
 ## Chat (data channel `chat`)
@@ -73,6 +73,7 @@ Text frames, JSON: `{"type":"chat","id":"<uuid>","ts":<ms epoch>,"name":"Lucas",
 
 - `text` ≤ 2000 chars, `name` ≤ 32, `id` ≤ 64. Render as plain text, and only linkify `http(s)://` URLs.
 - On channel open, each side sends its whole history (last 200 messages) as normal `chat` frames. Receivers drop ids they've already seen and keep the log sorted by `ts`.
+- `{"type":"sync"}` asks the other side to send its history again. The native app sends it once its side of the channel is open: GStreamer's webrtcbin sometimes drops the first messages on a channel it's still setting up.
 - No server storage: history lives only in the clients that are in the room.
 - Receivers add `stereo=1;sprop-stereo=1;maxaveragebitrate=256000` to Opus `fmtp` lines of incoming SDP.
 

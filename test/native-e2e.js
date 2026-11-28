@@ -31,9 +31,24 @@ const fakeDisplay = () => {
 };
 
 // the native client, with its output collected line by line
+// With TELINHA_TEST_AUDIO=1 (needs PipeWire + pipewire-pulse running), a fake game plays a
+// tone once /share has started, from a child of a "window" process; Nativo shares that window.
+const AUDIO = !!process.env.TELINHA_TEST_AUDIO;
+const GO = `/tmp/telinha-e2e-game-${process.pid}`;
+let gameWindow = null, voiceChat = null;
+function startGameWindow() {
+  // through PulseAudio, like games under Proton and browsers
+  const game = `gst-launch-1.0 -q audiotestsrc is-live=true freq=880 volume=0.5 ! audioconvert ! pulsesink client-name=FakeGame`;
+  gameWindow = spawn('sh', ['-c', `while [ ! -e ${GO} ]; do sleep 0.2; done; ${game}`], { stdio: 'ignore' });
+  // and a voice chat that must never be heard: not part of that window
+  voiceChat = spawn('gst-launch-1.0', ['-q', 'audiotestsrc', 'is-live=true', 'freq=300', 'volume=0.1', '!', 'audioconvert', '!', 'pulsesink', 'client-name=Discord'], { stdio: 'ignore' });
+}
+
 function startNative(link, name) {
   // TELINHA_FAKE_SCREEN: /share sends a moving test picture instead of opening the screen picker
-  const proc = spawn(BIN, ['join', link, '--name', name], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, TELINHA_FAKE_SCREEN: '1' } });
+  const env = { ...process.env, TELINHA_FAKE_SCREEN: '1' };
+  if (AUDIO) env.TELINHA_FAKE_AUDIO_PID = String(gameWindow.pid);
+  const proc = spawn(BIN, ['join', link, '--name', name], { stdio: ['pipe', 'pipe', 'pipe'], env });
   const lines = [];
   for (const stream of [proc.stdout, proc.stderr]) {
     let buf = '';
@@ -89,6 +104,34 @@ function startNative(link, name) {
     const v = tile?.querySelector('video');
     return v && v.videoWidth ? { w: v.videoWidth, h: v.videoHeight, frames: v.getVideoPlaybackQuality().totalVideoFrames } : null;
   });
+  // what the browser receives from Nativo (for failure messages): inbound RTP per kind
+  const inbound = (p) => p.evaluate(async () => {
+    const out = [];
+    for (const peer of peers.values()) {
+      if (peer.name !== 'Nativo') continue;
+      (await peer.pc.getStats()).forEach((r) => {
+        if (r.type === 'inbound-rtp') out.push(`${r.kind}: ${r.packetsReceived} packets, ${r.bytesReceived} bytes, decoded ${r.framesDecoded ?? '-'}`);
+      });
+    }
+    return out.join('; ') || 'no stats';
+  });
+  // average size of Nativo's audio packets over 2 s: a few bytes is silence, real sound is ~100+
+  const audioBytesPerPacket = async (p) => {
+    const read = () => p.evaluate(async () => {
+      let packets = 0, bytes = 0;
+      for (const peer of peers.values()) {
+        if (peer.name !== 'Nativo') continue;
+        (await peer.pc.getStats()).forEach((r) => {
+          if (r.type === 'inbound-rtp' && r.kind === 'audio') { packets += r.packetsReceived; bytes += r.bytesReceived; }
+        });
+      }
+      return { packets, bytes };
+    });
+    const x = await read();
+    await sleep(2000);
+    const y = await read();
+    return y.packets > x.packets ? Math.round((y.bytes - x.bytes) / (y.packets - x.packets)) : 0;
+  };
   // playing = there's a picture and frames keep getting decoded
   const playing = async (p) => {
     const before = await nativeVideo(p);
@@ -106,6 +149,7 @@ function startNative(link, name) {
     await say(a, 'before native');
 
     // 2. the native client joins with the same link
+    if (AUDIO) startGameWindow();
     native = startNative(link, 'Nativo');
     check('native: joins the room (same room id as the browser)', await until(() => native.has(/^\[room\] joined "game-night" as Nativo/)), native.lines.join('\n'));
     check('native: learns Lucas\'s name from his encrypted hello', await until(() => native.has(/^\[peer\] Lucas is here/)), native.lines.join('\n'));
@@ -153,9 +197,23 @@ function startNative(link, name) {
     check('native: "sharing your screen"', await until(() => native.has(/^\[media\] sharing your screen/)), native.lines.join('\n'));
     for (const [p, who] of [[a, 'Lucas'], [b, 'Suélen']]) {
       const v = await until(() => playing(p), 20000);
-      check(`browser ${who}: plays Nativo's screen${v ? ` (${v.w}x${v.h})` : ''}`, !!v, JSON.stringify(await nativeVideo(p)));
+      check(`browser ${who}: plays Nativo's screen${v ? ` (${v.w}x${v.h})` : ''}`, !!v, `${JSON.stringify(await nativeVideo(p))} ${await inbound(p)}`);
     }
     check('browsers: system message "Nativo started sharing"', !!(await until(async () => (await sys(a)).some((t) => t.includes('Nativo started sharing')))));
+    const silent = await audioBytesPerPacket(a);
+    check(`browser Lucas: receives Nativo's audio track (silent: ${silent} bytes/packet)`, silent > 0 && silent < 30);
+    if (AUDIO) {
+      // the shared window's game starts after the share: Nativo picks it up, and not Discord
+      check('native: audio follows the shared window', await until(() => native.has(/^\[media\] audio: the window you picked/)), native.lines.join('\n'));
+      fs.writeFileSync(GO, '');
+      check('native: "sending audio from: FakeGame" (started after the share)', await until(() => native.has(/^\[media\] sending audio from: FakeGame$/)), native.lines.join('\n'));
+      const loud = await until(async () => { const n = await audioBytesPerPacket(a); return n > 60 && n; }, 15000);
+      check(`browser Lucas: hears the game (${loud} bytes/packet)`, !!loud);
+      check('native: never captured Discord', !native.has(/sending audio from: .*Discord/));
+      // the game quits: back to silence
+      spawn('pkill', ['-P', String(gameWindow.pid)]); // the game is the window process's child
+      check('native: notices the game stopped', await until(() => native.has(/^\[media\] audio: nothing playing there right now/) && native.lines.findLastIndex((l) => /nothing playing/.test(l)) > native.lines.findLastIndex((l) => /sending audio from: FakeGame/.test(l))), native.lines.join('\n'));
+    }
 
     // 8. someone joins while native shares: native answers her first offer, then sends its screen
     const c = await open(link, 'Kailan');
@@ -177,7 +235,7 @@ function startNative(link, name) {
     await c.close();
     check('native: "Kailan left" while sharing', await until(() => native.has(/^\[peer\] Kailan left/)), native.lines.join('\n'));
     check('browser Lucas: still plays after Kailan left', !!(await until(() => playing(a))));
-    const errs2 = native.lines.filter((l) => /failed decryption|could not|\[webrtc\]/i.test(l));
+    const errs2 = native.lines.filter((l) => !l.startsWith('[debug]') && /failed decryption|could not|\[webrtc\]/i.test(l));
     check('native: no errors while sharing', errs2.length === 0, errs2.join('\n'));
 
     // 11. the native client leaves
@@ -190,6 +248,7 @@ function startNative(link, name) {
   } catch (e) {
     check('test crashed', false, e.stack);
   } finally {
+    if (AUDIO) { try { fs.unlinkSync(GO); } catch {} if (gameWindow) spawn('pkill', ['-P', String(gameWindow.pid)]); gameWindow?.kill(); voiceChat?.kill(); }
     native?.kill();
     await browser.close();
     server.kill();
