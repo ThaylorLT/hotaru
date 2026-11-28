@@ -2,9 +2,12 @@
 //!
 //!   cargo run --release -- capture-test …   screen capture + GPU encoding (step 4a)
 //!   cargo run --release -- audio-test …     one app's audio, captured and encoded (step 4b)
+//!   cargo run --release -- join LINK …      join a room: encrypted signaling + chat (step 4c)
 
 mod audio;
+mod crypto;
 mod pwcapture;
+mod room;
 mod util;
 mod video;
 
@@ -18,6 +21,7 @@ async fn main() -> Result<()> {
     match args.next().as_deref() {
         Some("capture-test") => video::capture_test(args).await,
         Some("audio-test") => audio::audio_test(args).await,
-        _ => bail!("usage:\n  telinha {}\n  telinha {}", video::USAGE, audio::USAGE),
+        Some("join") => room::join(args).await,
+        _ => bail!("usage:\n  telinha {}\n  telinha {}\n  telinha {}", room::USAGE, video::USAGE, audio::USAGE),
     }
 }

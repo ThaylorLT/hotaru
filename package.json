@@ -5,6 +5,7 @@
   "main": "index.js",
   "scripts": {
     "test": "node test/e2e.js",
+    "test:native": "node test/native-e2e.js",
     "start": "node server.js"
   },
   "keywords": [],
