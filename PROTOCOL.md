@@ -54,7 +54,7 @@ Messages must be sent and processed **in order** per connection (encryption is a
 
 | Payload | Meaning |
 |---|---|
-| `{"hello":{"name":"Lucas"}}` | Sent to every peer on `welcome` (to existing peers) and on `peer-joined` (to the newcomer). The native app adds `"rollback":false` (see below) and `"cid"` (see "Server restarts"). |
+| `{"hello":{"name":"Lucas","cid":"…"}}` | Sent to every peer on `welcome` (to existing peers) and on `peer-joined` (to the newcomer). `cid`: see "Server restarts". The native app adds `"rollback":false` (see below). |
 | `{"description":{"type":"offer"\|"answer","sdp":"..."}}` | WebRTC SDP. |
 | `{"candidate":{...RTCIceCandidateInit}}` | Trickle ICE candidate. |
 | `{"stopped":true}` | Sender stopped sharing; remove its tiles. |
@@ -64,6 +64,7 @@ Messages must be sent and processed **in order** per connection (encryption is a
 - One `RTCPeerConnection` per pair (mesh), ICE servers from `GET /ice`.
 - **The newcomer is the initiator.** On `welcome`, it creates a data channel labelled `chat` (ordered, not pre-negotiated) for each existing peer, which makes it send the first offer. Existing peers (`peer-joined`) **must not add media until they have answered that first offer**, so the initial negotiation never collides.
 - After that, perfect negotiation handles collisions: the peer with the **numerically higher id is polite**, unless the other side's hello said `"rollback":false`: then you are the polite one. (The native app uses GStreamer's webrtcbin, which can't roll back an offer: it refuses every rollback, still true in GStreamer main as of 2026-11. So it always stays impolite towards browsers; between two native apps the id rule applies.)
+- A collision is an offer that arrives while yours is out and not yet answered (the impolite side ignores it, the polite side rolls back). An offer that arrives after their answer to yours is a new one, to be answered. (The native app keeps track of this itself rather than reading webrtcbin's signaling state, which lags: webrtcbin applies descriptions in the background.)
 - The native app sends H.264 (constrained baseline, announced as `profile-level-id=42e0..`, what Firefox requires) and stereo Opus, both in one stream (same `a=msid` in each media section), so they share one tile. The audio track is always there while it shares, silent when nothing plays.
 - Media is sent `sendonly` per shared track; receivers render whatever arrives.
 
@@ -84,11 +85,9 @@ Text frames, JSON: `{"type":"chat","id":"<uuid>","ts":<ms epoch>,"name":"Lucas",
 
 ## Server restarts
 
-The server only introduces people; once connected, video, sound and chat go directly between them. Free hosts restart servers now and then, so the native app keeps every connection when the server goes away, and reconnects in the background (new id, as a newcomer):
+The server only introduces people; once connected, video, sound and chat go directly between them. Free hosts restart servers now and then, so the website and the native app keep every connection when the server goes away, and reconnect in the background (backoff 2, 4, 8, 15, 30 s; new id, as a newcomer):
 
-- Connections made before the drop keep working, but can't be renegotiated (the server no longer knows their ids, and ids start over after a restart).
-- `hello.cid` is a random id per app run, the same across reconnects. When a new connection's hello carries the cid of an old connection, the new one replaces the old one.
-- An old connection is dropped when it closes (its chat transport ends, or the connection fails): no server is left to say `peer-left` for it.
+- Connections made before the drop keep working, but can't be renegotiated (the server no longer knows their ids, and ids start over after a restart). Peers are kept by `"<session>-<id>"`, so a newcomer whose id happens to match an old connection's is never mistaken for it.
+- `hello.cid` is a random id per page load / app run, the same across reconnects. When a new connection's hello carries the cid of an old connection, the new one replaces the old one: no "left" or "joined" in the chat.
+- An old connection is dropped when it closes (its chat channel ends, or the connection fails): no server is left to say `peer-left` for it. Both sides drop theirs once the other's hello arrives, so one side's old connection can close a moment before the new hello reaches it: "X left" is only said if no new connection with X's cid shows up within 5 s.
 - Keepalive: every 4 minutes a `ping` message and an HTTP request to `/ice`, since free hosts count both as activity.
-
-The website doesn't reconnect yet: it keeps its connections and shows "disconnected, reload".

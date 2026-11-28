@@ -7,7 +7,7 @@
     "test": "node test/e2e.js",
     "test:native": "node test/native-e2e.js",
     "start": "node server.js",
-    "test:reconnect": "node test/native-reconnect.js"
+    "test:reconnect": "node test/reconnect.js"
   },
   "keywords": [],
   "author": "",

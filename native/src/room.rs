@@ -108,6 +108,9 @@ struct App {
     /// chat), but nothing can be renegotiated on them. Replaced when the same person shows up
     /// again (same cid), dropped when they close.
     orphans: Mutex<Vec<Arc<Peer>>>,
+    /// old connections that ended in the last few seconds, by cid: (key, name). The other side
+    /// may drop it first, when our hello reaches them, just before their own hello reaches us.
+    gone: Mutex<HashMap<String, (String, String)>>,
     /// JSON text frames for the server, written in order by one task
     out: mpsc::UnboundedSender<String>,
     peers: Mutex<HashMap<String, Arc<Peer>>>,
@@ -162,6 +165,27 @@ impl App {
     }
 }
 
+/// Our side of the offer/answer exchange with one peer. Decided under one lock, and not from
+/// webrtcbin's signaling state: webrtcbin applies descriptions in the background, so its state
+/// lags behind what we've already started or sent (we send our answer before it's applied, and
+/// their next offer can arrive before that). Reading the state there made us drop offers for good,
+/// or send an offer while taking theirs, so both sides got an answer they couldn't use.
+#[derive(Default)]
+struct Nego {
+    /// our offer is being created
+    creating: bool,
+    /// our offer is out and its answer hasn't come yet
+    outstanding: bool,
+    /// +1 each time we take an offer of theirs: an offer of ours created before that is stale
+    generation: u64,
+    /// their offer, set aside because ours was on its way (impolite: they take ours instead).
+    /// Taken after all if ours doesn't go out.
+    set_aside: Option<Value>,
+    /// something asked for an offer while we were busy: make it once the exchange is done
+    /// (webrtcbin, like the spec, doesn't say "negotiation needed" again while it still is)
+    wanted: bool,
+}
+
 /// One person in the room and our WebRTC connection to them.
 struct Peer {
     /// the server's id for them (only meaningful in the session they were made in)
@@ -182,8 +206,7 @@ struct Peer {
     name: Mutex<String>,
     /// joined after us: announce "X joined" once their encrypted hello arrives
     is_new: AtomicBool,
-    making_offer: AtomicBool,
-    ignore_offer: AtomicBool,
+    nego: Mutex<Nego>,
     /// PROTOCOL.md: the newcomer offers first (once its chat channel exists); everyone else only
     /// offers after answering that first offer. webrtcbin also fires "negotiation needed" as soon
     /// as it starts, with nothing to negotiate: those calls are ignored until this is set.
@@ -301,6 +324,7 @@ pub async fn run(opts: Options, ui: Arc<dyn Frontend>, mut commands: mpsc::Unbou
         session: AtomicU32::new(0),
         cid: uuid::Uuid::new_v4().simple().to_string(),
         orphans: Mutex::default(),
+        gone: Mutex::default(),
         out: out_tx.clone(),
         peers: Mutex::default(),
         chat: Mutex::default(),
@@ -434,21 +458,37 @@ fn orphan_everyone(app: &Arc<App>) {
 
 /// An old connection ends: replaced by a new one to the same person, or they're gone.
 fn drop_orphan(app: &Arc<App>, peer: &Arc<Peer>, change: PeerChange) {
-    let removed = {
+    let cid = peer.cid.lock().unwrap().clone();
+    // ended on its own: they left, unless they're back on a new connection in a moment
+    let wait_for_them = change == PeerChange::Left && !cid.is_empty();
+    {
         let mut orphans = app.orphans.lock().unwrap();
         let before = orphans.len();
         orphans.retain(|p| !Arc::ptr_eq(p, peer));
-        orphans.len() != before
-    };
-    if !removed {
-        return;
+        if orphans.len() == before {
+            return;
+        }
+        if wait_for_them {
+            app.gone.lock().unwrap().insert(cid.clone(), (peer.key.clone(), peer.name()));
+        }
     }
     if let Some(share) = app.share.lock().unwrap().as_ref() {
         share.remove_outputs(&peer.key);
     }
     let _ = peer.pipeline.set_state(gst::State::Null);
     crate::util::release_bus_watch(&peer.pipeline);
-    app.ui.event(Event::Peer { id: peer.key.clone(), name: peer.name(), change });
+    if !wait_for_them {
+        app.ui.event(Event::Peer { id: peer.key.clone(), name: peer.name(), change });
+        return;
+    }
+    app.ui.event(Event::Peer { id: peer.key.clone(), name: peer.name(), change: PeerChange::Gone });
+    let app = app.clone();
+    app.runtime.clone().spawn(async move {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        if let Some((key, name)) = app.gone.lock().unwrap().remove(&cid) {
+            app.ui.event(Event::Peer { id: key, name, change: PeerChange::Left });
+        }
+    });
 }
 
 /// Stop sharing and close every connection.
@@ -565,16 +605,24 @@ fn on_signal(app: &Arc<App>, from: &str, data: Value) {
         }
         // the same person as an old connection from before a reconnect: this one replaces it
         let cid = truncate(hello["cid"].as_str().unwrap_or(""), 64);
-        let replaces = if cid.is_empty() {
-            None
+        // (or one whose old connection just ended: they dropped it first). Both lists are looked at
+        // under the orphans lock, which drop_orphan holds while moving one from the first to the second.
+        let (replaces, was_gone) = if cid.is_empty() {
+            (None, None)
         } else {
-            app.orphans.lock().unwrap().iter().find(|o| *o.cid.lock().unwrap() == cid).cloned()
+            let orphans = app.orphans.lock().unwrap();
+            match orphans.iter().find(|o| *o.cid.lock().unwrap() == cid) {
+                Some(old) => (Some(old.clone()), None),
+                None => (None, app.gone.lock().unwrap().remove(&cid)),
+            }
         };
         *peer.cid.lock().unwrap() = cid;
         if let Some(old) = &replaces {
             drop_orphan(app, old, PeerChange::Replaced);
+        } else if let Some((old_key, old_name)) = &was_gone {
+            app.ui.event(Event::Peer { id: old_key.clone(), name: old_name.clone(), change: PeerChange::Replaced });
         }
-        let change = match (replaces.is_some(), peer.is_new.swap(false, Ordering::SeqCst)) {
+        let change = match (replaces.is_some() || was_gone.is_some(), peer.is_new.swap(false, Ordering::SeqCst)) {
             (true, _) => PeerChange::Here, // no "joined" for someone who never left
             (false, true) => PeerChange::Joined,
             (false, false) => PeerChange::Here,
@@ -631,23 +679,39 @@ fn on_description(app: &Arc<App>, peer: &Arc<Peer>, desc: &Value) {
     if sdp_type == WebRTCSDPType::Answer {
         debug(format!("peer {}: got answer", peer.id));
         note_dtls_role(peer, desc["sdp"].as_str().unwrap_or(""));
-        let (peer2, ui) = (peer.clone(), app.ui.clone());
+        {
+            // Our offer is answered. An offer of theirs that came before this answer was taken
+            // back on their side; one that comes after it is new, and webrtcbin applies it after
+            // this answer (in order), even though that hasn't happened yet.
+            let mut nego = peer.nego.lock().unwrap();
+            nego.outstanding = false;
+            nego.set_aside = None;
+        }
+        let (peer2, ui, app2) = (peer.clone(), app.ui.clone(), app.clone());
         let applied = gst::Promise::with_change_func(move |reply| {
             if let Some(e) = promise_error(&reply) {
                 ui.event(Event::Problem("webrtc", format!("could not apply {}'s answer: {e}", peer2.name())));
             }
+            negotiate_if_wanted(&app2, &peer2);
         });
         peer.webrtc.emit_by_name::<()>("set-remote-description", &[&description, &applied]);
         return;
     }
 
-    let collision = peer.making_offer.load(Ordering::SeqCst) || peer.signaling_state() != WebRTCSignalingState::Stable;
     let polite = peer.polite.load(Ordering::SeqCst);
-    let ignore = !polite && collision;
-    peer.ignore_offer.store(ignore, Ordering::SeqCst);
-    if ignore {
-        return; // we're impolite: the other side drops its offer and answers ours
-    }
+    let collision = {
+        let mut nego = peer.nego.lock().unwrap();
+        let collision = nego.creating || nego.outstanding;
+        if collision && !polite {
+            // we're impolite: the other side drops its offer and answers ours
+            nego.set_aside = Some(desc.clone());
+            debug(format!("peer {}: their offer set aside, ours is on its way", peer.id));
+            return;
+        }
+        nego.generation += 1; // an offer of ours still being created won't go out
+        nego.outstanding = false;
+        collision
+    };
     if collision {
         // we're polite: drop our own pending offer, then take theirs
         let rollback = WebRTCSessionDescription::new(WebRTCSDPType::Rollback, gst_sdp::SDPMessage::new());
@@ -673,10 +737,14 @@ fn on_description(app: &Arc<App>, peer: &Arc<Peer>, desc: &Value) {
             Ok(Some(s)) => match s.get::<WebRTCSessionDescription>("answer") {
                 Ok(answer) => {
                     let answer = keep_dtls_role(&peer3, answer);
-                    // send before applying it, so the answer reaches them before our ICE candidates
+                    // queue it in webrtcbin before sending it: their next offer could otherwise
+                    // get queued ahead of it. Our ICE candidates still come after the answer: this
+                    // runs on webrtcbin's own thread, which only applies it once we return.
+                    let (app4, peer4) = (app.clone(), peer3.clone());
+                    let applied = gst::Promise::with_change_func(move |_| negotiate_if_wanted(&app4, &peer4));
+                    peer3.webrtc.emit_by_name::<()>("set-local-description", &[&answer, &applied]);
                     send_description(&app, &peer3, &answer);
                     debug(format!("peer {}: answer sent", peer3.id));
-                    peer3.webrtc.emit_by_name::<()>("set-local-description", &[&answer, &None::<gst::Promise>]);
                     // first offer answered: from now on we may offer too, e.g. our screen
                     if !peer3.can_offer.swap(true, Ordering::SeqCst) {
                         attach_media(&app, &peer3);
@@ -735,34 +803,71 @@ fn negotiate(app: &Arc<App>, peer: &Arc<Peer>) {
         debug(format!("peer {}: offer waits for our first audio/video data", peer.id));
         return; // the caps probes in add_input call us again
     }
-    if peer.signaling_state() != WebRTCSignalingState::Stable || peer.making_offer.swap(true, Ordering::SeqCst) {
-        return; // mid-negotiation: webrtcbin asks again once things are stable
-    }
+    let generation = {
+        let mut nego = peer.nego.lock().unwrap();
+        if nego.creating || nego.outstanding || peer.signaling_state() != WebRTCSignalingState::Stable {
+            nego.wanted = true; // mid-negotiation: again once it's done
+            return;
+        }
+        nego.creating = true;
+        nego.wanted = false;
+        nego.generation
+    };
     let (app, peer2) = (app.clone(), peer.clone());
     let created = gst::Promise::with_change_func(move |reply| {
-        if let Ok(Some(s)) = reply {
-            if let Ok(offer) = s.get::<WebRTCSessionDescription>("offer") {
+        let offer = match reply {
+            Ok(Some(s)) => s.get::<WebRTCSessionDescription>("offer").ok(),
+            _ => None,
+        };
+        let mut nego = peer2.nego.lock().unwrap();
+        nego.creating = false;
+        if let Some(offer) = offer {
+            // media added while the offer was being made: its stream id (msid) isn't in it yet, and
+            // browsers would show it as a separate, empty tile. Its first data asks again.
+            let media_ready = peer2.media_waiting.load(Ordering::SeqCst) == 0;
+            if nego.generation == generation && media_ready && peer2.signaling_state() == WebRTCSignalingState::Stable {
+                nego.outstanding = true;
                 let offer = keep_dtls_role(&peer2, offer);
-                if peer2.signaling_state() == WebRTCSignalingState::Stable {
-                    debug(format!("peer {}: sending offer", peer2.id));
-                    send_description(&app, &peer2, &offer); // before applying: offer first, candidates after
-                    // still "making an offer" until it's applied: an offer from them arriving in
-                    // between is a collision, even though the state still says stable
-                    let (peer3, ui) = (peer2.clone(), app.ui.clone());
-                    let applied = gst::Promise::with_change_func(move |reply| {
-                        if let Some(e) = promise_error(&reply) {
-                            ui.event(Event::Problem("webrtc", format!("could not apply our offer to {}: {e}", peer3.name())));
+                debug(format!("peer {}: sending offer", peer2.id));
+                let (peer3, app3) = (peer2.clone(), app.clone());
+                let applied = gst::Promise::with_change_func(move |reply| {
+                    if let Some(e) = promise_error(&reply) {
+                        app3.ui.event(Event::Problem("webrtc", format!("could not apply our offer to {}: {e}", peer3.name())));
+                        let set_aside = {
+                            let mut nego = peer3.nego.lock().unwrap();
+                            nego.outstanding = false;
+                            nego.set_aside.take()
+                        };
+                        if let Some(desc) = set_aside {
+                            on_description(&app3, &peer3, &desc);
                         }
-                        peer3.making_offer.store(false, Ordering::SeqCst);
-                    });
-                    peer2.webrtc.emit_by_name::<()>("set-local-description", &[&offer, &applied]);
-                    return;
-                }
+                    }
+                });
+                // queued before it's sent, or a quick answer could get queued ahead of it (same as
+                // for answers: this runs on webrtcbin's thread, so candidates still come after)
+                peer2.webrtc.emit_by_name::<()>("set-local-description", &[&offer, &applied]);
+                send_description(&app, &peer2, &offer);
+                return;
             }
         }
-        peer2.making_offer.store(false, Ordering::SeqCst);
+        // ours isn't going out after all: take theirs if we set one aside for it, and offer again
+        // once that's done
+        nego.wanted = true;
+        let set_aside = nego.set_aside.take();
+        drop(nego);
+        if let Some(desc) = set_aside {
+            on_description(&app, &peer2, &desc);
+        }
     });
     peer.webrtc.emit_by_name::<()>("create-offer", &[&None::<gst::Structure>, &created]);
+}
+
+/// An offer was asked for while we were busy (see `Nego::wanted`): make it now.
+fn negotiate_if_wanted(app: &Arc<App>, peer: &Arc<Peer>) {
+    let wanted = std::mem::take(&mut peer.nego.lock().unwrap().wanted);
+    if wanted {
+        negotiate(app, peer);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -796,8 +901,7 @@ fn create_peer(app: &Arc<App>, id: &str, initiator: bool) -> Result<Arc<Peer>> {
         webrtc: webrtc.clone(),
         name: Mutex::new("…".into()),
         is_new: AtomicBool::new(false),
-        making_offer: AtomicBool::new(false),
-        ignore_offer: AtomicBool::new(false),
+        nego: Mutex::default(),
         can_offer: AtomicBool::new(false),
         dtls_server: AtomicBool::new(false),
         dc: Mutex::new(None),

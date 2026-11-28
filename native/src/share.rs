@@ -315,6 +315,11 @@ impl Mix {
             .do_timestamp(true)
             .caps(&pwcapture::caps())
             .build();
+        // At most 100 ms waiting here, dropping the oldest. The app's sound card clock can run a hair
+        // faster than the PC's, and do-timestamp stamps audio when it leaves this queue: without a
+        // limit, the extra piled up unseen and the sound drifted further behind during long shares.
+        set_if_supported(appsrc.upcast_ref(), "max-time", "100000000");
+        set_if_supported(appsrc.upcast_ref(), "leaky-type", "downstream");
         self.pipeline.add(&appsrc)?;
         let pad = self.mixer.request_pad_simple("sink_%u").context("mixer refused an input")?;
         appsrc.static_pad("src").context("appsrc has no src pad")?.link(&pad)?;

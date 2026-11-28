@@ -263,7 +263,14 @@ for (const el of [$('nameInput'), $('roomInput')]) {
 
 let ws, myId, myName, iceServers;
 let localStream = null;
-const peers = new Map(); // id -> { pc, dc, name, polite, makingOffer, ignoreOffer, senders, streams:Set, relay }
+// Server ids start over when the server restarts, so peers are kept by "<session>-<id>": a newcomer
+// can't be mistaken for an old connection that happens to have had the same id.
+let session = 0;
+const keyOf = (id) => `${session}-${id}`;
+const peers = new Map(); // key -> { id, key, cid, orphan, pc, dc, name, polite, makingOffer, ignoreOffer, senders, streams:Set, relay }
+const cid = crypto.randomUUID(); // who we are across reconnects (hello.cid, see PROTOCOL.md)
+const knownCids = new Set();     // everyone we've been connected to: a hello from one of them means they're back
+const hello = () => ({ hello: { name: myName, cid } });
 
 // ---------- sidebar & status bar ----------
 function icon(name, title) {
@@ -481,40 +488,77 @@ $('joinBtn').onclick = async () => {
   history.replaceState(null, '', location.pathname + '#' + frag);
   await deriveRoom(frag);
   iceServers = await fetch('/ice').then((r) => r.json());
-
-  ws = new WebSocket(location.origin.replace(/^http/, 'ws'));
-  ws.onopen = () => {
-    ws.send(JSON.stringify({ type: 'join', room: roomId }));
-    // keepalive so free hosts (Render etc.) don't treat an active room as idle
-    // (a WebSocket message and an HTTP request: free hosts count both as activity)
-    setInterval(() => { if (ws.readyState === 1) ws.send('{"type":"ping"}'); fetch('/ice').catch(() => {}); }, 4 * 60 * 1000);
-  };
-  ws.onclose = () => { $('roomName').textContent = roomLabel + ' (disconnected, reload)'; $('stConn').textContent = 'Disconnected from server'; };
-  ws.onmessage = ({ data }) => {
-    const msg = JSON.parse(data);
-    recvQueue = recvQueue.then(() => onServerMessage(msg)).catch(console.error);
-  };
+  connect();
 };
+
+// ---------- the server connection ----------
+// The server only introduces people: video, sound and chat go directly between them. If the server
+// goes away (free hosts restart it now and then), everyone already here stays connected and we
+// reconnect in the background, as a newcomer with a new id (see PROTOCOL.md, "Server restarts").
+let joined = false, reconnecting = false, retries = 0;
+const RETRY_SECONDS = [2, 4, 8, 15, 30];
+
+function connect() {
+  const mine = ++session;
+  const sock = new WebSocket(location.origin.replace(/^http/, 'ws'));
+  ws = sock;
+  let welcomed = false;
+  // a server that's starting up can hold the connection for a long time without answering
+  const timeout = setTimeout(() => { if (!welcomed) sock.close(); }, 90_000);
+  sock.onopen = () => sock.send(JSON.stringify({ type: 'join', room: roomId }));
+  sock.onmessage = ({ data }) => {
+    const msg = JSON.parse(data);
+    if (msg.type === 'welcome') { welcomed = true; clearTimeout(timeout); }
+    // messages still queued from a previous connection would use ids from that server session
+    recvQueue = recvQueue.then(() => mine === session && onServerMessage(msg)).catch(console.error);
+  };
+  sock.onclose = () => {
+    clearTimeout(timeout);
+    if (mine !== session) return;
+    if (!joined) {
+      $('roomName').textContent = roomLabel + ' (disconnected, reload)';
+      $('stConn').textContent = 'Disconnected from server';
+      return;
+    }
+    if (!reconnecting) {
+      reconnecting = true;
+      for (const p of peers.values()) p.orphan = true;
+      $('roomName').textContent = roomLabel + ' (reconnecting…)';
+      addSystem('Lost the server, reconnecting… Everyone already here stays connected.');
+    }
+    setTimeout(connect, RETRY_SECONDS[Math.min(retries++, RETRY_SECONDS.length - 1)] * 1000);
+  };
+}
 
 async function onServerMessage(msg) {
   if (msg.type === 'full') alert('This room is full.');
   if (msg.type === 'welcome') {
     myId = msg.id;
-    $('join').style.display = 'none';
-    $('app').style.display = 'grid';
-    setInterval(pollRelay, 5000);
+    retries = 0;
+    if (!joined) {
+      joined = true;
+      $('join').style.display = 'none';
+      $('app').style.display = 'grid';
+      setInterval(pollRelay, 5000);
+      // keepalive so free hosts (Render etc.) don't treat an active room as idle
+      // (a WebSocket message and an HTTP request: free hosts count both as activity)
+      setInterval(() => { if (ws.readyState === 1) ws.send('{"type":"ping"}'); fetch('/ice').catch(() => {}); }, 4 * 60 * 1000);
+      addSystem('You joined. Video, audio and messages are end-to-end encrypted.');
+    } else if (reconnecting) {
+      reconnecting = false;
+      addSystem('Reconnected to the server.');
+    }
     $('roomName').textContent = roomLabel;
-    addSystem('You joined. Video, audio and messages are end-to-end encrypted.');
-    for (const id of msg.peers) { createPeer(id, true); signal(id, { hello: { name: myName } }); }
+    for (const id of msg.peers) { createPeer(id, true); signal(id, hello()); }
   }
   if (msg.type === 'peer-joined') {
     createPeer(msg.id, false).isNew = true; // announce in chat once we learn the name
-    signal(msg.id, { hello: { name: myName } });
+    signal(msg.id, hello());
   }
   if (msg.type === 'peer-left') {
-    const p = peers.get(msg.id);
+    const p = peers.get(keyOf(msg.id));
     if (p && p.name !== '…') addSystem(`${p.name} left`);
-    closePeer(msg.id);
+    closePeer(keyOf(msg.id));
   }
   if (msg.type === 'signal') {
     let data;
@@ -537,23 +581,30 @@ $('copyBtn').onclick = async () => {
 function createPeer(id, initiator) {
   const pc = new RTCPeerConnection({ iceServers });
   // name arrives in the encrypted "hello" — the server never sees it
-  const peer = { pc, name: '…', polite: Number(myId) > Number(id), makingOffer: false, ignoreOffer: false, senders: [], streams: new Set() };
-  peers.set(id, peer);
+  const key = keyOf(id);
+  const peer = { id, key, cid: null, orphan: false, pc, name: '…', polite: Number(myId) > Number(id), makingOffer: false, ignoreOffer: false, senders: [], streams: new Set() };
+  peers.set(key, peer);
+  // a connection from before a server restart can't be renegotiated: its id means someone else now
+  const send = (data) => { if (!peer.orphan) signal(id, data); };
 
   pc.onnegotiationneeded = async () => {
+    if (peer.orphan) return;
     try {
       peer.makingOffer = true;
       await pc.setLocalDescription();
-      signal(id, { description: pc.localDescription });
+      send({ description: pc.localDescription });
     } catch (e) { console.error(e); } finally { peer.makingOffer = false; }
   };
-  pc.onicecandidate = ({ candidate }) => candidate && signal(id, { candidate });
-  pc.onconnectionstatechange = () => { renderMembers(); if (pc.connectionState === 'failed') pc.restartIce(); };
+  pc.onicecandidate = ({ candidate }) => candidate && send({ candidate });
+  pc.onconnectionstatechange = () => {
+    renderMembers();
+    if (pc.connectionState === 'failed') { if (peer.orphan) dropOrphan(peer); else pc.restartIce(); }
+  };
   pc.ontrack = ({ streams: [stream] }) => {
     if (!stream) return;
     if (!peer.streams.has(stream.id)) addSystem(`${peer.name} started sharing`);
     peer.streams.add(stream.id);
-    showTile(stream.id, stream, peer.name, false, id);
+    showTile(stream.id, stream, peer.name, false, key);
     renderMembers();
     stream.onremovetrack = () => {
       if (stream.getTracks().length) return;
@@ -576,6 +627,8 @@ function setupChannel(peer, dc) {
   peer.dc = dc;
   const syncHistory = () => { for (const m of chatLog) if (!m.sys) dcSend(peer, { type: 'chat', ...m }); };
   if (dc.readyState === 'open') syncHistory(); else dc.onopen = syncHistory;
+  // no server is left to say an old connection's person left: its chat channel closing does
+  dc.onclose = () => { if (peer.orphan) dropOrphan(peer); };
   dc.onmessage = ({ data }) => {
     let m;
     try { m = JSON.parse(data); } catch { return; }
@@ -584,25 +637,44 @@ function setupChannel(peer, dc) {
   };
 }
 
-function closePeer(id) {
-  const p = peers.get(id);
+function closePeer(key) {
+  const p = peers.get(key);
   if (!p) return;
   p.streams.forEach(removeTile);
   p.pc.close();
-  peers.delete(id);
+  peers.delete(key);
   renderMembers();
 }
 
+// An old connection (from before a server restart) ends. Replaced: the same person is here again on
+// a new connection. Otherwise they left, unless they show up on a new connection in a moment
+// (they may have dropped the old one first, when our hello reached them).
+function dropOrphan(peer, replaced = false) {
+  if (peers.get(peer.key) !== peer) return;
+  closePeer(peer.key);
+  if (replaced) return;
+  setTimeout(() => {
+    const back = peer.cid && [...peers.values()].some((p) => !p.orphan && p.cid === peer.cid);
+    if (!back && peer.name !== '…') addSystem(`${peer.name} left`);
+  }, 5000);
+}
+
 async function onSignal(from, data) {
-  const peer = peers.get(from);
+  const peer = peers.get(keyOf(from));
   if (!peer) return;
   const { pc } = peer;
   try {
     if (data.hello) {
       peer.name = String(data.hello.name || 'anon').slice(0, 32);
       if (data.hello.rollback === false) peer.polite = true; // the native app can't take back offers: we do
+      if (typeof data.hello.cid === 'string') {
+        peer.cid = data.hello.cid;
+        for (const old of [...peers.values()]) if (old.orphan && old.cid === peer.cid) dropOrphan(old, true);
+        if (knownCids.has(peer.cid)) peer.isNew = false; // back after a server restart, not new
+        knownCids.add(peer.cid);
+      }
       if (peer.isNew) { addSystem(`${peer.name} joined`); peer.isNew = false; }
-      document.querySelectorAll(`.tile[data-peer="${from}"] .label`).forEach((s) => { s.textContent = peer.name; });
+      document.querySelectorAll(`.tile[data-peer="${peer.key}"] .label`).forEach((s) => { s.textContent = peer.name; });
       renderMembers();
       layout();
     } else if (data.stopped) {
@@ -673,10 +745,10 @@ $('shareBtn').onclick = async () => {
 
 function stopShare() {
   if (!localStream) return;
-  for (const [id, p] of peers) {
+  for (const p of peers.values()) {
     p.senders.forEach((s) => { try { p.pc.removeTrack(s); } catch {} });
     p.senders = [];
-    signal(id, { stopped: true });
+    if (!p.orphan) signal(p.id, { stopped: true });
   }
   localStream.getTracks().forEach((t) => t.stop());
   removeTile(localStream.id);

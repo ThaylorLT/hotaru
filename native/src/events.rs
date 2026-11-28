@@ -26,6 +26,9 @@ pub enum PeerChange {
     Left,
     /// an old connection to them (from before a server reconnect) was replaced by a new one
     Replaced,
+    /// an old connection ended: removed without a word for now ("left" follows if they don't
+    /// show up again on a new connection within a few seconds)
+    Gone,
 }
 
 /// A decoded video frame, ready to show: RGBA, `width * height * 4` bytes.
@@ -120,6 +123,7 @@ impl Frontend for Terminal {
                 PeerChange::Failed => println!("[peer] connection to {name} failed"),
                 PeerChange::Left => println!("[peer] {name} left"),
                 PeerChange::Replaced => println!("[peer] {name}: reconnected"),
+                PeerChange::Gone => {}
             },
             Event::Chat { msg, mine } => {
                 if !mine {

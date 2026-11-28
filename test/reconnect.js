@@ -1,0 +1,150 @@
+// The server restarts in the middle of a room (free hosts do that). Everyone stays connected: the
+// website and the native app reconnect in the background, and when the same person (hello.cid)
+// shows up on a new connection, it replaces the old one. Nobody "leaves" or "joins" in the chat.
+// Run: node test/reconnect.js   (after `cargo build --release` in native/)
+const puppeteer = require('puppeteer-core');
+const { spawn } = require('child_process');
+const path = require('path');
+
+const ROOT = path.join(__dirname, '..');
+const CHROME = process.env.CHROME || '/usr/bin/google-chrome';
+const BIN = process.env.TELINHA_BIN || path.join(ROOT, 'native/target/release/telinha');
+const PORT = 3410;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const results = [];
+const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok || !extra ? '' : '  ' + extra}`); };
+const until = async (fn, ms = 15000) => { const end = Date.now() + ms; let v; while (Date.now() < end) { if ((v = await fn())) return v; await sleep(200); } return v; };
+
+const startServer = () => spawn('node', ['server.js'], { cwd: ROOT, env: { ...process.env, PORT }, stdio: 'ignore' });
+
+// animated canvas + tone instead of a real screen (same as e2e.js)
+const fakeDisplay = () => {
+  MediaDevices.prototype.getDisplayMedia = async function () {
+    const c = Object.assign(document.createElement('canvas'), { width: 640, height: 360 });
+    const ctx = c.getContext('2d');
+    let f = 0;
+    setInterval(() => { ctx.fillStyle = `hsl(${f++ % 360},70%,50%)`; ctx.fillRect(0, 0, 640, 360); }, 33);
+    const stream = c.captureStream(30);
+    const ac = new AudioContext();
+    const osc = ac.createOscillator(); const dst = ac.createMediaStreamDestination();
+    osc.connect(dst); osc.start();
+    stream.addTrack(dst.stream.getAudioTracks()[0]);
+    return stream;
+  };
+};
+
+function startNative(link, name) {
+  const proc = spawn(BIN, ['join', link, '--name', name], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, TELINHA_FAKE_SCREEN: '1' } });
+  const lines = [];
+  for (const stream of [proc.stdout, proc.stderr]) {
+    let buf = '';
+    stream.on('data', (d) => {
+      buf += d.toString();
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        lines.push(buf.slice(0, i));
+        if (process.env.NATIVE_LOG) console.log(`  ${name} | ${buf.slice(0, i)}`);
+        buf = buf.slice(i + 1);
+      }
+    });
+  }
+  return { lines, has: (re) => lines.some((l) => re.test(l)), count: (re) => lines.filter((l) => re.test(l)).length, say: (t) => proc.stdin.write(t + '\n'), kill: () => proc.kill() };
+}
+
+(async () => {
+  let server = startServer();
+  await sleep(800);
+  const browser = await puppeteer.launch({ executablePath: CHROME, headless: 'new', args: ['--no-sandbox', '--no-proxy-server', '--autoplay-policy=no-user-gesture-required', '--use-fake-ui-for-media-stream'] });
+  const pageErrors = [];
+  const open = async (url, name, room) => {
+    const page = await (await browser.createBrowserContext()).newPage();
+    page.on('pageerror', (e) => pageErrors.push(`${name}: ${e.message}`));
+    await page.evaluateOnNewDocument(fakeDisplay);
+    await page.goto(url);
+    await page.$eval('#nameInput', (e, n) => { e.value = n; }, name);
+    if (room) await page.$eval('#roomInput', (e, n) => { e.value = n; }, room);
+    await page.$eval('#joinBtn', (b) => b.click());
+    await page.waitForSelector('#app', { visible: true });
+    return page;
+  };
+  const frames = (p, label) => p.evaluate((label) => {
+    const v = [...document.querySelectorAll('.tile')].find((t) => t.querySelector('.label')?.textContent === label)?.querySelector('video');
+    return v && v.videoWidth ? v.getVideoPlaybackQuality().totalVideoFrames : 0;
+  }, label);
+  const playing = async (p, label) => { const a = await frames(p, label); await sleep(1000); const b = await frames(p, label); return b > a; };
+  const texts = (p) => p.$$eval('#messages .msg .text', (els) => els.map((e) => e.textContent));
+  const sinceRestart = async (p) => { const t = await texts(p); return t.slice(t.findIndex((x) => x.startsWith('Lost the server'))); };
+  const say = (p, text) => p.evaluate((t) => { $('chatInput').value = t; $('chatForm').requestSubmit(); }, text);
+  // everyone connected exactly once (no old connection left over), by name
+  const settled = (p, names) => p.evaluate((names) => {
+    const ps = [...peers.values()];
+    return ps.length === names.length && ps.every((x) => !x.orphan && x.pc.connectionState === 'connected' && x.dc?.readyState === 'open')
+      && names.every((n) => ps.some((x) => x.name === n));
+  }, names);
+  let n1, n2;
+  try {
+    const a = await open(`http://localhost:${PORT}/`, 'Lucas', 'reconnect');
+    const link = await a.evaluate(() => location.href);
+    n1 = startNative(link, 'Nativo');
+    n2 = startNative(link, 'Nativo2');
+    const b = await open(link, 'Bia');
+    check('everyone connects', !!(await until(async () => n1.has(/connected to Bia/) && n2.has(/connected to Bia/) && await settled(a, ['Nativo', 'Nativo2', 'Bia']), 30000)));
+    n1.say('/share');
+    await b.$eval('#shareBtn', (x) => x.click());
+    const tilesInfo = (p) => p.evaluate(() => [...document.querySelectorAll('.tile')].map((t) => { const v = t.querySelector('video'); return `${t.dataset.key}:${t.querySelector(".label").textContent}:${v?.videoWidth}x${v?.videoHeight}:${v?.getVideoPlaybackQuality().totalVideoFrames}:${v?.paused}:${v?.readyState}`; }));
+    check('Lucas plays Nativo\'s screen', !!(await until(() => playing(a, 'Nativo'), 25000)), JSON.stringify(await tilesInfo(a)));
+    check('Lucas plays Bia\'s screen', !!(await until(() => playing(a, 'Bia'), 25000)),
+      JSON.stringify(await tilesInfo(a)));
+
+    // the server restarts
+    server.kill('SIGKILL');
+    await sleep(1500);
+    server = startServer();
+    check('native: notices the server is gone', !!(await until(() => n1.has(/^\[room\] lost the server/), 10000)), n1.lines.join('\n'));
+    check('website: notices the server is gone', !!(await until(async () => (await texts(a)).some((t) => t.startsWith('Lost the server')), 10000)));
+    n1.say('during the restart');
+    check('chat still works with no server', !!(await until(async () => (await texts(a)).includes('during the restart'))));
+    check('native: reconnects', !!(await until(() => n1.has(/^\[room\] reconnected to the server/), 30000)), n1.lines.join('\n'));
+    check('website: reconnects', !!(await until(async () => (await texts(a)).includes('Reconnected to the server.') && (await texts(b)).includes('Reconnected to the server.'), 30000)));
+    check('native: did not leave the room', !n1.has(/^\[room\] left/));
+
+    // old connections replaced by new ones, everywhere
+    check('Lucas: everyone on a new connection, nobody twice', !!(await until(() => settled(a, ['Nativo', 'Nativo2', 'Bia']), 30000)),
+      JSON.stringify(await a.evaluate(() => [...peers.values()].map((x) => `${x.key}:${x.name}:${x.orphan}:${x.pc.connectionState}`))));
+    check('Bia: same', !!(await until(() => settled(b, ['Lucas', 'Nativo', 'Nativo2']), 30000)));
+    check('Nativo: Lucas, Bia and Nativo2 reconnected', !!(await until(() => n1.has(/^\[peer\] Lucas: reconnected/) && n1.has(/^\[peer\] Bia: reconnected/) && n1.has(/^\[peer\] Nativo2: reconnected/), 30000)), n1.lines.join('\n'));
+    check('Lucas plays Nativo\'s screen again', !!(await until(() => playing(a, 'Nativo'), 25000)));
+    check('Lucas plays Bia\'s screen again', !!(await until(() => playing(a, 'Bia'), 25000)));
+    const rtcInfo = (p) => p.evaluate(() => [...peers.values()].map((x) => `${x.key}:${x.name}:${x.pc.signalingState}:${x.pc.connectionState}:defer=${x.deferTracks}:polite=${x.polite}:` +
+      x.pc.getTransceivers().map((t) => `${t.mid}/${t.direction}/${t.currentDirection}/${t.sender.track?.kind}`).join(',')));
+    check('Nativo2 receives both screens again', !!(await until(() => n2.count(/^\[media\] receiving video from Nativo$/) >= 2 && n2.count(/^\[media\] receiving video from Bia$/) >= 2, 25000)),
+      JSON.stringify(await rtcInfo(b), null, 1));
+    check('one tile per screen for Lucas', (await a.$$eval('.tile', (t) => t.length)) === 2);
+    await sleep(6000); // a wrong "left" would show up 5 s after an old connection ends
+    const noise = (await sinceRestart(a)).concat(await sinceRestart(b)).filter((t) => / (left|joined)$/.test(t));
+    check('nobody "left" or "joined" in the chat', noise.length === 0, noise.join(' | '));
+    await say(a, 'after the restart');
+    check('chat reaches everyone on the new connections', !!(await until(async () => (await texts(b)).includes('after the restart') && n1.has(/Lucas: after the restart/), 10000)));
+
+    // someone new joins after the restart
+    const d = await open(link, 'Dani');
+    check('newcomer plays both screens', !!(await until(async () => await playing(d, 'Nativo') && await playing(d, 'Bia'), 25000)));
+    check('Lucas sees Dani join', !!(await until(async () => (await texts(a)).includes('Dani joined') && await settled(a, ['Nativo', 'Nativo2', 'Bia', 'Dani']), 15000)));
+
+    // leaving still works
+    await a.close();
+    check('Nativo notices Lucas left', !!(await until(() => n1.has(/^\[peer\] Lucas left/), 20000)), n1.lines.join('\n'));
+    check('Bia sees Lucas left', !!(await until(async () => (await texts(b)).includes('Lucas left'), 20000)));
+    const errs = n1.lines.concat(n2.lines).filter((l) => /failed decryption|could not|\[webrtc\]/i.test(l));
+    check('no errors', errs.length === 0 && pageErrors.length === 0, errs.concat(pageErrors).join('\n'));
+  } catch (e) {
+    check('test crashed', false, e.stack);
+  } finally {
+    n1?.kill(); n2?.kill();
+    await browser.close();
+    server.kill();
+    const failed = results.filter((ok) => !ok).length;
+    console.log(`\n${results.length - failed}/${results.length} passed`);
+    process.exit(failed ? 1 : 0);
+  }
+})();
