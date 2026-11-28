@@ -24,6 +24,8 @@ pub enum PeerChange {
     Connected,
     Failed,
     Left,
+    /// an old connection to them (from before a server reconnect) was replaced by a new one
+    Replaced,
 }
 
 /// A decoded video frame, ready to show: RGBA, `width * height * 4` bytes.
@@ -40,7 +42,7 @@ pub enum Event {
     /// someone's screen (or its audio) started arriving
     RemoteMedia { id: String, name: String, kind: String },
     RemoteStopped { id: String, name: String },
-    /// a new picture from someone's screen (only when the frontend `wants_video`)
+    /// a new picture from someone's screen (only when the frontend `wants_media`)
     Frame { id: String, frame: Frame },
     /// our own share: started (with a description) or stopped (with the reason)
     Sharing { description: String },
@@ -56,8 +58,9 @@ pub enum Event {
 /// The window or the terminal.
 pub trait Frontend: Send + Sync + 'static {
     fn event(&self, event: Event);
-    /// Decode incoming video into `Event::Frame`s? (the terminal doesn't show it, so it doesn't)
-    fn wants_video(&self) -> bool {
+    /// Decode incoming screens into `Event::Frame`s and play their sound? (the terminal shows
+    /// neither, so it doesn't)
+    fn wants_media(&self) -> bool {
         false
     }
 }
@@ -69,6 +72,8 @@ pub enum Command {
     Share,
     Stop,
     Leave,
+    /// someone's sound: volume 0.0–1.0, muted
+    Volume { id: String, volume: f64, muted: bool },
 }
 
 pub fn hhmm(ts_ms: i64) -> String {
@@ -114,6 +119,7 @@ impl Frontend for Terminal {
                 PeerChange::Connected => println!("[peer] connected to {name}"),
                 PeerChange::Failed => println!("[peer] connection to {name} failed"),
                 PeerChange::Left => println!("[peer] {name} left"),
+                PeerChange::Replaced => println!("[peer] {name}: reconnected"),
             },
             Event::Chat { msg, mine } => {
                 if !mine {

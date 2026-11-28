@@ -6,7 +6,8 @@
 //! through an appsrc. We ask PipeWire for 48 kHz stereo float, so it converts/downmixes for us
 //! (games often play 5.1; the centre channel with dialogue is mixed in instead of lost).
 
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
@@ -32,6 +33,16 @@ pub fn caps() -> gst::Caps {
 /// A running capture. Dropping it (or `stop`) disconnects from the app and ends the thread.
 pub struct Capture {
     quit: pw::channel::Sender<()>,
+    failed: Arc<AtomicBool>,
+}
+
+impl Capture {
+    /// PipeWire gave up on this stream (e.g. "defined target not found": the app replaced its
+    /// audio stream with a new one, as browsers do when a video goes fullscreen). A new capture
+    /// of the new stream is the fix; that's the follower's job (share.rs).
+    pub fn failed(&self) -> bool {
+        self.failed.load(Ordering::SeqCst)
+    }
 }
 
 impl Drop for Capture {
@@ -45,13 +56,15 @@ impl Drop for Capture {
 pub fn spawn(target_serial: u64, appsrc: gst_app::AppSrc) -> Result<Capture> {
     let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
     let (quit_tx, quit_rx) = pw::channel::channel::<()>();
+    let failed = Arc::new(AtomicBool::new(false));
+    let failed2 = failed.clone();
     std::thread::Builder::new().name("pipewire-audio".into()).spawn(move || {
-        if let Err(e) = run(target_serial, appsrc, &ready_tx, quit_rx) {
+        if let Err(e) = run(target_serial, appsrc, &ready_tx, quit_rx, failed2) {
             let _ = ready_tx.send(Err(e.to_string()));
         }
     })?;
     match ready_rx.recv_timeout(Duration::from_secs(5)) {
-        Ok(Ok(())) => Ok(Capture { quit: quit_tx }),
+        Ok(Ok(())) => Ok(Capture { quit: quit_tx, failed }),
         Ok(Err(e)) => Err(anyhow!("PipeWire capture failed: {e}")),
         Err(_) => Err(anyhow!("PipeWire capture didn't start (no answer in 5 s)")),
     }
@@ -62,6 +75,7 @@ fn run(
     appsrc: gst_app::AppSrc,
     ready: &mpsc::Sender<Result<(), String>>,
     quit: pw::channel::Receiver<()>,
+    failed: Arc<AtomicBool>,
 ) -> Result<(), pw::Error> {
     pw::init();
     let mainloop = pw::main_loop::MainLoopRc::new(None)?;
@@ -85,9 +99,12 @@ fn run(
 
     let _listener = stream
         .add_local_listener_with_user_data(appsrc)
-        .state_changed(|_, _, _old, new| {
+        .state_changed(move |_, _, _old, new| {
             if let pw::stream::StreamState::Error(e) = new {
-                eprintln!("\nPipeWire stream error: {e}");
+                if std::env::var_os("TELINHA_DEBUG").is_some() {
+                    eprintln!("[debug] PipeWire audio capture of node {target_serial}: {e}");
+                }
+                failed.store(true, Ordering::SeqCst);
             }
         })
         .process(|stream, appsrc| {

@@ -4,7 +4,8 @@
 //! Opus are handed to every peer's connection (`add_outputs`).
 //!
 //! Video: same path as `capture-test`. PipeWire hands over GPU buffers, OpenGL converts them to
-//! NV12, NVENC encodes. Frames above 60 fps are dropped before any work is done on them.
+//! NV12, NVENC encodes. Frames above 60 fps, and frames OpenGL couldn't upload (see
+//! `filter_frames`), are dropped before any work is done on them.
 //! Browsers only all agree on H.264 "constrained baseline" (Firefox's decoder needs it).
 //!
 //! Audio: the apps that go with what you picked (see picker.rs) are captured one PipeWire stream
@@ -100,7 +101,7 @@ impl Share {
         let encoder = pipeline.by_name("enc").context("encoder missing")?;
         configure_encoder(&encoder, &encoder_name, bitrate_kbps);
         if !fake {
-            limit_fps(&pipeline.by_name("src").context("capture source missing")?);
+            filter_frames(&pipeline.by_name("src").context("capture source missing")?);
         }
 
         let mixer = pipeline.by_name("mix").context("audio mixer missing")?;
@@ -292,7 +293,8 @@ impl Mix {
         };
         let wanted: Vec<&AppStream> = wanted(target, &streams, &hypr, &parent_from_proc);
         let mut captures = self.captures.lock().unwrap();
-        captures.retain(|serial, _| wanted.iter().any(|s| s.serial == *serial));
+        // gone (or failed: recaptured below if the stream is still there)
+        captures.retain(|serial, c| !c._capture.failed() && wanted.iter().any(|s| s.serial == *serial));
         for s in wanted {
             if !captures.contains_key(&s.serial) {
                 match self.capture(s) {
@@ -337,29 +339,140 @@ impl Mix {
     }
 }
 
-/// Drop frames that come faster than MAX_FPS, right at the source: dropping them there also
-/// returns the buffer to the compositor at once. Timing jitter is tolerated, so a 120 Hz screen
-/// gives exactly every other frame, and a 144 Hz one still averages 60.
-fn limit_fps(src: &gst::Element) {
+/// Right at the source, before any work is done on them:
+///
+/// - Drop frames OpenGL can't upload, which would end the whole share (viewers just keep the last
+///   good picture instead):
+///   - frames the compositor failed to capture: xdg-desktop-portal-hyprland still hands them
+///     over, flagged corrupted and often empty;
+///   - stale frames of the old size after the shared window was resized (e.g. made fullscreen):
+///     pipewiresrc's keepalive re-sends its last frame when nothing new comes for a second, and
+///     keeps that frame across a size change (upstream bug), so the frame's size no longer
+///     matches the stream's.
+/// - Drop frames that come faster than MAX_FPS (this also returns the buffer to the compositor at
+///   once). Timing jitter is tolerated, so a 120 Hz screen gives exactly every other frame, and a
+///   144 Hz one still averages 60.
+fn filter_frames(src: &gst::Element) {
     let interval = gst::ClockTime::SECOND / MAX_FPS;
     let tolerance = interval / 4;
     let next: Mutex<Option<gst::ClockTime>> = Mutex::new(None);
-    if let Some(pad) = src.static_pad("src") {
-        pad.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
-            let Some(pts) = info.buffer().and_then(|b| b.pts()) else { return gst::PadProbeReturn::Ok };
-            let mut next = next.lock().unwrap();
-            match *next {
-                Some(n) if pts + tolerance < n => gst::PadProbeReturn::Drop,
-                Some(n) if pts < n + interval => {
-                    *next = Some(n + interval);
-                    gst::PadProbeReturn::Ok
+    let size: Mutex<Option<(u32, u32)>> = Mutex::new(None);
+    let (failed, stale) = (Skipped::new("frame(s) the compositor couldn't capture"), Skipped::new("stale frame(s) from before a resize"));
+    let Some(pad) = src.static_pad("src") else { return };
+    pad.add_probe(gst::PadProbeType::BUFFER | gst::PadProbeType::EVENT_DOWNSTREAM, move |_, info| {
+        let buffer = match &info.data {
+            Some(gst::PadProbeData::Event(event)) => {
+                if let gst::EventView::Caps(caps) = event.view() {
+                    let s = caps.caps().structure(0);
+                    let (w, h) = (s.and_then(|s| s.get::<i32>("width").ok()), s.and_then(|s| s.get::<i32>("height").ok()));
+                    if let (Some(w), Some(h)) = (w, h) {
+                        let new = (w as u32, h as u32);
+                        let mut size = size.lock().unwrap();
+                        if size.is_some_and(|old| old != new) {
+                            eprintln!("[share] captured size is now {w}×{h}");
+                        }
+                        *size = Some(new);
+                    }
                 }
-                _ => {
-                    // first frame, or the screen was idle for a while: restart the schedule
-                    *next = Some(pts + interval);
-                    gst::PadProbeReturn::Ok
-                }
+                return gst::PadProbeReturn::Ok;
             }
-        });
+            Some(gst::PadProbeData::Buffer(buffer)) => buffer,
+            _ => return gst::PadProbeReturn::Ok,
+        };
+        if buffer.n_memory() == 0 || buffer.size() == 0 || buffer.flags().contains(gst::BufferFlags::CORRUPTED) {
+            return failed.skip();
+        }
+        if let (Some(meta), Some(size)) = (buffer.meta::<gst_video::VideoMeta>(), *size.lock().unwrap()) {
+            if (meta.width(), meta.height()) != size {
+                return stale.skip();
+            }
+        }
+        let Some(pts) = buffer.pts() else { return gst::PadProbeReturn::Ok };
+        let mut next = next.lock().unwrap();
+        match *next {
+            Some(n) if pts + tolerance < n => gst::PadProbeReturn::Drop,
+            Some(n) if pts < n + interval => {
+                *next = Some(n + interval);
+                gst::PadProbeReturn::Ok
+            }
+            _ => {
+                // first frame, or the screen was idle for a while: restart the schedule
+                *next = Some(pts + interval);
+                gst::PadProbeReturn::Ok
+            }
+        }
+    });
+}
+
+/// Counts frames dropped for one reason, and says so in the terminal now and then.
+struct Skipped {
+    what: &'static str,
+    count: std::sync::atomic::AtomicU64,
+}
+
+impl Skipped {
+    fn new(what: &'static str) -> Skipped {
+        Skipped { what, count: std::sync::atomic::AtomicU64::new(0) }
+    }
+
+    fn skip(&self) -> gst::PadProbeReturn {
+        let n = self.count.fetch_add(1, Ordering::Relaxed) + 1;
+        if n == 1 || n % 300 == 0 {
+            eprintln!("[share] skipped {n} {}", self.what);
+        }
+        gst::PadProbeReturn::Drop
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn caps(width: i32) -> gst::Caps {
+        gst::Caps::builder("video/x-raw").field("format", "RGBA").field("width", width).field("height", width).build()
+    }
+
+    fn frame(width: u32, ms: u64) -> gst::Buffer {
+        let mut buffer = gst::Buffer::from_slice(vec![0u8; (width * width * 4) as usize]);
+        let b = buffer.get_mut().unwrap();
+        b.set_pts(gst::ClockTime::from_mseconds(ms));
+        gst_video::VideoMeta::add(b, gst_video::VideoFrameFlags::empty(), gst_video::VideoFormat::Rgba, width, width).unwrap();
+        buffer
+    }
+
+    #[test]
+    fn frames_opengl_cannot_upload_are_dropped() {
+        gst::init().unwrap();
+        let pipeline = gst::parse::launch("appsrc name=src format=time ! appsink name=sink sync=false")
+            .unwrap()
+            .downcast::<gst::Pipeline>()
+            .unwrap();
+        let src = pipeline.by_name("src").unwrap().downcast::<gst_app::AppSrc>().unwrap();
+        let sink = pipeline.by_name("sink").unwrap().downcast::<gst_app::AppSink>().unwrap();
+        filter_frames(src.upcast_ref());
+        pipeline.set_state(gst::State::Playing).unwrap();
+
+        src.set_caps(Some(&caps(64)));
+        let small = frame(64, 0);
+        src.push_buffer(small.clone()).unwrap(); // kept
+        let mut empty = gst::Buffer::new();
+        empty.get_mut().unwrap().set_pts(gst::ClockTime::from_mseconds(33));
+        src.push_buffer(empty).unwrap(); // capture failed, no data
+        let mut corrupted = frame(64, 66);
+        corrupted.get_mut().unwrap().set_flags(gst::BufferFlags::CORRUPTED);
+        src.push_buffer(corrupted).unwrap();
+        src.set_caps(Some(&caps(128))); // the window got bigger
+        let mut stale = small.copy();
+        stale.get_mut().unwrap().set_pts(gst::ClockTime::from_mseconds(100));
+        src.push_buffer(stale).unwrap(); // keepalive re-sending the old size
+        src.push_buffer(frame(128, 133)).unwrap(); // kept
+        src.end_of_stream().unwrap();
+
+        let mut widths = vec![];
+        while let Some(sample) = sink.try_pull_sample(gst::ClockTime::from_seconds(2)) {
+            widths.push(sample.buffer().unwrap().meta::<gst_video::VideoMeta>().unwrap().width());
+        }
+        pipeline.set_state(gst::State::Null).unwrap();
+        assert_eq!(widths, vec![64, 128]);
     }
 }

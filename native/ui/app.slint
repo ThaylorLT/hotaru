@@ -1,7 +1,7 @@
 // Telinha's window: the same layout and colors as the website (index.html), Ripcord-style.
 // ui.rs fills the models and answers the callbacks.
 
-import { ScrollView, Palette } from "std-widgets.slint";
+import { ScrollView, Palette, Slider } from "std-widgets.slint";
 
 export global Theme {
     in-out property <bool> dark: true;
@@ -39,6 +39,9 @@ export struct Tile {
     has-frame: bool,
     aspect: float, // width / height of the picture
     note: string, // shown instead of a picture ("Sharing your screen", "Connecting…")
+    has-audio: bool,
+    volume: float, // 0–1
+    muted: bool,
 }
 
 export struct Tab {
@@ -99,6 +102,8 @@ component Btn inherits Rectangle {
 component IconBtn inherits Rectangle {
     in property <image> icon;
     in property <length> size: 14px;
+    in property <color> tint: Theme.dim;
+    in property <color> hover-tint: Theme.text;
     callback clicked();
     width: size + 6px;
     height: size + 6px;
@@ -106,7 +111,7 @@ component IconBtn inherits Rectangle {
         source: root.icon;
         width: root.size;
         height: root.size;
-        tint: ta.has-hover ? Theme.text : Theme.dim;
+        tint: ta.has-hover ? root.hover-tint : root.tint;
     }
     ta := TouchArea {
         mouse-cursor: pointer;
@@ -275,7 +280,11 @@ component MemberRow inherits Rectangle {
 component TileView inherits Rectangle {
     in property <Tile> tile;
     in property <bool> focused;
+    in property <bool> fullscreen;
     callback toggle-focus();
+    callback toggle-fullscreen();
+    callback volume-changed(float);
+    callback toggle-mute();
     // the picture keeps its shape inside the cell; label and controls stick to the picture
     property <float> ar: tile.aspect > 0 ? tile.aspect : 16 / 9;
     property <length> fw: min(root.width, root.height * ar);
@@ -310,26 +319,53 @@ component TileView inherits Rectangle {
             background: #000000aa;
             label := Text { text: tile.name; color: #fff; font-size: 12px; }
         }
+        // click: just this screen / everyone; double-click: fullscreen. The controls live inside,
+        // so hovering them still counts as hovering the picture.
         ta := TouchArea {
             mouse-cursor: pointer;
             clicked => { root.toggle-focus(); }
-        }
-        // focus / back to everyone
-        Rectangle {
-            x: parent.width - self.width - 8px;
-            y: parent.height - self.height - 8px;
-            width: 23px;
-            height: 23px;
-            opacity: ta.has-hover || zoom.has-hover ? 1 : 0;
-            Icon {
-                source: root.focused ? @image-url("icons/minimize.svg") : @image-url("icons/maximize.svg");
-                width: 17px;
-                height: 17px;
-                tint: #fff;
-            }
-            zoom := TouchArea {
-                mouse-cursor: pointer;
-                clicked => { root.toggle-focus(); }
+            double-clicked => { root.toggle-fullscreen(); }
+            Rectangle {
+                y: parent.height - self.height;
+                height: 36px;
+                opacity: ta.has-hover ? 1 : 0;
+                animate opacity { duration: 150ms; }
+                background: @linear-gradient(180deg, #00000000 0%, #000000bb 100%);
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    padding-top: 10px;
+                    padding-bottom: 4px;
+                    spacing: 8px;
+                    if tile.has-audio: VerticalLayout {
+                        alignment: center;
+                        IconBtn {
+                            icon: tile.muted ? @image-url("icons/speaker-off.svg") : @image-url("icons/speaker.svg");
+                            size: 17px;
+                            tint: #ffffffd9;
+                            hover-tint: #fff;
+                            clicked => { root.toggle-mute(); }
+                        }
+                    }
+                    if tile.has-audio: Slider {
+                        width: 90px;
+                        minimum: 0;
+                        maximum: 1;
+                        value: tile.volume;
+                        changed(v) => { root.volume-changed(v); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    VerticalLayout {
+                        alignment: center;
+                        IconBtn {
+                            icon: root.fullscreen ? @image-url("icons/minimize.svg") : @image-url("icons/maximize.svg");
+                            size: 17px;
+                            tint: #ffffffd9;
+                            hover-tint: #fff;
+                            clicked => { root.toggle-fullscreen(); }
+                        }
+                    }
+                }
             }
         }
     }
@@ -436,6 +472,13 @@ export component MainWindow inherits Window {
     callback copy-link();
     callback leave();
     callback focus-changed();
+    callback set-volume(string, float, bool); // someone's sound: volume, muted
+
+    // one screen over the whole display; Esc (or the button) to come back
+    in property <bool> fullscreen;
+    in property <Tile> big-tile;
+    callback enter-fullscreen(string);
+    callback exit-fullscreen();
 
     // which app's sound goes with the share (when the picker couldn't tell)
     in property <bool> asking-audio;
@@ -604,6 +647,9 @@ export component MainWindow inherits Window {
                             root.focused-id = root.focused-id == "" ? tile.id : "";
                             root.focus-changed();
                         }
+                        toggle-fullscreen => { root.enter-fullscreen(tile.id); }
+                        volume-changed(v) => { root.set-volume(tile.id, v, false); }
+                        toggle-mute => { root.set-volume(tile.id, tile.volume, !tile.muted); }
                     }
                 }
                 Rectangle { height: 1px; background: Theme.line; }
@@ -689,6 +735,29 @@ export component MainWindow inherits Window {
                 }
             }
         }
+    }
+
+    if root.fullscreen: Rectangle {
+        background: #000;
+        fs := FocusScope {
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    root.exit-fullscreen();
+                    return accept;
+                }
+                return reject;
+            }
+            TileView {
+                tile: root.big-tile;
+                focused: true;
+                fullscreen: true;
+                toggle-focus => { }
+                toggle-fullscreen => { root.exit-fullscreen(); }
+                volume-changed(v) => { root.set-volume(root.big-tile.id, v, false); }
+                toggle-mute => { root.set-volume(root.big-tile.id, root.big-tile.volume, !root.big-tile.muted); }
+            }
+        }
+        init => { fs.focus(); }
     }
 
     // "which app's sound?" over everything

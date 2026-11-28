@@ -486,7 +486,8 @@ $('joinBtn').onclick = async () => {
   ws.onopen = () => {
     ws.send(JSON.stringify({ type: 'join', room: roomId }));
     // keepalive so free hosts (Render etc.) don't treat an active room as idle
-    setInterval(() => ws.readyState === 1 && ws.send('{"type":"ping"}'), 4 * 60 * 1000);
+    // (a WebSocket message and an HTTP request: free hosts count both as activity)
+    setInterval(() => { if (ws.readyState === 1) ws.send('{"type":"ping"}'); fetch('/ice').catch(() => {}); }, 4 * 60 * 1000);
   };
   ws.onclose = () => { $('roomName').textContent = roomLabel + ' (disconnected, reload)'; $('stConn').textContent = 'Disconnected from server'; };
   ws.onmessage = ({ data }) => {

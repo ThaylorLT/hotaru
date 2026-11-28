@@ -97,7 +97,17 @@ pub fn truncate(s: &str, max_chars: usize) -> String {
 struct App {
     room: Room,
     name: String,
-    my_id: OnceLock<String>,
+    /// our id from the server; a new one after each reconnect
+    my_id: Mutex<String>,
+    /// counts server connections: peers are known to the window as "<session>-<id>", since ids
+    /// start over when the server restarts
+    session: AtomicU32,
+    /// who we are across reconnects (PROTOCOL.md: hello.cid)
+    cid: String,
+    /// connections from before the server connection dropped: still working (video, sound,
+    /// chat), but nothing can be renegotiated on them. Replaced when the same person shows up
+    /// again (same cid), dropped when they close.
+    orphans: Mutex<Vec<Arc<Peer>>>,
     /// JSON text frames for the server, written in order by one task
     out: mpsc::UnboundedSender<String>,
     peers: Mutex<HashMap<String, Arc<Peer>>>,
@@ -121,24 +131,47 @@ impl App {
         self.ui.event(Event::Problem(topic, text.into()));
     }
 
-    fn my_id(&self) -> &str {
-        self.my_id.get().map(String::as_str).unwrap_or("")
+    fn my_id(&self) -> String {
+        self.my_id.lock().unwrap().clone()
     }
 
     /// Encrypt a payload for one peer and queue it for the server.
-    fn signal(&self, to: &str, payload: Value) {
-        let sealed = self.room.seal(payload.to_string().as_bytes(), self.my_id(), to);
-        let _ = self.out.send(json!({ "type": "signal", "to": to, "data": sealed }).to_string());
+    fn signal(&self, to: &Peer, payload: Value) {
+        if to.orphan.load(Ordering::SeqCst) {
+            return; // the server doesn't know that id any more (ids start over after a restart)
+        }
+        let sealed = self.room.seal(payload.to_string().as_bytes(), &self.my_id(), &to.id);
+        let _ = self.out.send(json!({ "type": "signal", "to": to.id, "data": sealed }).to_string());
     }
 
+    /// By server id, in the current server session.
     fn peer(&self, id: &str) -> Option<Arc<Peer>> {
         self.peers.lock().unwrap().get(id).cloned()
+    }
+
+    /// By the window's key, including connections from before a reconnect.
+    fn peer_by_key(&self, key: &str) -> Option<Arc<Peer>> {
+        let current = self.peers.lock().unwrap().values().find(|p| p.key == key).cloned();
+        current.or_else(|| self.orphans.lock().unwrap().iter().find(|p| p.key == key).cloned())
+    }
+
+    fn all_peers(&self) -> Vec<Arc<Peer>> {
+        let mut all: Vec<_> = self.peers.lock().unwrap().values().cloned().collect();
+        all.extend(self.orphans.lock().unwrap().iter().cloned());
+        all
     }
 }
 
 /// One person in the room and our WebRTC connection to them.
 struct Peer {
+    /// the server's id for them (only meaningful in the session they were made in)
     id: String,
+    /// "<session>-<id>": unique for the whole run, what the window and the share use
+    key: String,
+    /// from before a server reconnect (see `App::orphans`)
+    orphan: AtomicBool,
+    /// who they are across reconnects (their hello.cid)
+    cid: Mutex<String>,
     /// perfect negotiation: on colliding offers, the polite side takes its own back. webrtcbin
     /// can't (it refuses every rollback, still in GStreamer main as of 2026-11), so we're never
     /// polite towards browsers: our hello says "rollback": false and they become the polite one.
@@ -169,6 +202,11 @@ struct Peer {
     media_waiting: AtomicU32,
     /// payload types seen in either side's SDP: number → "H264/90000 packetization-mode=1;…"
     payload_types: Mutex<HashMap<u32, String>>,
+    /// what we show/play of theirs, by kind ("video", "audio")
+    branches: Mutex<HashMap<String, crate::incoming::Branch>>,
+    /// their sound: volume 0.0–1.0 and muted, set from the window; and where it applies
+    volume: Mutex<(f64, bool)>,
+    volume_element: Mutex<Option<gst::Element>>,
 }
 
 struct MediaOut {
@@ -255,16 +293,14 @@ pub async fn run(opts: Options, ui: Arc<dyn Frontend>, mut commands: mpsc::Unbou
     let room = Room::from_link(&opts.link)?;
     let ice = fetch_ice(&room.origin, ui.as_ref()).await;
 
-    let (ws, _) = tokio_tungstenite::connect_async(&room.ws_url)
-        .await
-        .with_context(|| format!("could not connect to {}", room.ws_url))?;
-    let (mut ws_tx, mut ws_rx) = ws.split();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
-
     let app = Arc::new(App {
         room,
         name: opts.name,
-        my_id: OnceLock::new(),
+        my_id: Mutex::default(),
+        session: AtomicU32::new(0),
+        cid: uuid::Uuid::new_v4().simple().to_string(),
+        orphans: Mutex::default(),
         out: out_tx.clone(),
         peers: Mutex::default(),
         chat: Mutex::default(),
@@ -274,30 +310,6 @@ pub async fn run(opts: Options, ui: Arc<dyn Frontend>, mut commands: mpsc::Unbou
         msid: format!("telinha-{}", uuid::Uuid::new_v4()),
         runtime: tokio::runtime::Handle::current(),
         ui,
-    });
-
-    // everything for the server goes through one writer, so messages keep their order
-    let writer = tokio::spawn(async move {
-        while let Some(text) = out_rx.recv().await {
-            if ws_tx.send(Message::text(text)).await.is_err() {
-                break;
-            }
-        }
-        let _ = ws_tx.close().await;
-    });
-    out_tx.send(json!({ "type": "join", "room": app.room.room_id }).to_string())?;
-
-    // keepalive, so free hosts don't treat an active room as idle (same as the website)
-    let keepalive = out_tx.clone();
-    let pinger = tokio::spawn(async move {
-        let mut tick = tokio::time::interval(Duration::from_secs(240));
-        tick.tick().await;
-        loop {
-            tick.tick().await;
-            if keepalive.send(r#"{"type":"ping"}"#.into()).is_err() {
-                break;
-            }
-        }
     });
 
     // what the person asks for; sharing waits for the screen picker, so it gets its own task
@@ -310,42 +322,133 @@ pub async fn run(opts: Options, ui: Arc<dyn Frontend>, mut commands: mpsc::Unbou
                 Command::Share => start_share(&worker).await,
                 Command::Stop => stop_share(&worker, "stopped sharing"),
                 Command::Leave => break,
+                Command::Volume { id, volume, muted } => {
+                    if let Some(peer) = worker.peer_by_key(&id) {
+                        *peer.volume.lock().unwrap() = (volume, muted);
+                        if let Some(level) = peer.volume_element.lock().unwrap().as_ref() {
+                            level.set_property("volume", crate::incoming::gain(volume));
+                            level.set_property("mute", muted);
+                        }
+                    }
+                }
             }
         }
         let _ = leave_tx.send(());
     });
 
+    // The server only introduces people: once connected, video, sound and chat go directly
+    // between computers. So if the server goes away (a free host restarting it, a network
+    // blip), the room goes on, and we reconnect in the background for whoever comes next.
     let mut joined_announced = false;
-    let outcome: Result<String> = async {
+    let mut retry = 0u32;
+    let outcome: Result<()> = async {
         loop {
-            tokio::select! {
-                msg = ws_rx.next() => {
-                    let Some(msg) = msg else { return Ok("disconnected from the server".to_string()) };
-                    let Message::Text(text) = msg.context("lost the connection to the server")? else { continue };
-                    let Ok(v) = serde_json::from_str::<Value>(text.as_str()) else { continue };
-                    on_server_message(&app, v)?;
-                    if !joined_announced && app.my_id.get().is_some() {
-                        joined_announced = true;
-                        app.ui.event(Event::Joined { label: app.room.label.clone(), name: app.name.clone() });
+            let connected = tokio::select! {
+                c = tokio::time::timeout(Duration::from_secs(90), tokio_tungstenite::connect_async(&app.room.ws_url)) => c,
+                _ = leave_rx.recv() => return Ok(()),
+            };
+            let ws = match connected {
+                Ok(Ok((ws, _))) => ws,
+                Ok(Err(e)) if !joined_announced => return Err(anyhow::anyhow!("could not connect to {}: {e}", app.room.ws_url)),
+                Err(_) if !joined_announced => bail!("could not connect to {}: no answer", app.room.ws_url),
+                _ => {
+                    // the room goes on meanwhile; try again a bit later
+                    retry += 1;
+                    let wait = Duration::from_secs([2, 4, 8, 15, 30][(retry as usize - 1).min(4)]);
+                    tokio::select! {
+                        _ = tokio::time::sleep(wait) => continue,
+                        _ = leave_rx.recv() => return Ok(()),
                     }
                 }
-                _ = leave_rx.recv() => return Ok(String::new()),
+            };
+            let (mut ws_tx, mut ws_rx) = ws.split();
+            while out_rx.try_recv().is_ok() {} // anything queued was for the old session
+            *app.my_id.lock().unwrap() = String::new();
+            app.session.fetch_add(1, Ordering::SeqCst);
+            ws_tx.send(Message::text(json!({ "type": "join", "room": app.room.room_id }).to_string())).await?;
+            if joined_announced {
+                app.say("room", "reconnected to the server");
+                retry = 0;
             }
+
+            // keepalive, so free hosts don't treat an active room as idle (same as the website):
+            // a WebSocket message and an HTTP request, since free hosts count both as activity
+            let mut keepalive = tokio::time::interval(Duration::from_secs(240));
+            keepalive.tick().await;
+            let lost = loop {
+                tokio::select! {
+                    msg = ws_rx.next() => {
+                        let text = match msg {
+                            Some(Ok(Message::Text(text))) => text,
+                            Some(Ok(_)) => continue,
+                            Some(Err(e)) => break e.to_string(),
+                            None => break "the server closed the connection".to_string(),
+                        };
+                        let Ok(v) = serde_json::from_str::<Value>(text.as_str()) else { continue };
+                        on_server_message(&app, v)?;
+                        if !joined_announced && !app.my_id().is_empty() {
+                            joined_announced = true;
+                            app.ui.event(Event::Joined { label: app.room.label.clone(), name: app.name.clone() });
+                        }
+                    }
+                    out = out_rx.recv() => {
+                        let Some(text) = out else { return Ok(()) };
+                        if let Err(e) = ws_tx.send(Message::text(text)).await {
+                            break e.to_string();
+                        }
+                    }
+                    _ = keepalive.tick() => {
+                        let _ = ws_tx.send(Message::text(r#"{"type":"ping"}"#)).await;
+                        let url = format!("{}/ice", app.room.origin);
+                        tokio::task::spawn_blocking(move || ureq::get(&url).call().map(drop));
+                    }
+                    _ = leave_rx.recv() => {
+                        let _ = ws_tx.close().await; // the server tells everyone we left
+                        return Ok(());
+                    }
+                }
+            };
+            debug(format!("server connection lost: {lost}"));
+            orphan_everyone(&app);
+            app.say("room", "lost the server, reconnecting… (everyone already here stays connected)");
         }
     }
     .await;
-    // whatever ended it: stop sharing, close every connection and the server connection
+    // whatever ended it: stop sharing, close every connection
     command_task.abort();
-    pinger.abort();
     leave(&app);
-    writer.abort(); // closes the WebSocket: the server tells everyone we left
     let ui = app.ui.clone();
-    match &outcome {
-        Ok(reason) if !reason.is_empty() => ui.event(Event::Info("room", reason.clone())),
-        _ => {}
-    }
     ui.event(Event::Closed { reason: "left".into() });
-    outcome.map(|_| ())
+    outcome
+}
+
+/// The server connection dropped: keep every connection, but none of them can be renegotiated
+/// any more (their ids are gone from the server). See `App::orphans`.
+fn orphan_everyone(app: &Arc<App>) {
+    let peers: Vec<_> = app.peers.lock().unwrap().drain().map(|(_, p)| p).collect();
+    for peer in &peers {
+        peer.orphan.store(true, Ordering::SeqCst);
+    }
+    app.orphans.lock().unwrap().extend(peers);
+}
+
+/// An old connection ends: replaced by a new one to the same person, or they're gone.
+fn drop_orphan(app: &Arc<App>, peer: &Arc<Peer>, change: PeerChange) {
+    let removed = {
+        let mut orphans = app.orphans.lock().unwrap();
+        let before = orphans.len();
+        orphans.retain(|p| !Arc::ptr_eq(p, peer));
+        orphans.len() != before
+    };
+    if !removed {
+        return;
+    }
+    if let Some(share) = app.share.lock().unwrap().as_ref() {
+        share.remove_outputs(&peer.key);
+    }
+    let _ = peer.pipeline.set_state(gst::State::Null);
+    crate::util::release_bus_watch(&peer.pipeline);
+    app.ui.event(Event::Peer { id: peer.key.clone(), name: peer.name(), change });
 }
 
 /// Stop sharing and close every connection.
@@ -355,7 +458,8 @@ fn leave(app: &Arc<App>) {
             app.runtime.spawn(portal.close());
         }
     }
-    for peer in app.peers.lock().unwrap().drain().map(|(_, p)| p) {
+    let orphans: Vec<_> = app.orphans.lock().unwrap().drain(..).collect();
+    for peer in app.peers.lock().unwrap().drain().map(|(_, p)| p).chain(orphans) {
         let _ = peer.pipeline.set_state(gst::State::Null);
         crate::util::release_bus_watch(&peer.pipeline);
     }
@@ -407,25 +511,25 @@ fn on_server_message(app: &Arc<App>, v: Value) -> Result<()> {
     let id = |key: &str| v[key].as_str().unwrap_or("").to_string();
     match v["type"].as_str() {
         Some("welcome") => {
-            let _ = app.my_id.set(id("id")); // run() announces it once this returns
+            *app.my_id.lock().unwrap() = id("id"); // run() announces it once this returns
             for peer_id in v["peers"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-                create_peer(app, peer_id, true)?;
-                app.signal(peer_id, hello(app));
+                let peer = create_peer(app, peer_id, true)?;
+                app.signal(&peer, hello(app));
             }
         }
         Some("peer-joined") => {
             let peer = create_peer(app, &id("id"), false)?;
             peer.is_new.store(true, Ordering::SeqCst);
-            app.signal(&peer.id, hello(app));
+            app.signal(&peer, hello(app));
         }
         Some("peer-left") => {
             if let Some(peer) = app.peers.lock().unwrap().remove(&id("id")) {
                 let name = peer.name();
                 if name != "…" {
-                    app.ui.event(Event::Peer { id: peer.id.clone(), name, change: PeerChange::Left });
+                    app.ui.event(Event::Peer { id: peer.key.clone(), name, change: PeerChange::Left });
                 }
                 if let Some(share) = app.share.lock().unwrap().as_ref() {
-                    share.remove_outputs(&peer.id);
+                    share.remove_outputs(&peer.key);
                 }
                 let _ = peer.pipeline.set_state(gst::State::Null);
                 crate::util::release_bus_watch(&peer.pipeline);
@@ -434,7 +538,7 @@ fn on_server_message(app: &Arc<App>, v: Value) -> Result<()> {
         Some("full") => bail!("this room is full (8 people)"),
         Some("signal") => {
             let from = id("from");
-            match app.room.unseal(v["data"].as_str().unwrap_or(""), &from, app.my_id()) {
+            match app.room.unseal(v["data"].as_str().unwrap_or(""), &from, &app.my_id()) {
                 Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
                     Ok(payload) => on_signal(app, &from, payload),
                     Err(_) => app.problem("room", "dropped a malformed message"),
@@ -448,7 +552,7 @@ fn on_server_message(app: &Arc<App>, v: Value) -> Result<()> {
 }
 
 fn hello(app: &App) -> Value {
-    json!({ "hello": { "name": app.name, "rollback": false } })
+    json!({ "hello": { "name": app.name, "rollback": false, "cid": app.cid } })
 }
 
 fn on_signal(app: &Arc<App>, from: &str, data: Value) {
@@ -459,10 +563,25 @@ fn on_signal(app: &Arc<App>, from: &str, data: Value) {
         if hello["rollback"] != false {
             peer.polite.store(false, Ordering::SeqCst); // a browser: it rolls back, we don't
         }
-        let change = if peer.is_new.swap(false, Ordering::SeqCst) { PeerChange::Joined } else { PeerChange::Here };
-        app.ui.event(Event::Peer { id: peer.id.clone(), name, change });
+        // the same person as an old connection from before a reconnect: this one replaces it
+        let cid = truncate(hello["cid"].as_str().unwrap_or(""), 64);
+        let replaces = if cid.is_empty() {
+            None
+        } else {
+            app.orphans.lock().unwrap().iter().find(|o| *o.cid.lock().unwrap() == cid).cloned()
+        };
+        *peer.cid.lock().unwrap() = cid;
+        if let Some(old) = &replaces {
+            drop_orphan(app, old, PeerChange::Replaced);
+        }
+        let change = match (replaces.is_some(), peer.is_new.swap(false, Ordering::SeqCst)) {
+            (true, _) => PeerChange::Here, // no "joined" for someone who never left
+            (false, true) => PeerChange::Joined,
+            (false, false) => PeerChange::Here,
+        };
+        app.ui.event(Event::Peer { id: peer.key.clone(), name, change });
     } else if data.get("stopped").is_some() {
-        app.ui.event(Event::RemoteStopped { id: peer.id.clone(), name: peer.name() });
+        app.ui.event(Event::RemoteStopped { id: peer.key.clone(), name: peer.name() });
     } else if let Some(desc) = data.get("description") {
         on_description(app, &peer, desc);
     } else if let Some(c) = data.get("candidate") {
@@ -486,7 +605,7 @@ fn send_description(app: &App, peer: &Peer, desc: &WebRTCSessionDescription) {
             } else {
                 debug(format!("peer {}: our {kind}:\n    {}", peer.id, summary.join("\n    ")));
             }
-            app.signal(&peer.id, json!({ "description": { "type": kind, "sdp": sdp } }))
+            app.signal(peer, json!({ "description": { "type": kind, "sdp": sdp } }))
         }
         Err(e) => app.problem("webrtc", format!("could not serialize {kind}: {e}")),
     }
@@ -629,8 +748,13 @@ fn negotiate(app: &Arc<App>, peer: &Arc<Peer>) {
                     send_description(&app, &peer2, &offer); // before applying: offer first, candidates after
                     // still "making an offer" until it's applied: an offer from them arriving in
                     // between is a collision, even though the state still says stable
-                    let peer3 = peer2.clone();
-                    let applied = gst::Promise::with_change_func(move |_| peer3.making_offer.store(false, Ordering::SeqCst));
+                    let (peer3, ui) = (peer2.clone(), app.ui.clone());
+                    let applied = gst::Promise::with_change_func(move |reply| {
+                        if let Some(e) = promise_error(&reply) {
+                            ui.event(Event::Problem("webrtc", format!("could not apply our offer to {}: {e}", peer3.name())));
+                        }
+                        peer3.making_offer.store(false, Ordering::SeqCst);
+                    });
                     peer2.webrtc.emit_by_name::<()>("set-local-description", &[&offer, &applied]);
                     return;
                 }
@@ -664,7 +788,10 @@ fn create_peer(app: &Arc<App>, id: &str, initiator: bool) -> Result<Arc<Peer>> {
     let number = |s: &str| s.parse::<u64>().unwrap_or(0);
     let peer = Arc::new(Peer {
         id: id.to_string(),
-        polite: AtomicBool::new(number(app.my_id()) > number(id)),
+        key: format!("{}-{id}", app.session.load(Ordering::SeqCst)),
+        orphan: AtomicBool::new(false),
+        cid: Mutex::default(),
+        polite: AtomicBool::new(number(&app.my_id()) > number(id)),
         pipeline: pipeline.clone(),
         webrtc: webrtc.clone(),
         name: Mutex::new("…".into()),
@@ -677,6 +804,9 @@ fn create_peer(app: &Arc<App>, id: &str, initiator: bool) -> Result<Arc<Peer>> {
         media: Mutex::new(None),
         media_waiting: AtomicU32::new(0),
         payload_types: Mutex::default(),
+        branches: Mutex::default(),
+        volume: Mutex::new((1.0, false)),
+        volume_element: Mutex::new(None),
     });
 
     // callbacks hold weak references: when someone leaves, their connection can be freed
@@ -693,7 +823,7 @@ fn create_peer(app: &Arc<App>, id: &str, initiator: bool) -> Result<Arc<Peer>> {
     let get = both.clone();
     webrtc.connect("on-ice-candidate", false, move |values| {
         if let (Some((app, peer)), Ok(mline), Ok(candidate)) = (get(), values[1].get::<u32>(), values[2].get::<String>()) {
-            app.signal(&peer.id, json!({ "candidate": { "candidate": candidate, "sdpMLineIndex": mline } }));
+            app.signal(&peer, json!({ "candidate": { "candidate": candidate, "sdpMLineIndex": mline } }));
         }
         None
     });
@@ -709,12 +839,21 @@ fn create_peer(app: &Arc<App>, id: &str, initiator: bool) -> Result<Arc<Peer>> {
     let get = both.clone();
     webrtc.connect_notify(Some("connection-state"), move |w, _| {
         let Some((app, peer)) = get() else { return };
-        let change = match w.property::<WebRTCPeerConnectionState>("connection-state") {
+        let state = w.property::<WebRTCPeerConnectionState>("connection-state");
+        if peer.orphan.load(Ordering::SeqCst) {
+            // an old connection (from before a reconnect) that ends: they're gone
+            if matches!(state, WebRTCPeerConnectionState::Failed | WebRTCPeerConnectionState::Closed) {
+                let app2 = app.clone();
+                app.runtime.spawn_blocking(move || drop_orphan(&app2, &peer, PeerChange::Left));
+            }
+            return;
+        }
+        let change = match state {
             WebRTCPeerConnectionState::Connected => PeerChange::Connected,
             WebRTCPeerConnectionState::Failed => PeerChange::Failed,
             _ => return,
         };
-        app.ui.event(Event::Peer { id: peer.id.clone(), name: peer.name(), change });
+        app.ui.event(Event::Peer { id: peer.key.clone(), name: peer.name(), change });
     });
     // Transceivers created for their media copy the direction of their offer ("sendonly"), which
     // would let webrtcbin hand one of them to our own video later. They only ever receive.
@@ -724,8 +863,8 @@ fn create_peer(app: &Arc<App>, id: &str, initiator: bool) -> Result<Arc<Peer>> {
         }
         None
     });
-    // incoming media (someone shares their screen): the window gets the pictures (see
-    // incoming.rs); the terminal, and audio for now, go to a sink that drops them
+    // incoming media (someone shares their screen): the window shows the picture and plays the
+    // sound (see incoming.rs); the terminal sends both to a sink that drops them
     let get = both.clone();
     let weak_pipeline = pipeline.downgrade();
     webrtc.connect_pad_added(move |_, pad| {
@@ -737,28 +876,45 @@ fn create_peer(app: &Arc<App>, id: &str, initiator: bool) -> Result<Arc<Peer>> {
             .current_caps()
             .and_then(|c| c.structure(0).and_then(|s| s.get::<String>("media").ok()))
             .unwrap_or_else(|| "media".into());
-        let shown = kind == "video" && app.ui.wants_video() && {
-            let (ui, id) = (app.ui.clone(), peer.id.clone());
-            match crate::incoming::show_video(&pipeline, pad, move |frame| ui.event(Event::Frame { id: id.clone(), frame })) {
-                Ok(()) => true,
-                Err(e) => {
-                    app.problem("media", format!("can't show {}'s screen: {e:#}", peer.name()));
-                    false
+        let branch = match kind.as_str() {
+            "video" if app.ui.wants_media() => {
+                let (ui, id) = (app.ui.clone(), peer.key.clone());
+                crate::incoming::show_video(&pipeline, pad, move |frame| ui.event(Event::Frame { id: id.clone(), frame }))
+            }
+            "audio" if app.ui.wants_media() => {
+                let (volume, muted) = *peer.volume.lock().unwrap();
+                crate::incoming::play_audio(&pipeline, pad, volume, muted).map(|(branch, level)| {
+                    *peer.volume_element.lock().unwrap() = Some(level);
+                    branch
+                })
+            }
+            _ => Err(anyhow::anyhow!("not shown")),
+        };
+        match branch {
+            // one stream of each kind per person: a new one (they shared again) replaces the old
+            Ok(branch) => {
+                if let Some(old) = peer.branches.lock().unwrap().insert(kind.clone(), branch) {
+                    if old.pad != *pad {
+                        old.remove(&pipeline);
+                    }
                 }
             }
-        };
-        if !shown {
-            let Ok(sink) = gst::ElementFactory::make("fakesink").property("sync", false).property("async", false).build() else { return };
-            if pipeline.add(&sink).is_ok() && sink.sync_state_with_parent().is_ok() {
-                let _ = pad.link(&sink.static_pad("sink").expect("fakesink has a sink pad"));
+            Err(e) => {
+                if app.ui.wants_media() && (kind == "video" || kind == "audio") {
+                    app.problem("media", format!("can't play {}'s {kind}: {e:#}", peer.name()));
+                }
+                let Ok(sink) = gst::ElementFactory::make("fakesink").property("sync", false).property("async", false).build() else { return };
+                if pipeline.add(&sink).is_ok() && sink.sync_state_with_parent().is_ok() {
+                    let _ = pad.link(&sink.static_pad("sink").expect("fakesink has a sink pad"));
+                }
             }
         }
-        app.ui.event(Event::RemoteMedia { id: peer.id.clone(), name: peer.name(), kind });
+        app.ui.event(Event::RemoteMedia { id: peer.key.clone(), name: peer.name(), kind });
     });
 
     // errors inside webrtcbin are posted on the bus, not returned: print them
     let bus = pipeline.bus().expect("pipelines have a bus");
-    let (peer_id, ui) = (id.to_string(), app.ui.clone());
+    let (peer_id, ui, get) = (id.to_string(), app.ui.clone(), both.clone());
     std::thread::spawn(move || {
         for msg in bus.iter_timed(gst::ClockTime::NONE) {
             if crate::util::is_bus_watch_done(&msg) {
@@ -766,9 +922,16 @@ fn create_peer(app: &Arc<App>, id: &str, initiator: bool) -> Result<Arc<Peer>> {
             }
             match msg.view() {
                 // the chat transport errors out whenever someone leaves abruptly: that's
-                // "X left", not a problem
+                // "X left", not a problem. For an old connection (from before a server
+                // reconnect) it's the only sign they left: no server tells us any more.
                 gst::MessageView::Error(e) if msg.src().is_some_and(|s| s.name().starts_with("sctp")) => {
-                    debug(format!("peer {peer_id}: chat transport closed: {}", e.error()))
+                    debug(format!("peer {peer_id}: chat transport closed: {}", e.error()));
+                    if let Some((app, peer)) = get() {
+                        if peer.orphan.load(Ordering::SeqCst) {
+                            drop_orphan(&app, &peer, PeerChange::Left);
+                            break;
+                        }
+                    }
                 }
                 gst::MessageView::Error(e) => ui.event(Event::Problem("webrtc", format!("peer {peer_id}: {} ({:?})", e.error(), e.debug()))),
                 gst::MessageView::Warning(w) => debug(format!("peer {peer_id} warning: {} ({:?})", w.error(), w.debug())),
@@ -901,7 +1064,7 @@ fn stop_share(app: &Arc<App>, reason: &str) {
             None => false,
         };
         if had_media {
-            app.signal(&peer.id, json!({ "stopped": true })); // their tile goes away right now
+            app.signal(&peer, json!({ "stopped": true })); // their tile goes away right now
             negotiate(app, &peer);
         }
     }
@@ -936,7 +1099,7 @@ fn attach_media(app: &Arc<App>, peer: &Arc<Peer>) {
             }
         },
     };
-    share.add_outputs(&peer.id, &inputs);
+    share.add_outputs(&peer.key, &inputs);
     drop(guard);
     negotiate(app, peer);
 }
@@ -1222,6 +1385,16 @@ fn now_ms() -> i64 {
 
 fn setup_chat_channel(app: &Arc<App>, peer: &Arc<Peer>, dc: WebRTCDataChannel) {
     *peer.dc.lock().unwrap() = Some(dc.clone());
+    // an old connection (from before a server reconnect) whose chat closes: they left
+    let (weak_app, weak_peer) = (Arc::downgrade(app), Arc::downgrade(peer));
+    dc.connect_on_close(move |_| {
+        if let (Some(app), Some(peer)) = (weak_app.upgrade(), weak_peer.upgrade()) {
+            if peer.orphan.load(Ordering::SeqCst) {
+                let app2 = app.clone();
+                app.runtime.spawn_blocking(move || drop_orphan(&app2, &peer, PeerChange::Left));
+            }
+        }
+    });
     if peer.can_offer.load(Ordering::SeqCst) {
         // an offer may have been waiting for this channel. Not from inside webrtcbin's
         // "on-data-channel" callback though (webrtcbin is locked there): from another thread
@@ -1272,7 +1445,8 @@ fn send_chat(app: &Arc<App>, text: &str) {
     app.chat.lock().unwrap().add(m.clone());
     let frame = chat_json(&m);
     app.ui.event(Event::Chat { msg: m, mine: true });
-    for peer in app.peers.lock().unwrap().values() {
+    // old connections too: chat goes directly to them, no server needed
+    for peer in app.all_peers() {
         if let Some(dc) = peer.dc.lock().unwrap().as_ref() {
             if dc.property::<gst_webrtc::WebRTCDataChannelState>("ready-state") == gst_webrtc::WebRTCDataChannelState::Open {
                 dc.send_string(Some(&frame));

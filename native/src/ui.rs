@@ -1,4 +1,5 @@
-//! The window (step 4d): the room as in the website, drawn with Slint (ui/app.slint).
+//! The window (step 4d): the room as in the website, drawn with Slint (ui/app.slint): everyone's
+//! screens with their sound (volume per person, remembered by name), chat, sharing, fullscreen.
 //!
 //! Slint runs on the main thread; the room (room.rs) runs on a tokio runtime next to it. The room
 //! sends `Event`s (`Window::event`), which are applied on the main thread; the window sends
@@ -128,6 +129,18 @@ pub fn run_window() -> Result<()> {
         }
     });
     ui.on_focus_changed(|| {});
+    ui.on_set_volume({
+        let view = view.clone();
+        move |id, volume, muted| view.borrow_mut().set_volume(&id, volume, muted)
+    });
+    ui.on_enter_fullscreen({
+        let view = view.clone();
+        move |id| view.borrow_mut().fullscreen(Some(id.to_string()))
+    });
+    ui.on_exit_fullscreen({
+        let view = view.clone();
+        move || view.borrow_mut().fullscreen(None)
+    });
     ui.on_audio_chosen({
         let view = view.clone();
         move |i| view.borrow_mut().answer_audio(i)
@@ -210,7 +223,7 @@ impl Frontend for Window {
         let _ = slint::invoke_from_event_loop(move || with_view(|v| v.apply(event)));
     }
 
-    fn wants_video(&self) -> bool {
+    fn wants_media(&self) -> bool {
         true
     }
 }
@@ -260,6 +273,10 @@ struct View {
     audio_status: String,
     audio_question: Option<(Vec<String>, oneshot::Sender<Option<String>>)>,
     clipboard: Option<arboard::Clipboard>,
+    /// the tile shown over the whole display, if any
+    fullscreen_id: Option<String>,
+    /// saving waits until the volume slider stops moving
+    save_timer: slint::Timer,
 }
 
 impl View {
@@ -281,6 +298,8 @@ impl View {
             audio_status: String::new(),
             audio_question: None,
             clipboard: None,
+            fullscreen_id: None,
+            save_timer: slint::Timer::default(),
         };
         ui.set_members(ModelRc::from(view.members.clone()));
         ui.set_tiles(ModelRc::from(view.tiles.clone()));
@@ -305,6 +324,7 @@ impl View {
         self.sharing = false;
         self.share_description.clear();
         self.audio_status.clear();
+        self.fullscreen(None);
         if let Some(ui) = self.ui.upgrade() {
             ui.set_room_label(if label.is_empty() { "room".into() } else { label.into() });
             ui.set_focused_id("".into());
@@ -347,21 +367,30 @@ impl View {
                         self.remove_tile(&id);
                         self.system(&format!("{name} left"));
                     }
+                    PeerChange::Replaced => {
+                        // same person, new connection (after a server reconnect): no "left"
+                        self.peers.retain(|(p, _)| *p != id);
+                        self.remove_tile(&id);
+                    }
                 }
                 self.refresh();
             }
             Event::Chat { msg, mine } => self.add_chat(msg, mine),
             Event::RemoteMedia { id, name, kind } => {
-                if kind == "video" {
-                    if let Some((_, p)) = self.peers.iter_mut().find(|(p, _)| *p == id) {
-                        if !p.sharing {
-                            p.sharing = true;
-                            self.system(&format!("{name} started sharing"));
-                        }
-                    }
-                    self.ensure_tile(&id, &name, false, "Connecting…");
-                    self.refresh();
+                if kind != "video" && kind != "audio" {
+                    return;
                 }
+                if let Some((_, p)) = self.peers.iter_mut().find(|(p, _)| *p == id) {
+                    if !p.sharing {
+                        p.sharing = true;
+                        self.system(&format!("{name} started sharing"));
+                    }
+                }
+                self.ensure_tile(&id, &name, false, "Connecting…");
+                if kind == "audio" {
+                    self.update_tile(&id, |t| t.has_audio = true);
+                }
+                self.refresh();
             }
             Event::RemoteStopped { id, name } => {
                 if let Some((_, p)) = self.peers.iter_mut().find(|(p, _)| *p == id) {
@@ -391,6 +420,7 @@ impl View {
                 }
                 // "stopped sharing" is what you just did; anything else is worth a line
                 if reason != "stopped sharing" {
+                    eprintln!("[share] {reason}");
                     self.system(&upper_first(&reason));
                 }
                 ui.set_notice("".into());
@@ -406,6 +436,7 @@ impl View {
                 self.audio_question = Some((apps, reply));
             }
             Event::Closed { reason } => {
+                self.fullscreen(None);
                 self.commands = None;
                 ui.set_joining(false);
                 ui.set_asking_audio(false);
@@ -446,7 +477,23 @@ impl View {
         if self.tiles.iter().any(|t| t.id == id) {
             return;
         }
-        let tile = Tile { id: id.into(), name: name.into(), me, frame: Default::default(), has_frame: false, aspect: 16.0 / 9.0, note: note.into() };
+        // the volume you last set for this person
+        let (volume, muted) = self.settings.volumes.get(name).copied().unwrap_or((1.0, false));
+        if !me && (volume, muted) != (1.0, false) {
+            self.command(Command::Volume { id: id.to_string(), volume, muted });
+        }
+        let tile = Tile {
+            id: id.into(),
+            name: name.into(),
+            me,
+            frame: Default::default(),
+            has_frame: false,
+            aspect: 16.0 / 9.0,
+            note: note.into(),
+            has_audio: false,
+            volume: volume as f32,
+            muted,
+        };
         if me {
             self.tiles.insert(0, tile); // your own tile first, like the website
         } else {
@@ -458,6 +505,9 @@ impl View {
         if let Some(i) = self.tiles.iter().position(|t| t.id == id) {
             self.tiles.remove(i);
         }
+        if self.fullscreen_id.as_deref() == Some(id) {
+            self.fullscreen(None);
+        }
         if let Some(ui) = self.ui.upgrade() {
             if ui.get_focused_id() == id {
                 ui.set_focused_id("".into());
@@ -466,12 +516,63 @@ impl View {
     }
 
     fn show_frame(&mut self, id: &str, frame: Frame) {
+        let aspect = frame.width() as f32 / frame.height().max(1) as f32;
+        let image = slint::Image::from_rgba8(frame);
+        self.update_tile(id, |t| {
+            t.aspect = aspect;
+            t.frame = image;
+            t.has_frame = true;
+        });
+    }
+
+    /// Change one tile (and the fullscreen copy of it).
+    fn update_tile(&mut self, id: &str, change: impl FnOnce(&mut Tile)) {
         let Some(i) = self.tiles.iter().position(|t| t.id == id) else { return };
         let mut tile = self.tiles.row_data(i).unwrap();
-        tile.aspect = frame.width() as f32 / frame.height().max(1) as f32;
-        tile.frame = slint::Image::from_rgba8(frame);
-        tile.has_frame = true;
+        change(&mut tile);
+        if self.fullscreen_id.as_deref() == Some(id) {
+            if let Some(ui) = self.ui.upgrade() {
+                ui.set_big_tile(tile.clone());
+            }
+        }
         self.tiles.set_row_data(i, tile);
+    }
+
+    fn set_volume(&mut self, id: &str, volume: f32, muted: bool) {
+        let volume = volume.clamp(0.0, 1.0);
+        let mut name = String::new();
+        self.update_tile(id, |t| {
+            t.volume = volume;
+            t.muted = muted;
+            name = t.name.to_string();
+        });
+        self.command(Command::Volume { id: id.to_string(), volume: volume as f64, muted });
+        if !name.is_empty() {
+            self.settings.volumes.insert(name, (volume as f64, muted));
+            self.save_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(400), || {
+                with_view(|v| v.settings.save());
+            });
+        }
+    }
+
+    /// One tile over the whole display (Some), or back to the room (None).
+    fn fullscreen(&mut self, id: Option<String>) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let tile = id.as_ref().and_then(|id| self.tiles.iter().find(|t| t.id == id.as_str()));
+        match tile {
+            Some(tile) => {
+                ui.set_big_tile(tile);
+                ui.set_fullscreen(true);
+                ui.window().set_fullscreen(true);
+                self.fullscreen_id = id;
+            }
+            None => {
+                if self.fullscreen_id.take().is_some() {
+                    ui.set_fullscreen(false);
+                    ui.window().set_fullscreen(false);
+                }
+            }
+        }
     }
 
     // --- chat
@@ -567,6 +668,8 @@ struct Settings {
     name: String,
     dark: bool,
     last_link: String,
+    /// someone's sound, by their name: (volume 0–1, muted)
+    volumes: HashMap<String, (f64, bool)>,
 }
 
 impl Settings {
@@ -586,13 +689,23 @@ impl Settings {
             name: saved["name"].as_str().map(String::from).unwrap_or_else(|| std::env::var("USER").unwrap_or_default()),
             dark: saved["theme"].as_str() != Some("light"),
             last_link: saved["lastRoom"].as_str().unwrap_or("").to_string(),
+            volumes: saved["volumes"]
+                .as_object()
+                .map(|m| {
+                    m.iter()
+                        .filter_map(|(name, v)| Some((name.clone(), (v["volume"].as_f64()?.clamp(0.0, 1.0), v["muted"].as_bool().unwrap_or(false)))))
+                        .collect()
+                })
+                .unwrap_or_default(),
         }
     }
 
     fn save(&self) {
         let Some(path) = Self::path() else { return };
         let _ = std::fs::create_dir_all(path.parent().unwrap());
-        let body = json!({ "name": self.name, "theme": if self.dark { "dark" } else { "light" }, "lastRoom": self.last_link });
+        let volumes: serde_json::Map<String, Value> =
+            self.volumes.iter().map(|(name, (v, m))| (name.clone(), json!({ "volume": v, "muted": m }))).collect();
+        let body = json!({ "name": self.name, "theme": if self.dark { "dark" } else { "light" }, "lastRoom": self.last_link, "volumes": volumes });
         let _ = std::fs::write(path, serde_json::to_string_pretty(&body).unwrap_or_default());
     }
 }

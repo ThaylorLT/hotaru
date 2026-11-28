@@ -54,7 +54,7 @@ Messages must be sent and processed **in order** per connection (encryption is a
 
 | Payload | Meaning |
 |---|---|
-| `{"hello":{"name":"Lucas"}}` | Sent to every peer on `welcome` (to existing peers) and on `peer-joined` (to the newcomer). The native app adds `"rollback":false` (see below). |
+| `{"hello":{"name":"Lucas"}}` | Sent to every peer on `welcome` (to existing peers) and on `peer-joined` (to the newcomer). The native app adds `"rollback":false` (see below) and `"cid"` (see "Server restarts"). |
 | `{"description":{"type":"offer"\|"answer","sdp":"..."}}` | WebRTC SDP. |
 | `{"candidate":{...RTCIceCandidateInit}}` | Trickle ICE candidate. |
 | `{"stopped":true}` | Sender stopped sharing; remove its tiles. |
@@ -81,3 +81,14 @@ Text frames, JSON: `{"type":"chat","id":"<uuid>","ts":<ms epoch>,"name":"Lucas",
 
 - The server sees only `roomId`, peer ids, timing, sizes and IPs. It cannot read names, SDP or candidates, and it can't forge them, so it can't swap DTLS fingerprints to man-in-the-middle the media. Media and data channels are therefore end-to-end encrypted (DTLS-SRTP) between peers.
 - Anyone holding the link is a full member. Rotate by creating a new room.
+
+## Server restarts
+
+The server only introduces people; once connected, video, sound and chat go directly between them. Free hosts restart servers now and then, so the native app keeps every connection when the server goes away, and reconnects in the background (new id, as a newcomer):
+
+- Connections made before the drop keep working, but can't be renegotiated (the server no longer knows their ids, and ids start over after a restart).
+- `hello.cid` is a random id per app run, the same across reconnects. When a new connection's hello carries the cid of an old connection, the new one replaces the old one.
+- An old connection is dropped when it closes (its chat transport ends, or the connection fails): no server is left to say `peer-left` for it.
+- Keepalive: every 4 minutes a `ping` message and an HTTP request to `/ice`, since free hosts count both as activity.
+
+The website doesn't reconnect yet: it keeps its connections and shows "disconnected, reload".
