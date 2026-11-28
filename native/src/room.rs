@@ -1,12 +1,13 @@
-//! Joining a Telinha room from the native app (step 4c, part 1: connection + chat).
+//! Joining a Telinha room from the native app (step 4c: connection, chat, screens).
 //!
 //! Speaks PROTOCOL.md, exactly like the website: encrypted signaling through the server's
 //! WebSocket, one webrtcbin per person, the "chat" data channel, the newcomer makes the first
 //! offer, and the peer with the higher id is "polite" when offers collide.
 //!
 //!   cargo run --release -- join "https://…onrender.com/#room.secret" --name Lucas
-//! Type a line + Enter to chat, /quit to leave. Incoming screens are received (and counted) but
-//! not shown yet. TELINHA_DEBUG=1 logs negotiation, TELINHA_DEBUG=sdp also prints every SDP.
+//! Type a line + Enter to chat, /share to share your screen, /stop to stop, /quit to leave.
+//! Incoming screens are received but not shown yet (that's the app window, later).
+//! TELINHA_DEBUG=1 logs negotiation, TELINHA_DEBUG=sdp also prints every SDP.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,8 +17,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 use futures_util::{SinkExt, StreamExt};
 use gst::prelude::*;
-use gst_webrtc::{WebRTCDataChannel, WebRTCPeerConnectionState, WebRTCSDPType, WebRTCSessionDescription, WebRTCSignalingState};
+use gst_webrtc::{
+    WebRTCDataChannel, WebRTCPeerConnectionState, WebRTCRTPTransceiver, WebRTCRTPTransceiverDirection, WebRTCSDPType,
+    WebRTCSessionDescription, WebRTCSignalingState,
+};
 use gstreamer as gst;
+use gstreamer_app as gst_app;
 use gstreamer_sdp as gst_sdp;
 use gstreamer_webrtc as gst_webrtc;
 use serde_json::{Value, json};
@@ -26,28 +31,33 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::crypto::Room;
+use crate::share::Share;
 
-pub const USAGE: &str = "join <room link> [--name NAME]";
+pub const USAGE: &str = "join <room link> [--name NAME] [--bitrate KBPS]";
 
 const MAX_HISTORY: usize = 200;
 
 struct Options {
     link: String,
     name: String,
+    bitrate_kbps: u32,
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options> {
     let mut link = None;
     let mut name = std::env::var("USER").unwrap_or_else(|_| "anon".into());
+    let mut bitrate_kbps = 12_000; // same as the website
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--name" => name = args.next().context("--name needs a value")?,
+            "--bitrate" => bitrate_kbps = args.next().context("--bitrate needs a value")?.parse().context("--bitrate is in kbps, e.g. 12000")?,
             other if link.is_none() && !other.starts_with("--") => link = Some(other.to_string()),
             other => bail!("unknown option {other}\nusage: telinha {USAGE}"),
         }
     }
     let name = truncate(name.trim(), 32);
-    Ok(Options { link: link.context(format!("usage: telinha {USAGE}"))?, name: if name.is_empty() { "anon".into() } else { name } })
+    let name = if name.is_empty() { "anon".into() } else { name };
+    Ok(Options { link: link.context(format!("usage: telinha {USAGE}"))?, name, bitrate_kbps })
 }
 
 /// TELINHA_DEBUG=1 prints every negotiation step.
@@ -89,6 +99,12 @@ struct App {
     peers: Mutex<HashMap<String, Arc<Peer>>>,
     chat: Mutex<Chat>,
     ice: Ice,
+    /// our screen, while we're sharing it
+    share: Mutex<Option<Share>>,
+    bitrate_kbps: u32,
+    /// the "stream" our video belongs to (browsers group tracks by it: one tile)
+    msid: String,
+    runtime: tokio::runtime::Handle,
 }
 
 impl App {
@@ -110,7 +126,11 @@ impl App {
 /// One person in the room and our WebRTC connection to them.
 struct Peer {
     id: String,
-    polite: bool,
+    /// perfect negotiation: on colliding offers, the polite side takes its own back. webrtcbin
+    /// can't (it refuses every rollback, still in GStreamer main as of 2026-11), so we're never
+    /// polite towards browsers: our hello says "rollback": false and they become the polite one.
+    /// Between two native apps the website's rule applies (higher id is polite).
+    polite: AtomicBool,
     pipeline: gst::Pipeline,
     webrtc: gst::Element,
     name: Mutex<String>,
@@ -129,6 +149,18 @@ struct Peer {
     /// `keep_dtls_role` corrects our SDP. Upstream bug, still in GStreamer main (2026-11).
     dtls_server: AtomicBool,
     dc: Mutex<Option<WebRTCDataChannel>>,
+    /// our screen going to them (kept after /stop, so sharing again reuses it)
+    video: Mutex<Option<VideoOut>>,
+    /// webrtcbin can only describe our video once the first frame told it the H.264 details:
+    /// offers wait for that
+    video_needs_caps: AtomicBool,
+    /// payload types seen in either side's SDP: number → "H264/90000 packetization-mode=1;…"
+    payload_types: Mutex<HashMap<u32, String>>,
+}
+
+struct VideoOut {
+    appsrc: gst_app::AppSrc,
+    transceiver: WebRTCRTPTransceiver,
 }
 
 impl Peer {
@@ -185,6 +217,10 @@ pub async fn join(args: impl Iterator<Item = String>) -> Result<()> {
         peers: Mutex::default(),
         chat: Mutex::default(),
         ice,
+        share: Mutex::default(),
+        bitrate_kbps: opts.bitrate_kbps,
+        msid: format!("telinha-{}", uuid::Uuid::new_v4()),
+        runtime: tokio::runtime::Handle::current(),
     });
 
     // everything for the server goes through one writer, so messages keep their order
@@ -210,14 +246,17 @@ pub async fn join(args: impl Iterator<Item = String>) -> Result<()> {
         }
     });
 
-    // keyboard: each line is a chat message, /quit leaves
+    // keyboard: each line is a chat message; /share, /stop and /quit are commands
     let keyboard = app.clone();
     tokio::spawn(async move {
         let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
         while let Ok(Some(line)) = lines.next_line().await {
             match line.trim() {
                 "/quit" => break,
+                "/share" => start_share(&keyboard).await,
+                "/stop" => stop_share(&keyboard, "stopped sharing"),
                 "" => {}
+                cmd if cmd.starts_with('/') && !cmd.contains(' ') => println!("[room] commands: /share, /stop, /quit"),
                 text => send_chat(&keyboard, text),
             }
         }
@@ -235,6 +274,9 @@ pub async fn join(args: impl Iterator<Item = String>) -> Result<()> {
 }
 
 fn leave(app: &Arc<App>) {
+    if let Some(share) = app.share.lock().unwrap().take() {
+        drop(share.stop()); // the portal session ends with the process
+    }
     for peer in app.peers.lock().unwrap().values() {
         let _ = peer.pipeline.set_state(gst::State::Null);
     }
@@ -291,15 +333,16 @@ fn on_server_message(app: &Arc<App>, v: Value) -> Result<()> {
             let _ = app.my_id.set(id("id"));
             let label = if app.room.label.is_empty() { "room" } else { app.room.label.as_str() };
             println!("[room] joined \"{label}\" as {} (end-to-end encrypted)", app.name);
+            println!("[room] type to chat · /share your screen · /stop · /quit");
             for peer_id in v["peers"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                 create_peer(app, peer_id, true)?;
-                app.signal(peer_id, json!({ "hello": { "name": app.name } }));
+                app.signal(peer_id, hello(app));
             }
         }
         Some("peer-joined") => {
             let peer = create_peer(app, &id("id"), false)?;
             peer.is_new.store(true, Ordering::SeqCst);
-            app.signal(&peer.id, json!({ "hello": { "name": app.name } }));
+            app.signal(&peer.id, hello(app));
         }
         Some("peer-left") => {
             if let Some(peer) = app.peers.lock().unwrap().remove(&id("id")) {
@@ -307,7 +350,11 @@ fn on_server_message(app: &Arc<App>, v: Value) -> Result<()> {
                 if name != "…" {
                     println!("[peer] {name} left");
                 }
+                if let Some(share) = app.share.lock().unwrap().as_ref() {
+                    share.remove_output(&peer.id);
+                }
                 let _ = peer.pipeline.set_state(gst::State::Null);
+                crate::util::release_bus_watch(&peer.pipeline);
             }
         }
         Some("full") => bail!("this room is full (8 people)"),
@@ -326,11 +373,18 @@ fn on_server_message(app: &Arc<App>, v: Value) -> Result<()> {
     Ok(())
 }
 
+fn hello(app: &App) -> Value {
+    json!({ "hello": { "name": app.name, "rollback": false } })
+}
+
 fn on_signal(app: &Arc<App>, from: &str, data: Value) {
     let Some(peer) = app.peer(from) else { return };
     if let Some(hello) = data.get("hello") {
         let name = truncate(hello["name"].as_str().unwrap_or("anon"), 32);
         *peer.name.lock().unwrap() = name.clone();
+        if hello["rollback"] != false {
+            peer.polite.store(false, Ordering::SeqCst); // a browser: it rolls back, we don't
+        }
         let verb = if peer.is_new.swap(false, Ordering::SeqCst) { "joined" } else { "is here" };
         println!("[peer] {name} {verb}");
     } else if data.get("stopped").is_some() {
@@ -350,6 +404,8 @@ fn send_description(app: &App, peer: &Peer, desc: &WebRTCSessionDescription) {
     let kind = if desc.type_() == WebRTCSDPType::Offer { "offer" } else { "answer" };
     match desc.sdp().as_text() {
         Ok(sdp) => {
+            record_payload_types(peer, &sdp);
+            let sdp = for_browsers(&sdp);
             let summary: Vec<&str> = sdp.lines().filter(|l| l.starts_with("m=") || matches!(*l, "a=sendrecv" | "a=sendonly" | "a=recvonly" | "a=inactive") || l.starts_with("a=rtpmap")).collect();
             if debug_sdp() {
                 debug(format!("peer {}: our {kind}:\n{sdp}", peer.id));
@@ -376,6 +432,7 @@ fn on_description(app: &Arc<App>, peer: &Arc<Peer>, desc: &Value) {
     if debug_sdp() {
         debug(format!("peer {}: their {}:\n{}", peer.id, desc["type"].as_str().unwrap_or("?"), desc["sdp"].as_str().unwrap_or("")));
     }
+    record_payload_types(peer, desc["sdp"].as_str().unwrap_or(""));
     let description = WebRTCSessionDescription::new(sdp_type, sdp);
 
     if sdp_type == WebRTCSDPType::Answer {
@@ -392,7 +449,8 @@ fn on_description(app: &Arc<App>, peer: &Arc<Peer>, desc: &Value) {
     }
 
     let collision = peer.making_offer.load(Ordering::SeqCst) || peer.signaling_state() != WebRTCSignalingState::Stable;
-    let ignore = !peer.polite && collision;
+    let polite = peer.polite.load(Ordering::SeqCst);
+    let ignore = !polite && collision;
     peer.ignore_offer.store(ignore, Ordering::SeqCst);
     if ignore {
         return; // we're impolite: the other side drops its offer and answers ours
@@ -400,10 +458,16 @@ fn on_description(app: &Arc<App>, peer: &Arc<Peer>, desc: &Value) {
     if collision {
         // we're polite: drop our own pending offer, then take theirs
         let rollback = WebRTCSessionDescription::new(WebRTCSDPType::Rollback, gst_sdp::SDPMessage::new());
-        peer.webrtc.emit_by_name::<()>("set-local-description", &[&rollback, &None::<gst::Promise>]);
+        let peer2 = peer.clone();
+        let rolled_back = gst::Promise::with_change_func(move |reply| {
+            if let Some(e) = promise_error(&reply) {
+                eprintln!("[webrtc] could not take back our offer to {}: {e}", peer2.name());
+            }
+        });
+        peer.webrtc.emit_by_name::<()>("set-local-description", &[&rollback, &rolled_back]);
     }
     note_dtls_role(peer, desc["sdp"].as_str().unwrap_or(""));
-    debug(format!("peer {}: got offer (polite={}, collision={collision})", peer.id, peer.polite));
+    debug(format!("peer {}: got offer (polite={polite}, collision={collision})", peer.id));
     let (app, peer2) = (app.clone(), peer.clone());
     let after_remote = gst::Promise::with_change_func(move |reply| {
         if let Some(e) = promise_error(&reply) {
@@ -420,7 +484,10 @@ fn on_description(app: &Arc<App>, peer: &Arc<Peer>, desc: &Value) {
                     send_description(&app, &peer3, &answer);
                     debug(format!("peer {}: answer sent", peer3.id));
                     peer3.webrtc.emit_by_name::<()>("set-local-description", &[&answer, &None::<gst::Promise>]);
-                    peer3.can_offer.store(true, Ordering::SeqCst); // first offer answered: we may offer from now on
+                    // first offer answered: from now on we may offer too, e.g. our screen
+                    if !peer3.can_offer.swap(true, Ordering::SeqCst) {
+                        attach_video(&app, &peer3);
+                    }
                 }
                 Err(_) => eprintln!("[webrtc] could not create an answer: {s}"),
             },
@@ -465,6 +532,16 @@ fn negotiate(app: &Arc<App>, peer: &Arc<Peer>) {
         debug(format!("peer {}: negotiation-needed ignored (not our turn to offer yet)", peer.id));
         return;
     }
+    if peer.dc.lock().unwrap().is_none() {
+        // webrtcbin leaves the chat out of offers until its channel is open on our side, and
+        // browsers reject an offer that drops it: wait (setup_chat_channel calls us again)
+        debug(format!("peer {}: offer waits for the chat channel", peer.id));
+        return;
+    }
+    if peer.video_needs_caps.load(Ordering::SeqCst) {
+        debug(format!("peer {}: offer waits for our first video frame", peer.id));
+        return; // the caps probe in create_video_out calls us again
+    }
     if peer.signaling_state() != WebRTCSignalingState::Stable || peer.making_offer.swap(true, Ordering::SeqCst) {
         return; // mid-negotiation: webrtcbin asks again once things are stable
     }
@@ -476,7 +553,12 @@ fn negotiate(app: &Arc<App>, peer: &Arc<Peer>) {
                 if peer2.signaling_state() == WebRTCSignalingState::Stable {
                     debug(format!("peer {}: sending offer", peer2.id));
                     send_description(&app, &peer2, &offer); // before applying: offer first, candidates after
-                    peer2.webrtc.emit_by_name::<()>("set-local-description", &[&offer, &None::<gst::Promise>]);
+                    // still "making an offer" until it's applied: an offer from them arriving in
+                    // between is a collision, even though the state still says stable
+                    let peer3 = peer2.clone();
+                    let applied = gst::Promise::with_change_func(move |_| peer3.making_offer.store(false, Ordering::SeqCst));
+                    peer2.webrtc.emit_by_name::<()>("set-local-description", &[&offer, &applied]);
+                    return;
                 }
             }
         }
@@ -506,7 +588,7 @@ fn create_peer(app: &Arc<App>, id: &str, initiator: bool) -> Result<Arc<Peer>> {
     let number = |s: &str| s.parse::<u64>().unwrap_or(0);
     let peer = Arc::new(Peer {
         id: id.to_string(),
-        polite: number(app.my_id()) > number(id),
+        polite: AtomicBool::new(number(app.my_id()) > number(id)),
         pipeline: pipeline.clone(),
         webrtc: webrtc.clone(),
         name: Mutex::new("…".into()),
@@ -516,6 +598,9 @@ fn create_peer(app: &Arc<App>, id: &str, initiator: bool) -> Result<Arc<Peer>> {
         can_offer: AtomicBool::new(false),
         dtls_server: AtomicBool::new(false),
         dc: Mutex::new(None),
+        video: Mutex::new(None),
+        video_needs_caps: AtomicBool::new(false),
+        payload_types: Mutex::default(),
     });
 
     // callbacks hold weak references: when someone leaves, their connection can be freed
@@ -554,10 +639,21 @@ fn create_peer(app: &Arc<App>, id: &str, initiator: bool) -> Result<Arc<Peer>> {
             _ => {}
         }
     });
+    // Transceivers created for their media copy the direction of their offer ("sendonly"), which
+    // would let webrtcbin hand one of them to our own video later. They only ever receive.
+    webrtc.connect("on-new-transceiver", false, |values| {
+        if let Ok(t) = values[1].get::<WebRTCRTPTransceiver>() {
+            t.set_property("direction", WebRTCRTPTransceiverDirection::Recvonly);
+        }
+        None
+    });
     // incoming media (someone shares their screen): discarded for now, shown in a later step
     let get = both.clone();
     let weak_pipeline = pipeline.downgrade();
     webrtc.connect_pad_added(move |_, pad| {
+        if pad.direction() != gst::PadDirection::Src {
+            return; // that's our own video going in
+        }
         let (Some(pipeline), Some((_, peer))) = (weak_pipeline.upgrade(), get()) else { return };
         let Ok(sink) = gst::ElementFactory::make("fakesink").property("sync", false).property("async", false).build() else { return };
         if pipeline.add(&sink).is_ok() && sink.sync_state_with_parent().is_ok() {
@@ -575,7 +671,15 @@ fn create_peer(app: &Arc<App>, id: &str, initiator: bool) -> Result<Arc<Peer>> {
     let peer_id = id.to_string();
     std::thread::spawn(move || {
         for msg in bus.iter_timed(gst::ClockTime::NONE) {
+            if crate::util::is_bus_watch_done(&msg) {
+                break;
+            }
             match msg.view() {
+                // the chat transport errors out whenever someone leaves abruptly: that's
+                // "X left", not a problem
+                gst::MessageView::Error(e) if msg.src().is_some_and(|s| s.name().starts_with("sctp")) => {
+                    debug(format!("peer {peer_id}: chat transport closed: {}", e.error()))
+                }
                 gst::MessageView::Error(e) => eprintln!("[webrtc] peer {peer_id}: {} ({:?})", e.error(), e.debug()),
                 gst::MessageView::Warning(w) => debug(format!("peer {peer_id} warning: {} ({:?})", w.error(), w.debug())),
                 gst::MessageView::Eos(_) => break,
@@ -598,9 +702,306 @@ fn create_peer(app: &Arc<App>, id: &str, initiator: bool) -> Result<Arc<Peer>> {
         let dc = webrtc.emit_by_name::<WebRTCDataChannel>("create-data-channel", &[&"chat", &None::<gst::Structure>]);
         setup_chat_channel(app, &peer, dc);
         peer.can_offer.store(true, Ordering::SeqCst);
+        attach_video(app, &peer); // if we're already sharing, the first offer carries it too
         negotiate(app, &peer); // in case webrtcbin's request came before we were ready
     }
     Ok(peer)
+}
+
+// ---------------------------------------------------------------------------------------------
+// sharing our screen
+
+async fn start_share(app: &Arc<App>) {
+    if app.share.lock().unwrap().is_some() {
+        println!("[media] already sharing (/stop first to pick something else)");
+        return;
+    }
+    println!("[media] pick a screen or window in the dialog…");
+    let share = match Share::start(app.bitrate_kbps).await {
+        Ok(share) => share,
+        Err(e) => {
+            println!("[media] could not share: {e:#}");
+            return;
+        }
+    };
+    println!("[media] sharing your screen ({})", share.description);
+    // the capture can also end on its own (closed window, compositor's "stop" button, an error)
+    let (bus, weak_app) = (share.bus(), Arc::downgrade(app));
+    std::thread::spawn(move || {
+        for msg in bus.iter_timed(gst::ClockTime::NONE) {
+            if crate::util::is_bus_watch_done(&msg) {
+                break; // stopped with /stop
+            }
+            let reason = match msg.view() {
+                gst::MessageView::Eos(_) => "the shared screen or window went away".to_string(),
+                gst::MessageView::Error(e) => format!("screen capture failed: {} ({:?})", e.error(), e.debug()),
+                _ => continue,
+            };
+            if let Some(app) = weak_app.upgrade() {
+                stop_share(&app, &reason);
+            }
+            break;
+        }
+    });
+    *app.share.lock().unwrap() = Some(share);
+    let peers: Vec<_> = app.peers.lock().unwrap().values().cloned().collect();
+    for peer in peers {
+        attach_video(app, &peer);
+    }
+}
+
+fn stop_share(app: &Arc<App>, reason: &str) {
+    let Some(share) = app.share.lock().unwrap().take() else { return };
+    if let Some(portal) = share.stop() {
+        app.runtime.spawn(portal.close());
+    }
+    let peers: Vec<_> = app.peers.lock().unwrap().values().cloned().collect();
+    for peer in peers {
+        let had_video = match peer.video.lock().unwrap().as_ref() {
+            Some(v) => {
+                v.transceiver.set_property("direction", WebRTCRTPTransceiverDirection::Inactive);
+                true
+            }
+            None => false,
+        };
+        if had_video {
+            app.signal(&peer.id, json!({ "stopped": true })); // their tile goes away right now
+            negotiate(app, &peer);
+        }
+    }
+    println!("[media] {reason}");
+}
+
+/// Send our screen to this peer, if we're sharing and it's our turn to offer (PROTOCOL.md).
+fn attach_video(app: &Arc<App>, peer: &Arc<Peer>) {
+    if !peer.can_offer.load(Ordering::SeqCst) {
+        return; // after we've answered their first offer
+    }
+    let guard = app.share.lock().unwrap();
+    let Some(share) = guard.as_ref() else { return };
+    let existing = peer.video.lock().unwrap().as_ref().map(|v| (v.appsrc.clone(), v.transceiver.clone()));
+    let appsrc = match existing {
+        Some((appsrc, transceiver)) => {
+            transceiver.set_property("direction", WebRTCRTPTransceiverDirection::Sendonly);
+            appsrc
+        }
+        None => match create_video_out(app, peer) {
+            Ok(v) => {
+                let appsrc = v.appsrc.clone();
+                *peer.video.lock().unwrap() = Some(v);
+                appsrc
+            }
+            Err(e) => {
+                eprintln!("[media] could not send video to {}: {e:#}", peer.name());
+                return;
+            }
+        },
+    };
+    share.add_output(&peer.id, appsrc);
+    drop(guard);
+    negotiate(app, peer);
+}
+
+/// appsrc (the shared H.264) → RTP packets → webrtcbin, inside this peer's pipeline.
+fn create_video_out(app: &Arc<App>, peer: &Arc<Peer>) -> Result<VideoOut> {
+    let pt = pick_payload_type(peer);
+    let appsrc = gst_app::AppSrc::builder()
+        .name("screen")
+        .is_live(true)
+        .format(gst::Format::Time)
+        .do_timestamp(true)
+        .build();
+    // a stuck connection drops its oldest frames instead of piling them up
+    crate::util::set_if_supported(appsrc.upcast_ref(), "max-buffers", "30");
+    crate::util::set_if_supported(appsrc.upcast_ref(), "leaky-type", "downstream");
+    let pay = gst::ElementFactory::make("rtph264pay")
+        .property("pt", pt)
+        .property("mtu", 1200u32) // leaves room for TURN and VPN headers
+        .property("config-interval", -1i32) // SPS/PPS with every keyframe
+        .property_from_str("aggregate-mode", "zero-latency")
+        .build()
+        .context("rtph264pay missing (gst-plugins-good)")?;
+    peer.pipeline.add_many([appsrc.upcast_ref(), &pay])?;
+    appsrc.link(&pay)?;
+
+    let sink = peer.webrtc.request_pad_simple("sink_%u").context("webrtcbin refused a video input")?;
+    if sink.find_property("msid").is_some() {
+        sink.set_property("msid", &app.msid);
+    }
+    let transceiver = sink.property::<WebRTCRTPTransceiver>("transceiver");
+    transceiver.set_property("direction", WebRTCRTPTransceiverDirection::Sendonly);
+    // what the offer says about our video, whether or not a frame has gone through yet. Asks
+    // browsers to report lost pictures (PLI/FIR): they arrive as keyframe requests below.
+    // (No profile-level-id here: rtph264pay would hold the encoder to that level. It's added to
+    // the SDP text instead, see for_browsers.)
+    let prefs = gst::Caps::builder("application/x-rtp")
+        .field("media", "video")
+        .field("encoding-name", "H264")
+        .field("clock-rate", 90000i32)
+        .field("payload", pt as i32)
+        .field("packetization-mode", "1")
+        .field("level-asymmetry-allowed", "1")
+        .field("rtcp-fb-nack-pli", true)
+        .field("rtcp-fb-ccm-fir", true)
+        .build();
+    transceiver.set_property("codec-preferences", &prefs);
+
+    // no offer until webrtcbin knows the stream's H.264 details (from the first frame)
+    peer.video_needs_caps.store(true, Ordering::SeqCst);
+    let (weak_app, weak_peer) = (Arc::downgrade(app), Arc::downgrade(peer));
+    sink.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, move |_, info| {
+        if !matches!(info.event().map(|e| e.type_()), Some(gst::EventType::Caps)) {
+            return gst::PadProbeReturn::Ok;
+        }
+        if let (Some(app), Some(peer)) = (weak_app.upgrade(), weak_peer.upgrade()) {
+            if peer.video_needs_caps.swap(false, Ordering::SeqCst) {
+                let app2 = app.clone();
+                app.runtime.spawn_blocking(move || negotiate(&app2, &peer)); // not on the video thread
+            }
+        }
+        gst::PadProbeReturn::Remove
+    });
+    // their browser lost a picture or just started: the encoder sends a keyframe
+    let weak_app = Arc::downgrade(app);
+    appsrc.static_pad("src").context("appsrc has no src pad")?.add_probe(gst::PadProbeType::EVENT_UPSTREAM, move |_, info| {
+        let is_keyframe_request = info
+            .event()
+            .and_then(|e| e.structure())
+            .is_some_and(|s| s.name() == "GstForceKeyUnit");
+        if is_keyframe_request {
+            if let Some(share) = weak_app.upgrade().as_ref().and_then(|a| a.share.lock().ok()) {
+                if let Some(share) = share.as_ref() {
+                    debug("keyframe requested by a viewer");
+                    share.request_keyframe();
+                }
+            }
+        }
+        gst::PadProbeReturn::Ok // appsrc just discards it
+    });
+
+    pay.link_pads(Some("src"), &peer.webrtc, Some(&sink.name()))?;
+    pay.sync_state_with_parent()?;
+    appsrc.sync_state_with_parent()?;
+    Ok(VideoOut { appsrc, transceiver })
+}
+
+/// The RTP payload type for our H.264. With BUNDLE, one number can't mean two codecs on the same
+/// connection, so: reuse the number their browser already uses for this exact codec, otherwise
+/// take one that hasn't appeared in either side's SDP.
+fn pick_payload_type(peer: &Peer) -> u32 {
+    choose(&peer.payload_types.lock().unwrap())
+}
+
+fn choose(seen: &HashMap<u32, String>) -> u32 {
+    let theirs = seen.iter().find(|(_, codec)| {
+        let codec = codec.to_ascii_lowercase();
+        codec.starts_with("h264/90000") && codec.contains("packetization-mode=1") && codec.contains("profile-level-id=42e0")
+    });
+    if let Some((pt, _)) = theirs {
+        return *pt;
+    }
+    // numbers Chrome and Firefox don't hand out by default
+    [123, 122, 121, 125, 124, 112, 113, 106, 105, 62, 61, 60]
+        .into_iter()
+        .chain(96..128)
+        .find(|pt| !seen.contains_key(pt))
+        .unwrap_or(123)
+}
+
+/// Remember which payload type means which codec (see `pick_payload_type`).
+fn record_payload_types(peer: &Peer, sdp: &str) {
+    record(&mut peer.payload_types.lock().unwrap(), sdp);
+}
+
+fn record(seen: &mut HashMap<u32, String>, sdp: &str) {
+    for line in sdp.lines() {
+        if let Some(rest) = line.strip_prefix("a=rtpmap:") {
+            if let Some((pt, codec)) = rest.split_once(' ').and_then(|(pt, c)| Some((pt.parse::<u32>().ok()?, c))) {
+                seen.entry(pt).or_insert_with(|| codec.trim().to_string());
+            }
+        } else if let Some(rest) = line.strip_prefix("a=fmtp:") {
+            if let Some((pt, params)) = rest.split_once(' ').and_then(|(pt, p)| Some((pt.parse::<u32>().ok()?, p))) {
+                if let Some(codec) = seen.get_mut(&pt) {
+                    if !codec.contains(' ') {
+                        codec.push(' ');
+                        codec.push_str(params.trim());
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Details browsers need that webrtcbin doesn't write the way they expect:
+///  - a=msid in each media section (webrtcbin only puts it in a=ssrc lines); without it a
+///    browser doesn't know which stream a track belongs to and doesn't show it
+///  - H.264 with profile-level-id=42e0.. (constrained baseline). Firefox compares that text and
+///    refuses the video without it, and our encoder writes the same profile as "42c0.." when it
+///    does write one.
+fn for_browsers(sdp: &str) -> String {
+    let mut out = String::with_capacity(sdp.len() + 256);
+    let mut section: Vec<String> = Vec::new();
+    for line in sdp.split_inclusive("\r\n") {
+        if line.starts_with("m=") {
+            finish_section(&mut section, &mut out);
+        }
+        section.push(line.to_string());
+    }
+    finish_section(&mut section, &mut out);
+    out
+}
+
+fn finish_section(section: &mut Vec<String>, out: &mut String) {
+    let is_media = section.first().is_some_and(|l| l.starts_with("m="));
+    if is_media {
+        // H.264 payload types in this section
+        let h264: Vec<String> = section
+            .iter()
+            .filter_map(|l| {
+                let (pt, codec) = l.strip_prefix("a=rtpmap:")?.split_once(' ')?;
+                codec.to_ascii_uppercase().starts_with("H264/").then(|| pt.to_string())
+            })
+            .collect();
+        for pt in &h264 {
+            let prefix = format!("a=fmtp:{pt} ");
+            match section.iter_mut().find(|l| l.starts_with(&prefix)) {
+                Some(fmtp) => *fmtp = with_baseline_profile(fmtp),
+                None => {
+                    let at = section.iter().position(|l| l.starts_with(&format!("a=rtpmap:{pt} "))).map_or(section.len(), |i| i + 1);
+                    section.insert(at, format!("{prefix}packetization-mode=1;profile-level-id=42e01f;level-asymmetry-allowed=1\r\n"));
+                }
+            }
+        }
+        let has_msid = section.iter().any(|l| l.starts_with("a=msid:"));
+        let ssrc_msid = section.iter().find_map(|l| {
+            let (_, value) = l.strip_prefix("a=ssrc:")?.split_once(" msid:")?;
+            Some(value.trim_end().to_string())
+        });
+        if let (false, Some(msid)) = (has_msid, ssrc_msid) {
+            section.push(format!("a=msid:{msid}\r\n"));
+        }
+    }
+    for l in section.drain(..) {
+        out.push_str(&l);
+    }
+}
+
+/// "a=fmtp:123 packetization-mode=1;profile-level-id=42c01f" → "…42e01f"; adds it if missing.
+fn with_baseline_profile(fmtp: &str) -> String {
+    let (body, end) = fmtp.split_at(fmtp.trim_end().len());
+    let key = "profile-level-id=";
+    match body.find(key) {
+        Some(i) => {
+            let v = i + key.len();
+            let mut s = body.to_string();
+            // 42 = baseline family; the next byte holds the constraint flags
+            if s.get(v..v + 2).is_some_and(|p| p.eq_ignore_ascii_case("42")) && s.get(v + 4..v + 6).is_some() {
+                s.replace_range(v + 2..v + 4, "e0");
+            }
+            s + end
+        }
+        None => format!("{body};{key}42e01f{end}"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -671,6 +1072,12 @@ fn hhmm(ts_ms: i64) -> String {
 
 fn setup_chat_channel(app: &Arc<App>, peer: &Arc<Peer>, dc: WebRTCDataChannel) {
     *peer.dc.lock().unwrap() = Some(dc.clone());
+    if peer.can_offer.load(Ordering::SeqCst) {
+        // an offer may have been waiting for this channel. Not from inside webrtcbin's
+        // "on-data-channel" callback though (webrtcbin is locked there): from another thread
+        let (app2, peer2) = (app.clone(), peer.clone());
+        app.runtime.spawn_blocking(move || negotiate(&app2, &peer2));
+    }
     let weak_app = Arc::downgrade(app);
     // whoever is already here sends the newcomer the recent history (duplicates are dropped by id)
     let sync_history = {
@@ -714,6 +1121,33 @@ mod tests {
 
     fn msg(id: &str, ts: i64) -> ChatMsg {
         ChatMsg { id: id.into(), ts, name: "x".into(), text: "hi".into() }
+    }
+
+    #[test]
+    fn sdp_for_browsers() {
+        let sdp = "v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=mid:0\r\n\
+                   m=video 0 UDP/TLS/RTP/SAVPF 123\r\na=sendonly\r\na=rtpmap:123 H264/90000\r\n\
+                   a=ssrc:1 msid:telinha-x webrtctransceiver8\r\na=mid:video0\r\n";
+        let out = for_browsers(sdp);
+        assert!(out.contains("a=rtpmap:123 H264/90000\r\na=fmtp:123 packetization-mode=1;profile-level-id=42e01f;level-asymmetry-allowed=1\r\n"));
+        assert!(out.ends_with("a=mid:video0\r\na=msid:telinha-x webrtctransceiver8\r\n"));
+        assert_eq!(out.matches("a=msid:").count(), 1, "only in the video section");
+        assert_eq!(for_browsers(&out), out, "applying it twice changes nothing");
+        assert_eq!(with_baseline_profile("a=fmtp:96 packetization-mode=1;profile-level-id=42C02A\r\n"), "a=fmtp:96 packetization-mode=1;profile-level-id=42e02A\r\n");
+        assert_eq!(with_baseline_profile("a=fmtp:96 profile-level-id=640c1f\r\n"), "a=fmtp:96 profile-level-id=640c1f\r\n", "high profile untouched");
+        assert_eq!(with_baseline_profile("a=fmtp:96 packetization-mode=1\r\n"), "a=fmtp:96 packetization-mode=1;profile-level-id=42e01f\r\n");
+    }
+
+    #[test]
+    fn payload_type_reuses_theirs_or_avoids_theirs() {
+        let sdp = "a=rtpmap:96 VP8/90000\r\na=rtpmap:106 H264/90000\r\na=fmtp:106 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f\r\n\
+                   a=rtpmap:123 red/90000\r\n";
+        let mut seen = HashMap::new();
+        record(&mut seen, sdp);
+        assert_eq!(choose(&seen), 106, "same codec as their browser: same number");
+        let mut seen = HashMap::new();
+        record(&mut seen, "a=rtpmap:123 red/90000\r\na=rtpmap:122 ulpfec/90000\r\n");
+        assert_eq!(choose(&seen), 121, "a number they don't use");
     }
 
     #[test]

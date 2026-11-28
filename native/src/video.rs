@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use ashpd::desktop::{
-    PersistMode,
+    PersistMode, Session,
     screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType},
 };
 use gst::prelude::*;
@@ -20,6 +20,39 @@ use crate::util::{install_ctrl_c, set_if_supported};
 
 /// Encoders in order of preference. The first two use the NVIDIA GPU, the last one the CPU.
 const ENCODERS: [&str; 3] = ["nvautogpuh264enc", "nvh264enc", "x264enc"];
+
+/// The given encoder, or the best one installed.
+pub(crate) fn pick_encoder(explicit: Option<&str>) -> Result<String> {
+    match explicit {
+        Some(name) => Ok(name.to_string()),
+        None => ENCODERS
+            .iter()
+            .find(|name| gst::ElementFactory::find(name).is_some())
+            .map(|name| name.to_string())
+            .ok_or_else(|| anyhow!("no H.264 encoder found (install gst-plugins-bad or gst-plugins-ugly)")),
+    }
+}
+
+/// Low-latency settings for live sharing: constant bitrate, no B-frames, a keyframe every 2 s.
+pub(crate) fn configure_encoder(enc: &gst::Element, encoder_name: &str, bitrate_kbps: u32) {
+    let kbps = bitrate_kbps.to_string();
+    let settings: &[(&str, &str)] = match encoder_name {
+        // new NVIDIA elements (GStreamer ≥ 1.22)
+        "nvautogpuh264enc" | "nvcudah264enc" | "nvd3d11h264enc" => &[
+            ("bitrate", &kbps), ("rc-mode", "cbr"), ("preset", "p4"), ("tune", "ultra-low-latency"),
+            ("bframes", "0"), ("gop-size", "120"), ("zerolatency", "true"),
+        ],
+        "nvh264enc" => &[
+            ("bitrate", &kbps), ("rc-mode", "cbr"), ("preset", "low-latency-hq"), ("zerolatency", "true"),
+            ("bframes", "0"), ("gop-size", "120"),
+        ],
+        "x264enc" => &[("bitrate", &kbps), ("tune", "zerolatency"), ("speed-preset", "veryfast"), ("key-int-max", "120")],
+        _ => &[],
+    };
+    for (name, value) in settings {
+        set_if_supported(enc, name, value);
+    }
+}
 
 struct Options {
     encoder: Option<String>,
@@ -79,15 +112,25 @@ pub async fn capture_test(args: impl Iterator<Item = String>) -> Result<()> {
     result
 }
 
-struct Portal {
-    node_id: u32,
-    size: Option<(i32, i32)>,
-    fd: OwnedFd,
+/// A screen-share session from the desktop portal. Keep it alive while capturing: dropping it
+/// (or `close`) ends the session.
+pub(crate) struct Portal {
+    pub node_id: u32,
+    pub size: Option<(i32, i32)>,
+    pub fd: OwnedFd,
     _proxy: Screencast,
-    _session: Box<dyn std::any::Any + Send>,
+    session: Session<Screencast>,
 }
 
-async fn open_portal() -> Result<Portal> {
+impl Portal {
+    /// Tell the desktop we're done (removes its "sharing" indicator right away).
+    pub async fn close(self) {
+        let _ = self.session.close().await;
+    }
+}
+
+/// Opens the desktop's "what do you want to share?" picker.
+pub(crate) async fn open_portal() -> Result<Portal> {
     let proxy = Screencast::new().await?;
     let session = proxy.create_session(Default::default()).await?;
     proxy
@@ -108,7 +151,7 @@ async fn open_portal() -> Result<Portal> {
         size: stream.size(),
         fd,
         _proxy: proxy,
-        _session: Box::new(session),
+        session,
     })
 }
 
@@ -131,14 +174,7 @@ fn build_pipeline(source: &str, opts: &Options) -> Result<(gst::Pipeline, Stats)
         count_frames(&pipeline, &stats)?;
         return Ok((pipeline, stats));
     }
-    let encoder_name = match &opts.encoder {
-        Some(name) => name.clone(),
-        None => ENCODERS
-            .iter()
-            .find(|name| gst::ElementFactory::find(name).is_some())
-            .ok_or_else(|| anyhow!("no H.264 encoder found (install gst-plugins-bad or gst-plugins-ugly)"))?
-            .to_string(),
-    };
+    let encoder_name = pick_encoder(opts.encoder.as_deref())?;
     println!("Encoder: {encoder_name}{}", if encoder_name.starts_with("nv") { " (GPU)" } else { " (CPU)" });
 
     // capture → convert only if the encoder needs it → encode → decode → window.
@@ -186,23 +222,7 @@ fn build_pipeline(source: &str, opts: &Options) -> Result<(gst::Pipeline, Stats)
         set_if_supported(&src, "always-copy", "true");
     }
     let enc = pipeline.by_name("enc").context("encoder missing")?;
-    let kbps = opts.bitrate_kbps.to_string();
-    let settings: &[(&str, &str)] = match encoder_name.as_str() {
-        // new NVIDIA elements (GStreamer ≥ 1.22)
-        "nvautogpuh264enc" | "nvcudah264enc" | "nvd3d11h264enc" => &[
-            ("bitrate", &kbps), ("rc-mode", "cbr"), ("preset", "p4"), ("tune", "ultra-low-latency"),
-            ("bframes", "0"), ("gop-size", "120"), ("zerolatency", "true"),
-        ],
-        "nvh264enc" => &[
-            ("bitrate", &kbps), ("rc-mode", "cbr"), ("preset", "low-latency-hq"), ("zerolatency", "true"),
-            ("bframes", "0"), ("gop-size", "120"),
-        ],
-        "x264enc" => &[("bitrate", &kbps), ("tune", "zerolatency"), ("speed-preset", "veryfast"), ("key-int-max", "120")],
-        _ => &[],
-    };
-    for (name, value) in settings {
-        set_if_supported(&enc, name, value);
-    }
+    configure_encoder(&enc, &encoder_name, opts.bitrate_kbps);
 
     let stats = Stats::default();
     count_frames(&pipeline, &stats)?;

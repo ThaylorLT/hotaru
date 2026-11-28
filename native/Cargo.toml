@@ -12,6 +12,7 @@ futures-util = "0.3"
 gstreamer = "0.25"
 gstreamer-app = "0.25"
 gstreamer-sdp = "0.25"
+gstreamer-video = "0.25"
 gstreamer-webrtc = { version = "0.25", features = ["v1_18"] }
 hkdf = "0.13"
 percent-encoding = "2"

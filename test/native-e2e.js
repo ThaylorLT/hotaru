@@ -1,4 +1,5 @@
-// End-to-end: the native Rust client in a room with the real website (headless Chrome).
+// End-to-end: the native Rust client in a room with the real website (headless Chrome):
+// chat both ways, receiving browsers' screens, and sharing its own (a test picture, H.264).
 // Run: node test/native-e2e.js   (after `cargo build --release` in native/)
 // Env: CHROME=/path/to/chrome   TELINHA_BIN=/path/to/telinha
 const puppeteer = require('puppeteer-core');
@@ -31,7 +32,8 @@ const fakeDisplay = () => {
 
 // the native client, with its output collected line by line
 function startNative(link, name) {
-  const proc = spawn(BIN, ['join', link, '--name', name], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env } });
+  // TELINHA_FAKE_SCREEN: /share sends a moving test picture instead of opening the screen picker
+  const proc = spawn(BIN, ['join', link, '--name', name], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, TELINHA_FAKE_SCREEN: '1' } });
   const lines = [];
   for (const stream of [proc.stdout, proc.stderr]) {
     let buf = '';
@@ -81,6 +83,19 @@ function startNative(link, name) {
   const members = (p) => p.$$eval('.member:not(.self)', (els) => els.map((e) => `${e.querySelector('.name').textContent}:${e.className}`));
   const msgs = (p) => p.$$eval('#messages .msg:not(.sys)', (els) => els.map((e) => `${e.querySelector('b').textContent}: ${e.querySelector('.text').textContent}`));
   const sys = (p) => p.$$eval('#messages .sys', (els) => els.map((e) => e.textContent));
+  // Nativo's tile in a browser: size and decoded frame count (null while there's no picture)
+  const nativeVideo = (p) => p.evaluate(() => {
+    const tile = [...document.querySelectorAll('.tile')].find((t) => t.querySelector('.label')?.textContent === 'Nativo');
+    const v = tile?.querySelector('video');
+    return v && v.videoWidth ? { w: v.videoWidth, h: v.videoHeight, frames: v.getVideoPlaybackQuality().totalVideoFrames } : null;
+  });
+  // playing = there's a picture and frames keep getting decoded
+  const playing = async (p) => {
+    const before = await nativeVideo(p);
+    await sleep(1000);
+    const after = await nativeVideo(p);
+    return before && after && after.frames > before.frames ? after : null;
+  };
   const say = async (p, t) => { await p.$eval('#chatInput', (e, v) => { e.value = v; }, t); await p.$eval('#chatForm', (f) => f.requestSubmit()); };
   let native;
 
@@ -133,12 +148,45 @@ function startNative(link, name) {
     const errs = native.lines.filter((l) => /failed decryption|could not|\[webrtc\]/i.test(l));
     check('native: no decryption or WebRTC errors', errs.length === 0, errs.join('\n'));
 
-    // 7. the native client leaves
+    // 7. the native client shares its screen (a test picture): both browsers play it
+    native.say('/share');
+    check('native: "sharing your screen"', await until(() => native.has(/^\[media\] sharing your screen/)), native.lines.join('\n'));
+    for (const [p, who] of [[a, 'Lucas'], [b, 'Suélen']]) {
+      const v = await until(() => playing(p), 20000);
+      check(`browser ${who}: plays Nativo's screen${v ? ` (${v.w}x${v.h})` : ''}`, !!v, JSON.stringify(await nativeVideo(p)));
+    }
+    check('browsers: system message "Nativo started sharing"', !!(await until(async () => (await sys(a)).some((t) => t.includes('Nativo started sharing')))));
+
+    // 8. someone joins while native shares: native answers her first offer, then sends its screen
+    const c = await open(link, 'Kailan');
+    check('browser Kailan (joined mid-share): plays Nativo\'s screen', !!(await until(() => playing(c), 20000)), JSON.stringify(await nativeVideo(c)));
+
+    // 9. Lucas shares too: screens go both ways on the same connection
+    await a.$eval('#shareBtn', (x) => x.click());
+    check('native: receives Lucas while sharing', await until(() => native.lines.filter((l) => /^\[media\] receiving .* from Lucas/.test(l)).length >= 6), native.lines.join('\n'));
+    check('browser Lucas: still plays Nativo while sharing', !!(await until(() => playing(a))));
+    await a.$eval('#stopBtn', (x) => x.click());
+
+    // 10. /stop takes the tile away everywhere; /share brings it back
+    native.say('/stop');
+    const gone = await until(async () => !(await nativeVideo(a)) && !(await nativeVideo(b)) && !(await nativeVideo(c)));
+    check('browsers: Nativo\'s tile gone after /stop', !!gone);
+    native.say('/share');
+    check('browsers: shares again after /stop', !!(await until(() => playing(a), 20000)) && !!(await until(() => playing(c), 20000)));
+    // someone leaves while native shares: the others keep playing
+    await c.close();
+    check('native: "Kailan left" while sharing', await until(() => native.has(/^\[peer\] Kailan left/)), native.lines.join('\n'));
+    check('browser Lucas: still plays after Kailan left', !!(await until(() => playing(a))));
+    const errs2 = native.lines.filter((l) => /failed decryption|could not|\[webrtc\]/i.test(l));
+    check('native: no errors while sharing', errs2.length === 0, errs2.join('\n'));
+
+    // 11. the native client leaves
     native.quit();
     await native.exited;
     check('browsers: "Nativo left"', !!(await until(async () => (await sys(a)).some((t) => t.includes('Nativo left')) && (await sys(b)).some((t) => t.includes('Nativo left')))));
+    check('browsers: Nativo\'s tile gone after leaving', !!(await until(async () => !(await nativeVideo(a)) && !(await nativeVideo(b)))));
     const serverLog = fs.readFileSync('/tmp/telinha-native-server.log', 'utf8');
-    check('server never saw names, room label or chat', !/Lucas|Suélen|Nativo|game|oi |cheguei/i.test(serverLog.replace('Telinha on', '')), serverLog);
+    check('server never saw names, room label or chat', !/Lucas|Suélen|Kailan|Nativo|game|oi |cheguei/i.test(serverLog.replace('Telinha on', '')), serverLog);
   } catch (e) {
     check('test crashed', false, e.stack);
   } finally {

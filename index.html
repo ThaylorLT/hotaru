@@ -598,6 +598,7 @@ async function onSignal(from, data) {
   try {
     if (data.hello) {
       peer.name = String(data.hello.name || 'anon').slice(0, 32);
+      if (data.hello.rollback === false) peer.polite = true; // the native app can't take back offers: we do
       if (peer.isNew) { addSystem(`${peer.name} joined`); peer.isNew = false; }
       document.querySelectorAll(`.tile[data-peer="${from}"] .label`).forEach((s) => { s.textContent = peer.name; });
       renderMembers();

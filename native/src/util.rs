@@ -24,3 +24,19 @@ pub fn install_ctrl_c(pipeline: &gst::Pipeline) {
         }
     });
 }
+
+/// Name of the message that ends a thread watching a pipeline's bus (see `release_bus_watch`).
+pub const BUS_WATCH_DONE: &str = "telinha-bus-watch-done";
+
+/// Wake up and end the thread that waits on this pipeline's bus: stopping a pipeline doesn't
+/// post anything by itself, so without this the thread would wait forever.
+pub fn release_bus_watch(pipeline: &gst::Pipeline) {
+    if let Some(bus) = pipeline.bus() {
+        let _ = bus.post(gst::message::Application::new(gst::Structure::new_empty(BUS_WATCH_DONE)));
+    }
+}
+
+/// Whether a bus message is the one from `release_bus_watch`.
+pub fn is_bus_watch_done(msg: &gst::Message) -> bool {
+    matches!(msg.view(), gst::MessageView::Application(a) if a.structure().is_some_and(|s| s.name() == BUS_WATCH_DONE))
+}

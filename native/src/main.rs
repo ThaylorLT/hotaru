@@ -2,12 +2,13 @@
 //!
 //!   cargo run --release -- capture-test …   screen capture + GPU encoding (step 4a)
 //!   cargo run --release -- audio-test …     one app's audio, captured and encoded (step 4b)
-//!   cargo run --release -- join LINK …      join a room: encrypted signaling + chat (step 4c)
+//!   cargo run --release -- join LINK …      join a room: chat, receive screens, /share yours (step 4c)
 
 mod audio;
 mod crypto;
 mod pwcapture;
 mod room;
+mod share;
 mod util;
 mod video;
 

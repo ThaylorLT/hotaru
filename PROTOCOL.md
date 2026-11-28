@@ -54,7 +54,7 @@ Messages must be sent and processed **in order** per connection (encryption is a
 
 | Payload | Meaning |
 |---|---|
-| `{"hello":{"name":"Lucas"}}` | Sent to every peer on `welcome` (to existing peers) and on `peer-joined` (to the newcomer). |
+| `{"hello":{"name":"Lucas"}}` | Sent to every peer on `welcome` (to existing peers) and on `peer-joined` (to the newcomer). The native app adds `"rollback":false` (see below). |
 | `{"description":{"type":"offer"\|"answer","sdp":"..."}}` | WebRTC SDP. |
 | `{"candidate":{...RTCIceCandidateInit}}` | Trickle ICE candidate. |
 | `{"stopped":true}` | Sender stopped sharing; remove its tiles. |
@@ -63,7 +63,8 @@ Messages must be sent and processed **in order** per connection (encryption is a
 
 - One `RTCPeerConnection` per pair (mesh), ICE servers from `GET /ice`.
 - **The newcomer is the initiator.** On `welcome`, it creates a data channel labelled `chat` (ordered, not pre-negotiated) for each existing peer, which makes it send the first offer. Existing peers (`peer-joined`) **must not add media until they have answered that first offer**, so the initial negotiation never collides.
-- After that, perfect negotiation handles collisions: the peer with the **numerically higher id is polite**.
+- After that, perfect negotiation handles collisions: the peer with the **numerically higher id is polite**, unless the other side's hello said `"rollback":false`: then you are the polite one. (The native app uses GStreamer's webrtcbin, which can't roll back an offer: it refuses every rollback, still true in GStreamer main as of 2026-11. So it always stays impolite towards browsers; between two native apps the id rule applies.)
+- H.264 sent by the native app is constrained baseline, announced as `profile-level-id=42e0..` (what Firefox requires), with `a=msid` in each media section.
 - Media is sent `sendonly` per shared track; receivers render whatever arrives.
 
 ## Chat (data channel `chat`)
