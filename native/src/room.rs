@@ -491,6 +491,19 @@ fn drop_orphan(app: &Arc<App>, peer: &Arc<Peer>, change: PeerChange) {
     });
 }
 
+/// Close a current connection (they left, or a newer connection of theirs replaced it).
+fn close_peer(app: &Arc<App>, peer: &Arc<Peer>, change: PeerChange) {
+    let name = peer.name();
+    if name != "…" {
+        app.ui.event(Event::Peer { id: peer.key.clone(), name, change });
+    }
+    if let Some(share) = app.share.lock().unwrap().as_ref() {
+        share.remove_outputs(&peer.key);
+    }
+    let _ = peer.pipeline.set_state(gst::State::Null);
+    crate::util::release_bus_watch(&peer.pipeline);
+}
+
 /// Stop sharing and close every connection.
 fn leave(app: &Arc<App>) {
     if let Some(share) = app.share.lock().unwrap().take() {
@@ -563,16 +576,9 @@ fn on_server_message(app: &Arc<App>, v: Value) -> Result<()> {
             app.signal(&peer, hello(app));
         }
         Some("peer-left") => {
-            if let Some(peer) = app.peers.lock().unwrap().remove(&id("id")) {
-                let name = peer.name();
-                if name != "…" {
-                    app.ui.event(Event::Peer { id: peer.key.clone(), name, change: PeerChange::Left });
-                }
-                if let Some(share) = app.share.lock().unwrap().as_ref() {
-                    share.remove_outputs(&peer.key);
-                }
-                let _ = peer.pipeline.set_state(gst::State::Null);
-                crate::util::release_bus_watch(&peer.pipeline);
+            let peer = app.peers.lock().unwrap().remove(&id("id"));
+            if let Some(peer) = peer {
+                close_peer(app, &peer, PeerChange::Left);
             }
         }
         Some("full") => bail!("this room is full (8 people)"),
@@ -616,13 +622,25 @@ fn on_signal(app: &Arc<App>, from: &str, data: Value) {
                 None => (None, app.gone.lock().unwrap().remove(&cid)),
             }
         };
+        // or the same person on another current connection: the old one died without the server
+        // noticing yet (it says peer-left for it later). One connection per person, the newest.
+        let stale = if cid.is_empty() {
+            None
+        } else {
+            let mut peers = app.peers.lock().unwrap();
+            let old = peers.iter().find(|(_, p)| !Arc::ptr_eq(p, &peer) && *p.cid.lock().unwrap() == cid).map(|(k, _)| k.clone());
+            old.and_then(|k| peers.remove(&k))
+        };
+        if let Some(old) = &stale {
+            close_peer(app, old, PeerChange::Replaced);
+        }
         *peer.cid.lock().unwrap() = cid;
         if let Some(old) = &replaces {
             drop_orphan(app, old, PeerChange::Replaced);
         } else if let Some((old_key, old_name)) = &was_gone {
             app.ui.event(Event::Peer { id: old_key.clone(), name: old_name.clone(), change: PeerChange::Replaced });
         }
-        let change = match (replaces.is_some() || was_gone.is_some(), peer.is_new.swap(false, Ordering::SeqCst)) {
+        let change = match (replaces.is_some() || was_gone.is_some() || stale.is_some(), peer.is_new.swap(false, Ordering::SeqCst)) {
             (true, _) => PeerChange::Here, // no "joined" for someone who never left
             (false, true) => PeerChange::Joined,
             (false, false) => PeerChange::Here,

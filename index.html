@@ -474,8 +474,9 @@ $('splitter').onpointerdown = (e) => {
 let sendQueue = Promise.resolve(), recvQueue = Promise.resolve();
 
 function signal(to, data) {
+  const sentIn = session; // ids mean something else after a reconnect: don't send it there
   sendQueue = sendQueue
-    .then(async () => ws.send(JSON.stringify({ type: 'signal', to, data: await seal(data, myId, to) })))
+    .then(async () => { if (sentIn === session) ws.send(JSON.stringify({ type: 'signal', to, data: await seal(data, myId, to) })); })
     .catch(console.error);
 }
 
@@ -669,7 +670,12 @@ async function onSignal(from, data) {
       if (data.hello.rollback === false) peer.polite = true; // the native app can't take back offers: we do
       if (typeof data.hello.cid === 'string') {
         peer.cid = data.hello.cid;
-        for (const old of [...peers.values()]) if (old.orphan && old.cid === peer.cid) dropOrphan(old, true);
+        // one connection per person: a newer one replaces an older one (from before a server
+        // restart, or one whose end the server hasn't noticed yet)
+        for (const old of [...peers.values()]) {
+          if (old === peer || old.cid !== peer.cid) continue;
+          if (old.orphan) dropOrphan(old, true); else closePeer(old.key);
+        }
         if (knownCids.has(peer.cid)) peer.isNew = false; // back after a server restart, not new
         knownCids.add(peer.cid);
       }

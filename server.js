@@ -62,9 +62,20 @@ let nextId = 1;
 
 const send = (ws, obj) => ws.readyState === 1 && ws.send(JSON.stringify(obj));
 
+// A connection can die without a goodbye (network change, a proxy dropping it): ping every 30 s and
+// close the ones that didn't answer the last ping, so the room hears they left.
+setInterval(() => {
+  for (const ws of wss.clients) {
+    if (ws.alive === false) { ws.terminate(); continue; }
+    ws.alive = false;
+    ws.ping();
+  }
+}, 30_000);
+
 wss.on('connection', (ws) => {
   let room = null;
   let id = null;
+  ws.on('pong', () => { ws.alive = true; });
 
   ws.on('message', (raw) => {
     let msg;

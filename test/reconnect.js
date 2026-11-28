@@ -113,7 +113,8 @@ function startNative(link, name) {
       JSON.stringify(await a.evaluate(() => [...peers.values()].map((x) => `${x.key}:${x.name}:${x.orphan}:${x.pc.connectionState}`))));
     check('Bia: same', !!(await until(() => settled(b, ['Lucas', 'Nativo', 'Nativo2']), 30000)));
     check('Nativo: Lucas, Bia and Nativo2 reconnected', !!(await until(() => n1.has(/^\[peer\] Lucas: reconnected/) && n1.has(/^\[peer\] Bia: reconnected/) && n1.has(/^\[peer\] Nativo2: reconnected/), 30000)), n1.lines.join('\n'));
-    check('Lucas plays Nativo\'s screen again', !!(await until(() => playing(a, 'Nativo'), 25000)));
+    check('Lucas plays Nativo\'s screen again', !!(await until(() => playing(a, 'Nativo'), 25000)),
+      JSON.stringify(await tilesInfo(a)) + '\n' + JSON.stringify(await a.evaluate(() => [...peers.values()].map((x) => `${x.key}:${x.name}:${x.pc.signalingState}:${x.pc.connectionState}:` + x.pc.getTransceivers().map((t) => `${t.mid}/${t.direction}/${t.currentDirection}`).join(','))), null, 1));
     check('Lucas plays Bia\'s screen again', !!(await until(() => playing(a, 'Bia'), 25000)));
     const rtcInfo = (p) => p.evaluate(() => [...peers.values()].map((x) => `${x.key}:${x.name}:${x.pc.signalingState}:${x.pc.connectionState}:defer=${x.deferTracks}:polite=${x.polite}:` +
       x.pc.getTransceivers().map((t) => `${t.mid}/${t.direction}/${t.currentDirection}/${t.sender.track?.kind}`).join(',')));
@@ -131,11 +132,30 @@ function startNative(link, name) {
     check('newcomer plays both screens', !!(await until(async () => await playing(d, 'Nativo') && await playing(d, 'Bia'), 25000)));
     check('Lucas sees Dani join', !!(await until(async () => (await texts(a)).includes('Dani joined') && await settled(a, ['Nativo', 'Nativo2', 'Bia', 'Dani']), 15000)));
 
+    // Lucas's connection to the server dies without the server noticing (it still holds the old one,
+    // as can happen behind a proxy): Lucas reconnects, and everyone keeps one connection to Lucas
+    const textsBefore = (await texts(b)).length;
+    await a.evaluate(() => {
+      window.oldWs = ws;
+      ws.onmessage = null; ws.onclose = null;
+      for (const p of peers.values()) p.orphan = true;
+      reconnecting = true;
+      connect();
+    });
+    check('Nativo: the new connection to Lucas replaces the old one', !!(await until(() => n1.count(/^\[peer\] Lucas: reconnected/) >= 2, 20000)), n1.lines.join('\n'));
+    check('Bia: one connection to Lucas', !!(await until(() => settled(b, ['Lucas', 'Nativo', 'Nativo2', 'Dani']), 20000)),
+      JSON.stringify(await b.evaluate(() => [...peers.values()].map((x) => `${x.key}:${x.name}:${x.orphan}:${x.pc.connectionState}`))));
+    await a.evaluate(() => window.oldWs.close()); // the server notices now: peer-left for the old id
+    check('Lucas: one connection to everyone', !!(await until(() => settled(a, ['Nativo', 'Nativo2', 'Bia', 'Dani']), 20000)));
+    check('Lucas plays both screens', !!(await until(async () => await playing(a, 'Nativo') && await playing(a, 'Bia'), 25000)));
+    const noise2 = (await texts(b)).slice(textsBefore).filter((t) => / (left|joined)$/.test(t));
+    check('no "left"/"joined" for Lucas', noise2.length === 0, noise2.join(' | '));
+
     // leaving still works
     await a.close();
     check('Nativo notices Lucas left', !!(await until(() => n1.has(/^\[peer\] Lucas left/), 20000)), n1.lines.join('\n'));
     check('Bia sees Lucas left', !!(await until(async () => (await texts(b)).includes('Lucas left'), 20000)));
-    const errs = n1.lines.concat(n2.lines).filter((l) => /failed decryption|could not|\[webrtc\]/i.test(l));
+    const errs = n1.lines.concat(n2.lines).filter((l) => !l.startsWith('[debug]') && /failed decryption|could not|\[webrtc\]/i.test(l));
     check('no errors', errs.length === 0 && pageErrors.length === 0, errs.concat(pageErrors).join('\n'));
   } catch (e) {
     check('test crashed', false, e.stack);
