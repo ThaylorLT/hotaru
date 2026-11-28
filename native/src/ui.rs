@@ -1,0 +1,628 @@
+//! The window (step 4d): the room as in the website, drawn with Slint (ui/app.slint).
+//!
+//! Slint runs on the main thread; the room (room.rs) runs on a tokio runtime next to it. The room
+//! sends `Event`s (`Window::event`), which are applied on the main thread; the window sends
+//! `Command`s back. Pictures from others' screens come in as frames: only the newest frame per
+//! person is kept until the window draws it, so a busy window skips frames instead of falling
+//! behind.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::Result;
+use base64::Engine;
+use serde_json::{Value, json};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use tokio::sync::{mpsc, oneshot};
+
+use crate::crypto::Room;
+use crate::events::{ChatMsg, Command, Event, Frame, Frontend, PeerChange, hhmm};
+use crate::room::{DEFAULT_BITRATE_KBPS, Options, run, truncate};
+
+slint::include_modules!();
+
+/// Where "Create room" makes new rooms (the same server as the website).
+pub const DEFAULT_SERVER: &str = "https://telinha-je2k.onrender.com";
+
+pub fn run_window() -> Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    let ui = MainWindow::new()?;
+    let settings = Settings::load();
+    ui.global::<Theme>().set_dark(settings.dark);
+    ui.set_name_input(settings.name.clone().into());
+    ui.set_room_input(settings.last_link.clone().into());
+    ui.set_room_is_link(looks_like_link(&settings.last_link));
+
+    let view = Rc::new(RefCell::new(View::new(&ui, settings)));
+    VIEW.with(|v| *v.borrow_mut() = Some(view.clone()));
+
+    ui.on_room_edited({
+        let ui = ui.as_weak();
+        move |text| {
+            if let Some(ui) = ui.upgrade() {
+                ui.set_room_is_link(looks_like_link(&text));
+            }
+        }
+    });
+
+    ui.on_join({
+        let (ui_weak, view, handle) = (ui.as_weak(), view.clone(), runtime.handle().clone());
+        move |name, room| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let name = truncate(name.trim(), 32);
+            let name = if name.is_empty() { "anon".to_string() } else { name };
+            let link = if looks_like_link(&room) { room.trim().to_string() } else { new_room_link(room.trim()) };
+            let room = match Room::from_link(&link) {
+                Ok(room) => room,
+                Err(e) => {
+                    ui.set_join_error(format!("{e:#}").into());
+                    return;
+                }
+            };
+            ui.set_join_error("".into());
+            ui.set_joining(true);
+            {
+                let mut v = view.borrow_mut();
+                v.settings.name = name.clone();
+                v.settings.last_link = link.clone();
+                v.settings.save();
+                v.enter_room(&name, &room.label, &link);
+            }
+            let (commands, rx) = mpsc::unbounded_channel();
+            view.borrow_mut().commands = Some(commands);
+            let frontend = Arc::new(Window::default());
+            let opts = Options { link, name, bitrate_kbps: DEFAULT_BITRATE_KBPS };
+            handle.spawn(async move {
+                let result = run(opts, frontend.clone(), rx).await;
+                if let Err(e) = result {
+                    frontend.event(Event::Closed { reason: format!("{e:#}") });
+                }
+            });
+        }
+    });
+
+    ui.on_send_chat({
+        let view = view.clone();
+        move |text| view.borrow().command(Command::Chat(truncate(text.trim(), 2000)))
+    });
+    ui.on_share({
+        let (view, ui) = (view.clone(), ui.as_weak());
+        move || {
+            if let Some(ui) = ui.upgrade() {
+                ui.set_share_busy(true);
+            }
+            view.borrow().command(Command::Share);
+        }
+    });
+    ui.on_stop({
+        let view = view.clone();
+        move || view.borrow().command(Command::Stop)
+    });
+    ui.on_leave({
+        let view = view.clone();
+        move || view.borrow().command(Command::Leave)
+    });
+    ui.on_copy_link({
+        let (view, ui) = (view.clone(), ui.as_weak());
+        move || {
+            if view.borrow_mut().copy_link() {
+                if let Some(ui) = ui.upgrade() {
+                    ui.invoke_show_copied();
+                }
+            }
+        }
+    });
+    ui.on_toggle_theme({
+        let (view, ui) = (view.clone(), ui.as_weak());
+        move || {
+            let Some(ui) = ui.upgrade() else { return };
+            let dark = !ui.global::<Theme>().get_dark();
+            ui.global::<Theme>().set_dark(dark);
+            let mut v = view.borrow_mut();
+            v.settings.dark = dark;
+            v.settings.save();
+        }
+    });
+    ui.on_focus_changed(|| {});
+    ui.on_audio_chosen({
+        let view = view.clone();
+        move |i| view.borrow_mut().answer_audio(i)
+    });
+    ui.window().on_close_requested({
+        let view = view.clone();
+        move || {
+            view.borrow().command(Command::Leave);
+            slint::CloseRequestResponse::HideWindow
+        }
+    });
+
+    ui.run()?;
+    // the room gets a moment to say goodbye (close connections, stop sharing)
+    runtime.shutdown_timeout(Duration::from_millis(500));
+    Ok(())
+}
+
+fn looks_like_link(text: &str) -> bool {
+    let t = text.trim().to_lowercase();
+    t.contains('#') || t.starts_with("http://") || t.starts_with("https://")
+}
+
+/// Same as the website's newFragment: "<slug>.<128-bit secret>".
+fn new_room_link(label: &str) -> String {
+    let slug: String = label
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect::<String>()
+        .split('-')
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+        .chars()
+        .take(32)
+        .collect();
+    let mut secret = [0u8; 16];
+    getrandom::fill(&mut secret).expect("the system's random numbers");
+    let secret = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(secret);
+    let fragment = if slug.is_empty() { secret } else { format!("{slug}.{secret}") };
+    format!("{DEFAULT_SERVER}/#{fragment}")
+}
+
+// ---------------------------------------------------------------------------------------------
+// the room → the window
+
+/// The frontend the room talks to. Lives on the room's threads; everything it receives is
+/// applied on the window's thread.
+#[derive(Default)]
+struct Window {
+    frames: Arc<Frames>,
+}
+
+/// The newest picture per person, until the window takes it.
+#[derive(Default)]
+struct Frames {
+    latest: Mutex<HashMap<String, Frame>>,
+    scheduled: AtomicBool,
+}
+
+impl Frontend for Window {
+    fn event(&self, event: Event) {
+        if let Event::Frame { id, frame } = event {
+            self.frames.latest.lock().unwrap().insert(id, frame);
+            if !self.frames.scheduled.swap(true, Ordering::SeqCst) {
+                let frames = self.frames.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    frames.scheduled.store(false, Ordering::SeqCst);
+                    let latest: Vec<_> = frames.latest.lock().unwrap().drain().collect();
+                    with_view(|v| {
+                        for (id, frame) in latest {
+                            v.show_frame(&id, frame);
+                        }
+                    });
+                });
+            }
+            return;
+        }
+        let _ = slint::invoke_from_event_loop(move || with_view(|v| v.apply(event)));
+    }
+
+    fn wants_video(&self) -> bool {
+        true
+    }
+}
+
+thread_local! {
+    static VIEW: RefCell<Option<Rc<RefCell<View>>>> = const { RefCell::new(None) };
+}
+
+fn with_view(f: impl FnOnce(&mut View)) {
+    VIEW.with(|v| {
+        if let Some(view) = v.borrow().as_ref() {
+            f(&mut view.borrow_mut());
+        }
+    });
+}
+
+struct PeerView {
+    name: String,
+    state: i32,
+    sharing: bool,
+}
+
+#[derive(Clone)]
+struct ChatEntry {
+    ts: i64,
+    name: String,
+    text: String,
+    me: bool,
+    sys: bool,
+}
+
+/// What the window shows, kept on the main thread.
+struct View {
+    ui: slint::Weak<MainWindow>,
+    settings: Settings,
+    commands: Option<mpsc::UnboundedSender<Command>>,
+    my_name: String,
+    link: String,
+    peers: Vec<(String, PeerView)>, // in arrival order
+    members: Rc<VecModel<Member>>,
+    tiles: Rc<VecModel<Tile>>,
+    tabs: Rc<VecModel<Tab>>,
+    chat: Vec<ChatEntry>,
+    lines: Rc<VecModel<Line>>,
+    sharing: bool,
+    share_description: String,
+    audio_status: String,
+    audio_question: Option<(Vec<String>, oneshot::Sender<Option<String>>)>,
+    clipboard: Option<arboard::Clipboard>,
+}
+
+impl View {
+    fn new(ui: &MainWindow, settings: Settings) -> View {
+        let view = View {
+            ui: ui.as_weak(),
+            settings,
+            commands: None,
+            my_name: String::new(),
+            link: String::new(),
+            peers: Vec::new(),
+            members: Rc::new(VecModel::default()),
+            tiles: Rc::new(VecModel::default()),
+            tabs: Rc::new(VecModel::default()),
+            chat: Vec::new(),
+            lines: Rc::new(VecModel::default()),
+            sharing: false,
+            share_description: String::new(),
+            audio_status: String::new(),
+            audio_question: None,
+            clipboard: None,
+        };
+        ui.set_members(ModelRc::from(view.members.clone()));
+        ui.set_tiles(ModelRc::from(view.tiles.clone()));
+        ui.set_tabs(ModelRc::from(view.tabs.clone()));
+        ui.set_lines(ModelRc::from(view.lines.clone()));
+        view
+    }
+
+    fn command(&self, command: Command) {
+        if let Some(c) = &self.commands {
+            let _ = c.send(command);
+        }
+    }
+
+    fn enter_room(&mut self, name: &str, label: &str, link: &str) {
+        self.my_name = name.to_string();
+        self.link = link.to_string();
+        self.peers.clear();
+        self.chat.clear();
+        self.lines.set_vec(Vec::new());
+        self.tiles.set_vec(Vec::new());
+        self.sharing = false;
+        self.share_description.clear();
+        self.audio_status.clear();
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_room_label(if label.is_empty() { "room".into() } else { label.into() });
+            ui.set_focused_id("".into());
+            ui.set_sharing(false);
+            ui.set_share_busy(false);
+            ui.set_notice("Connecting…".into());
+            ui.set_in_room(true);
+        }
+        self.refresh();
+    }
+
+    fn apply(&mut self, event: Event) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        match event {
+            Event::Info(_, text) => ui.set_notice(text.into()),
+            Event::Problem(_, text) => self.system(&text),
+            Event::Joined { .. } => {
+                ui.set_joining(false);
+                ui.set_notice("".into());
+                self.system("You joined. Video, audio and messages are end-to-end encrypted.");
+            }
+            Event::Peer { id, name, change } => {
+                match change {
+                    PeerChange::Joined | PeerChange::Here => {
+                        if !self.peers.iter().any(|(p, _)| *p == id) {
+                            self.peers.push((id.clone(), PeerView { name: name.clone(), state: 0, sharing: false }));
+                        }
+                        if change == PeerChange::Joined {
+                            self.system(&format!("{name} joined"));
+                        }
+                    }
+                    PeerChange::Connected | PeerChange::Failed => {
+                        if let Some((_, p)) = self.peers.iter_mut().find(|(p, _)| *p == id) {
+                            p.state = if change == PeerChange::Connected { 1 } else { 2 };
+                            p.name = name.clone();
+                        }
+                    }
+                    PeerChange::Left => {
+                        self.peers.retain(|(p, _)| *p != id);
+                        self.remove_tile(&id);
+                        self.system(&format!("{name} left"));
+                    }
+                }
+                self.refresh();
+            }
+            Event::Chat { msg, mine } => self.add_chat(msg, mine),
+            Event::RemoteMedia { id, name, kind } => {
+                if kind == "video" {
+                    if let Some((_, p)) = self.peers.iter_mut().find(|(p, _)| *p == id) {
+                        if !p.sharing {
+                            p.sharing = true;
+                            self.system(&format!("{name} started sharing"));
+                        }
+                    }
+                    self.ensure_tile(&id, &name, false, "Connecting…");
+                    self.refresh();
+                }
+            }
+            Event::RemoteStopped { id, name } => {
+                if let Some((_, p)) = self.peers.iter_mut().find(|(p, _)| *p == id) {
+                    p.sharing = false;
+                }
+                self.remove_tile(&id);
+                self.system(&format!("{name} stopped sharing"));
+                self.refresh();
+            }
+            Event::Frame { id, frame } => self.show_frame(&id, frame),
+            Event::Sharing { description } => {
+                self.sharing = true;
+                self.share_description = description;
+                ui.set_sharing(true);
+                ui.set_share_busy(false);
+                ui.set_notice("".into());
+                self.ensure_tile("me", "You", true, "Sharing your screen");
+                self.refresh();
+            }
+            Event::ShareStopped { reason } => {
+                ui.set_share_busy(false);
+                if self.sharing {
+                    self.sharing = false;
+                    ui.set_sharing(false);
+                    self.remove_tile("me");
+                    self.audio_status.clear();
+                }
+                // "stopped sharing" is what you just did; anything else is worth a line
+                if reason != "stopped sharing" {
+                    self.system(&upper_first(&reason));
+                }
+                ui.set_notice("".into());
+                self.refresh();
+            }
+            Event::Audio(text) => {
+                self.audio_status = text;
+                self.refresh();
+            }
+            Event::AskAudioApp { apps, reply } => {
+                ui.set_audio_apps(ModelRc::new(VecModel::from(apps.iter().map(SharedString::from).collect::<Vec<_>>())));
+                ui.set_asking_audio(true);
+                self.audio_question = Some((apps, reply));
+            }
+            Event::Closed { reason } => {
+                self.commands = None;
+                ui.set_joining(false);
+                ui.set_asking_audio(false);
+                ui.set_in_room(false);
+                if reason != "left" {
+                    ui.set_join_error(upper_first(&reason).into());
+                }
+            }
+        }
+    }
+
+    fn answer_audio(&mut self, i: i32) {
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_asking_audio(false);
+        }
+        if let Some((apps, reply)) = self.audio_question.take() {
+            let _ = reply.send(usize::try_from(i).ok().and_then(|i| apps.get(i).cloned()));
+        }
+    }
+
+    fn copy_link(&mut self) -> bool {
+        if self.clipboard.is_none() {
+            self.clipboard = arboard::Clipboard::new().ok();
+        }
+        // kept open: on Linux the clipboard is served by the app that set it
+        match self.clipboard.as_mut().map(|c| c.set_text(self.link.clone())) {
+            Some(Ok(())) => true,
+            _ => {
+                self.system(&format!("Couldn't reach the clipboard. The room link: {}", self.link));
+                false
+            }
+        }
+    }
+
+    // --- screens
+
+    fn ensure_tile(&mut self, id: &str, name: &str, me: bool, note: &str) {
+        if self.tiles.iter().any(|t| t.id == id) {
+            return;
+        }
+        let tile = Tile { id: id.into(), name: name.into(), me, frame: Default::default(), has_frame: false, aspect: 16.0 / 9.0, note: note.into() };
+        if me {
+            self.tiles.insert(0, tile); // your own tile first, like the website
+        } else {
+            self.tiles.push(tile);
+        }
+    }
+
+    fn remove_tile(&mut self, id: &str) {
+        if let Some(i) = self.tiles.iter().position(|t| t.id == id) {
+            self.tiles.remove(i);
+        }
+        if let Some(ui) = self.ui.upgrade() {
+            if ui.get_focused_id() == id {
+                ui.set_focused_id("".into());
+            }
+        }
+    }
+
+    fn show_frame(&mut self, id: &str, frame: Frame) {
+        let Some(i) = self.tiles.iter().position(|t| t.id == id) else { return };
+        let mut tile = self.tiles.row_data(i).unwrap();
+        tile.aspect = frame.width() as f32 / frame.height().max(1) as f32;
+        tile.frame = slint::Image::from_rgba8(frame);
+        tile.has_frame = true;
+        self.tiles.set_row_data(i, tile);
+    }
+
+    // --- chat
+
+    fn system(&mut self, text: &str) {
+        self.insert_chat(ChatEntry { ts: now_ms(), name: String::new(), text: text.to_string(), me: false, sys: true });
+    }
+
+    fn add_chat(&mut self, msg: ChatMsg, mine: bool) {
+        let me = mine || msg.name == self.my_name;
+        self.insert_chat(ChatEntry { ts: msg.ts, name: msg.name, text: msg.text, me, sys: false });
+    }
+
+    /// Keep the log sorted by time (history arrives out of order) and the grouping right.
+    fn insert_chat(&mut self, entry: ChatEntry) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let at_bottom = ui.invoke_chat_at_bottom();
+        let i = self.chat.partition_point(|e| e.ts <= entry.ts);
+        self.chat.insert(i, entry);
+        if self.chat.len() > 400 {
+            self.chat.remove(0);
+        }
+        let lines: Vec<Line> = self
+            .chat
+            .iter()
+            .enumerate()
+            .map(|(j, e)| {
+                let cont = j > 0 && same_run(&self.chat[j - 1], e);
+                Line { time: hhmm(e.ts).into(), name: e.name.clone().into(), text: e.text.clone().into(), me: e.me, sys: e.sys, cont }
+            })
+            .collect();
+        self.lines.set_vec(lines);
+        if at_bottom {
+            // after the new line has been laid out
+            let weak = self.ui.clone();
+            slint::Timer::single_shot(Duration::from_millis(15), move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.invoke_scroll_chat_to_bottom();
+                }
+            });
+        }
+    }
+
+    // --- members, tabs, status bar
+
+    fn refresh(&mut self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let mut members = vec![Member { name: self.my_name.clone().into(), me: true, state: 1, sharing: self.sharing }];
+        members.extend(self.peers.iter().map(|(_, p)| Member { name: p.name.clone().into(), me: false, state: p.state, sharing: p.sharing }));
+        self.members.set_vec(members);
+
+        let mut tabs = vec![Tab { id: "".into(), label: format!("All ({})", self.tiles.row_count()).into() }];
+        tabs.extend(self.tiles.iter().map(|t| Tab { id: t.id.clone(), label: t.name.clone() }));
+        self.tabs.set_vec(tabs);
+
+        let total = self.peers.len() + 1;
+        let connected = self.peers.iter().filter(|(_, p)| p.state == 1).count();
+        ui.set_conn_status(if self.peers.is_empty() {
+            "Just you here".into()
+        } else {
+            format!("{total} in room · {connected}/{} connected", self.peers.len()).into()
+        });
+        ui.set_share_status(if self.sharing {
+            if self.audio_status.is_empty() {
+                format!("Sharing your screen ({})", self.share_description).into()
+            } else {
+                format!("Sharing your screen · {}", self.audio_status).into()
+            }
+        } else {
+            "".into()
+        });
+    }
+}
+
+/// Same rule as the website: same person, within 5 minutes, no system line in between.
+fn same_run(prev: &ChatEntry, e: &ChatEntry) -> bool {
+    !prev.sys && !e.sys && prev.name == e.name && e.ts - prev.ts < 5 * 60_000
+}
+
+fn upper_first(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+// ---------------------------------------------------------------------------------------------
+// settings: ~/.config/telinha/settings.json
+
+struct Settings {
+    name: String,
+    dark: bool,
+    last_link: String,
+}
+
+impl Settings {
+    fn path() -> Option<std::path::PathBuf> {
+        let base = std::env::var_os("XDG_CONFIG_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))?;
+        Some(base.join("telinha").join("settings.json"))
+    }
+
+    fn load() -> Settings {
+        let saved: Value = Self::path()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or(Value::Null);
+        Settings {
+            name: saved["name"].as_str().map(String::from).unwrap_or_else(|| std::env::var("USER").unwrap_or_default()),
+            dark: saved["theme"].as_str() != Some("light"),
+            last_link: saved["lastRoom"].as_str().unwrap_or("").to_string(),
+        }
+    }
+
+    fn save(&self) {
+        let Some(path) = Self::path() else { return };
+        let _ = std::fs::create_dir_all(path.parent().unwrap());
+        let body = json!({ "name": self.name, "theme": if self.dark { "dark" } else { "light" }, "lastRoom": self.last_link });
+        let _ = std::fs::write(path, serde_json::to_string_pretty(&body).unwrap_or_default());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_links_work_like_the_website() {
+        let link = new_room_link("Game Night!");
+        assert!(link.starts_with("https://telinha-je2k.onrender.com/#game-night."), "{link}");
+        let room = Room::from_link(&link).unwrap();
+        assert_eq!(room.label, "game-night");
+        assert!(new_room_link("").split('#').nth(1).unwrap().len() >= 22);
+        assert_ne!(new_room_link("x"), new_room_link("x"));
+    }
+
+    #[test]
+    fn links_are_recognized() {
+        assert!(looks_like_link("https://telinha-je2k.onrender.com/#a.b"));
+        assert!(!looks_like_link("game night"));
+    }
+
+    #[test]
+    fn chat_runs() {
+        let e = |name: &str, ts: i64, sys: bool| ChatEntry { ts, name: name.into(), text: "x".into(), me: false, sys };
+        assert!(same_run(&e("a", 0, false), &e("a", 60_000, false)));
+        assert!(!same_run(&e("a", 0, false), &e("a", 6 * 60_000, false)));
+        assert!(!same_run(&e("a", 0, false), &e("b", 1, false)));
+        assert!(!same_run(&e("", 0, true), &e("a", 1, false)));
+    }
+}

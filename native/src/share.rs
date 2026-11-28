@@ -26,6 +26,7 @@ use gstreamer_app as gst_app;
 use gstreamer_video as gst_video;
 
 use crate::audio::{AppStream, list_app_streams};
+use crate::events::{Event, Frontend};
 use crate::picker::{Hypr, Target, parent_from_proc, wanted};
 use crate::pwcapture;
 use crate::util::set_if_supported;
@@ -58,7 +59,7 @@ impl Share {
     /// Opens the screen picker and starts capturing + encoding (audio: silence until
     /// `set_audio_target`). `TELINHA_FAKE_SCREEN=1` uses a moving test picture instead (for
     /// tests, and for trying it without a desktop).
-    pub async fn start(bitrate_kbps: u32) -> Result<Share> {
+    pub async fn start(bitrate_kbps: u32, ui: Arc<dyn Frontend>) -> Result<Share> {
         let fake = std::env::var_os("TELINHA_FAKE_SCREEN").is_some();
         let encoder_name = pick_encoder(std::env::var("TELINHA_ENCODER").ok().as_deref())?;
         let gpu_encoder = encoder_name.starts_with("nv");
@@ -114,7 +115,7 @@ impl Share {
 
         let video_out = fan_out(&pipeline, "out")?;
         let audio_out = fan_out(&pipeline, "aout")?;
-        let mix = Arc::new(Mix { pipeline: pipeline.clone(), mixer, captures: Mutex::default(), stop: AtomicBool::new(false) });
+        let mix = Arc::new(Mix { pipeline: pipeline.clone(), mixer, captures: Mutex::default(), stop: AtomicBool::new(false), ui });
 
         pipeline.set_state(gst::State::Playing).context("could not start screen capture")?;
         let kind = if gpu_encoder { "GPU" } else { "CPU" };
@@ -224,6 +225,7 @@ struct Mix {
     mixer: gst::Element,
     captures: Mutex<HashMap<u64, Capturing>>,
     stop: AtomicBool,
+    ui: Arc<dyn Frontend>,
 }
 
 struct Capturing {
@@ -249,7 +251,8 @@ impl Drop for Capturing {
 
 impl Mix {
     fn follow(&self, target: Target) {
-        println!("[media] audio: {}", target.describe());
+        let say = |text: String| self.ui.event(Event::Audio(text));
+        say(format!("audio: {}", target.describe()));
         let mut shown: Option<BTreeSet<String>> = None;
         let mut warned = false;
         while !self.stop.load(Ordering::SeqCst) {
@@ -257,15 +260,15 @@ impl Mix {
                 Ok(apps) => {
                     if shown.as_ref() != Some(&apps) {
                         if apps.is_empty() {
-                            println!("[media] audio: nothing playing there right now");
+                            say("audio: nothing playing there right now".into());
                         } else {
-                            println!("[media] sending audio from: {}", apps.iter().cloned().collect::<Vec<_>>().join(", "));
+                            say(format!("sending audio from: {}", apps.iter().cloned().collect::<Vec<_>>().join(", ")));
                         }
                         shown = Some(apps);
                     }
                 }
                 Err(e) if !warned => {
-                    println!("[media] audio: {e:#}");
+                    say(format!("audio: {e:#}"));
                     warned = true;
                 }
                 Err(_) => {}
@@ -296,7 +299,7 @@ impl Mix {
                     Ok(c) => {
                         captures.insert(s.serial, c);
                     }
-                    Err(e) => println!("[media] could not capture {}: {e:#}", s.app),
+                    Err(e) => self.ui.event(Event::Audio(format!("could not capture {}: {e:#}", s.app))),
                 }
             }
         }

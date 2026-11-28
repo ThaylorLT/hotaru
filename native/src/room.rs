@@ -1,13 +1,13 @@
-//! Joining a Telinha room from the native app (step 4c: connection, chat, screens).
+//! A Telinha room, for the native app: connection, chat, screens (shown by the window or the
+//! terminal through events.rs: nothing here prints).
 //!
 //! Speaks PROTOCOL.md, exactly like the website: encrypted signaling through the server's
 //! WebSocket, one webrtcbin per person, the "chat" data channel, the newcomer makes the first
 //! offer, and the peer with the higher id is "polite" when offers collide.
 //!
 //!   cargo run --release -- join "https://…onrender.com/#room.secret" --name Lucas
-//! Type a line + Enter to chat, /share to share your screen, /stop to stop, /quit to leave.
-//! Incoming screens are received but not shown yet (that's the app window, later).
-//! TELINHA_DEBUG=1 logs negotiation, TELINHA_DEBUG=sdp also prints every SDP.
+//! In the terminal: type a line + Enter to chat, /share to share your screen, /stop to stop,
+//! /quit to leave. TELINHA_DEBUG=1 logs negotiation, TELINHA_DEBUG=sdp also prints every SDP.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -31,6 +31,7 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::crypto::Room;
+use crate::events::{ChatMsg, Command, Event, Frontend, PeerChange, Terminal};
 use crate::picker;
 use crate::share::{Inputs, Share};
 
@@ -38,16 +39,18 @@ pub const USAGE: &str = "join <room link> [--name NAME] [--bitrate KBPS]";
 
 const MAX_HISTORY: usize = 200;
 
-struct Options {
-    link: String,
-    name: String,
-    bitrate_kbps: u32,
+pub struct Options {
+    pub link: String,
+    pub name: String,
+    pub bitrate_kbps: u32,
 }
+
+pub const DEFAULT_BITRATE_KBPS: u32 = 12_000; // same as the website
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options> {
     let mut link = None;
     let mut name = std::env::var("USER").unwrap_or_else(|_| "anon".into());
-    let mut bitrate_kbps = 12_000; // same as the website
+    let mut bitrate_kbps = DEFAULT_BITRATE_KBPS;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--name" => name = args.next().context("--name needs a value")?,
@@ -86,7 +89,7 @@ mod glib_error {
     pub use gstreamer::glib::Error;
 }
 
-fn truncate(s: &str, max_chars: usize) -> String {
+pub fn truncate(s: &str, max_chars: usize) -> String {
     s.chars().take(max_chars).collect()
 }
 
@@ -106,9 +109,18 @@ struct App {
     /// the "stream" our video belongs to (browsers group tracks by it: one tile)
     msid: String,
     runtime: tokio::runtime::Handle,
+    /// the window or the terminal
+    ui: Arc<dyn Frontend>,
 }
 
 impl App {
+    fn say(&self, topic: &'static str, text: impl Into<String>) {
+        self.ui.event(Event::Info(topic, text.into()));
+    }
+    fn problem(&self, topic: &'static str, text: impl Into<String>) {
+        self.ui.event(Event::Problem(topic, text.into()));
+    }
+
     fn my_id(&self) -> &str {
         self.my_id.get().map(String::as_str).unwrap_or("")
     }
@@ -198,11 +210,50 @@ fn check_plugins() -> Result<()> {
     Ok(())
 }
 
+/// `telinha join LINK`: the room in the terminal. Lines typed are chat, or /share, /stop, /quit.
 pub async fn join(args: impl Iterator<Item = String>) -> Result<()> {
     let opts = parse_args(args)?;
+    let terminal = Arc::new(Terminal::default());
+    let (commands, rx) = mpsc::unbounded_channel();
+    let keyboard = terminal.clone();
+    tokio::spawn(async move {
+        let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            if keyboard.answer(&line) {
+                continue; // that was the answer to "which app's sound?"
+            }
+            let command = match line.trim() {
+                "/quit" => Command::Leave,
+                "/share" => Command::Share,
+                "/stop" => Command::Stop,
+                "" => continue,
+                cmd if cmd.starts_with('/') && !cmd.contains(' ') => {
+                    println!("[room] commands: /share, /stop, /quit");
+                    continue;
+                }
+                text => Command::Chat(text.to_string()),
+            };
+            let leaving = matches!(command, Command::Leave);
+            if commands.send(command).is_err() || leaving {
+                break;
+            }
+        }
+        let _ = commands.send(Command::Leave); // stdin closed
+    });
+    let result = run(opts, terminal, rx).await;
+    // the keyboard task is still waiting on stdin: end the process instead of waiting for it
+    if let Err(e) = result {
+        eprintln!("Error: {e:#}");
+        std::process::exit(1);
+    }
+    std::process::exit(0);
+}
+
+/// Be in the room until `Command::Leave` or the server goes away.
+pub async fn run(opts: Options, ui: Arc<dyn Frontend>, mut commands: mpsc::UnboundedReceiver<Command>) -> Result<()> {
     check_plugins()?;
     let room = Room::from_link(&opts.link)?;
-    let ice = fetch_ice(&room.origin).await;
+    let ice = fetch_ice(&room.origin, ui.as_ref()).await;
 
     let (ws, _) = tokio_tungstenite::connect_async(&room.ws_url)
         .await
@@ -222,21 +273,23 @@ pub async fn join(args: impl Iterator<Item = String>) -> Result<()> {
         bitrate_kbps: opts.bitrate_kbps,
         msid: format!("telinha-{}", uuid::Uuid::new_v4()),
         runtime: tokio::runtime::Handle::current(),
+        ui,
     });
 
     // everything for the server goes through one writer, so messages keep their order
-    tokio::spawn(async move {
+    let writer = tokio::spawn(async move {
         while let Some(text) = out_rx.recv().await {
             if ws_tx.send(Message::text(text)).await.is_err() {
                 break;
             }
         }
+        let _ = ws_tx.close().await;
     });
     out_tx.send(json!({ "type": "join", "room": app.room.room_id }).to_string())?;
 
     // keepalive, so free hosts don't treat an active room as idle (same as the website)
     let keepalive = out_tx.clone();
-    tokio::spawn(async move {
+    let pinger = tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(240));
         tick.tick().await;
         loop {
@@ -247,42 +300,65 @@ pub async fn join(args: impl Iterator<Item = String>) -> Result<()> {
         }
     });
 
-    // keyboard: each line is a chat message; /share, /stop and /quit are commands
-    let keyboard = app.clone();
-    tokio::spawn(async move {
-        let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            match line.trim() {
-                "/quit" => break,
-                "/share" => start_share(&keyboard, &mut lines).await,
-                "/stop" => stop_share(&keyboard, "stopped sharing"),
-                "" => {}
-                cmd if cmd.starts_with('/') && !cmd.contains(' ') => println!("[room] commands: /share, /stop, /quit"),
-                text => send_chat(&keyboard, text),
+    // what the person asks for; sharing waits for the screen picker, so it gets its own task
+    let (leave_tx, mut leave_rx) = mpsc::unbounded_channel::<()>();
+    let worker = app.clone();
+    let command_task = tokio::spawn(async move {
+        while let Some(command) = commands.recv().await {
+            match command {
+                Command::Chat(text) => send_chat(&worker, &text),
+                Command::Share => start_share(&worker).await,
+                Command::Stop => stop_share(&worker, "stopped sharing"),
+                Command::Leave => break,
             }
         }
-        leave(&keyboard);
+        let _ = leave_tx.send(());
     });
 
-    while let Some(msg) = ws_rx.next().await {
-        let Message::Text(text) = msg.context("lost the connection to the server")? else { continue };
-        let Ok(v) = serde_json::from_str::<Value>(text.as_str()) else { continue };
-        on_server_message(&app, v)?;
+    let mut joined_announced = false;
+    let outcome: Result<String> = async {
+        loop {
+            tokio::select! {
+                msg = ws_rx.next() => {
+                    let Some(msg) = msg else { return Ok("disconnected from the server".to_string()) };
+                    let Message::Text(text) = msg.context("lost the connection to the server")? else { continue };
+                    let Ok(v) = serde_json::from_str::<Value>(text.as_str()) else { continue };
+                    on_server_message(&app, v)?;
+                    if !joined_announced && app.my_id.get().is_some() {
+                        joined_announced = true;
+                        app.ui.event(Event::Joined { label: app.room.label.clone(), name: app.name.clone() });
+                    }
+                }
+                _ = leave_rx.recv() => return Ok(String::new()),
+            }
+        }
     }
-    println!("[room] disconnected from the server");
+    .await;
+    // whatever ended it: stop sharing, close every connection and the server connection
+    command_task.abort();
+    pinger.abort();
     leave(&app);
-    Ok(())
+    writer.abort(); // closes the WebSocket: the server tells everyone we left
+    let ui = app.ui.clone();
+    match &outcome {
+        Ok(reason) if !reason.is_empty() => ui.event(Event::Info("room", reason.clone())),
+        _ => {}
+    }
+    ui.event(Event::Closed { reason: "left".into() });
+    outcome.map(|_| ())
 }
 
+/// Stop sharing and close every connection.
 fn leave(app: &Arc<App>) {
     if let Some(share) = app.share.lock().unwrap().take() {
-        drop(share.stop()); // the portal session ends with the process
+        if let Some(portal) = share.stop() {
+            app.runtime.spawn(portal.close());
+        }
     }
-    for peer in app.peers.lock().unwrap().values() {
+    for peer in app.peers.lock().unwrap().drain().map(|(_, p)| p) {
         let _ = peer.pipeline.set_state(gst::State::Null);
+        crate::util::release_bus_watch(&peer.pipeline);
     }
-    println!("[room] left");
-    std::process::exit(0);
 }
 
 /// STUN/TURN servers from the server's /ice (TURN credentials come from Cloudflare there).
@@ -291,7 +367,7 @@ struct Ice {
     turn: Vec<String>,
 }
 
-async fn fetch_ice(origin: &str) -> Ice {
+async fn fetch_ice(origin: &str, ui: &dyn Frontend) -> Ice {
     let url = format!("{origin}/ice");
     let body = tokio::task::spawn_blocking(move || ureq::get(&url).call().ok()?.body_mut().read_to_string().ok())
         .await
@@ -320,7 +396,7 @@ async fn fetch_ice(origin: &str) -> Ice {
     if ice.stun.is_none() {
         ice.stun = Some("stun://stun.l.google.com:19302".into());
     }
-    println!("[room] relay (TURN) {}", if ice.turn.is_empty() { "not available" } else { "available" });
+    ui.event(Event::Info("room", format!("relay (TURN) {}", if ice.turn.is_empty() { "not available" } else { "available" })));
     ice
 }
 
@@ -331,10 +407,7 @@ fn on_server_message(app: &Arc<App>, v: Value) -> Result<()> {
     let id = |key: &str| v[key].as_str().unwrap_or("").to_string();
     match v["type"].as_str() {
         Some("welcome") => {
-            let _ = app.my_id.set(id("id"));
-            let label = if app.room.label.is_empty() { "room" } else { app.room.label.as_str() };
-            println!("[room] joined \"{label}\" as {} (end-to-end encrypted)", app.name);
-            println!("[room] type to chat · /share your screen · /stop · /quit");
+            let _ = app.my_id.set(id("id")); // run() announces it once this returns
             for peer_id in v["peers"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                 create_peer(app, peer_id, true)?;
                 app.signal(peer_id, hello(app));
@@ -349,7 +422,7 @@ fn on_server_message(app: &Arc<App>, v: Value) -> Result<()> {
             if let Some(peer) = app.peers.lock().unwrap().remove(&id("id")) {
                 let name = peer.name();
                 if name != "…" {
-                    println!("[peer] {name} left");
+                    app.ui.event(Event::Peer { id: peer.id.clone(), name, change: PeerChange::Left });
                 }
                 if let Some(share) = app.share.lock().unwrap().as_ref() {
                     share.remove_outputs(&peer.id);
@@ -364,9 +437,9 @@ fn on_server_message(app: &Arc<App>, v: Value) -> Result<()> {
             match app.room.unseal(v["data"].as_str().unwrap_or(""), &from, app.my_id()) {
                 Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
                     Ok(payload) => on_signal(app, &from, payload),
-                    Err(_) => eprintln!("[room] dropped a malformed message"),
+                    Err(_) => app.problem("room", "dropped a malformed message"),
                 },
-                Err(_) => eprintln!("[room] dropped a message that failed decryption"),
+                Err(_) => app.problem("room", "dropped a message that failed decryption"),
             }
         }
         _ => {}
@@ -386,10 +459,10 @@ fn on_signal(app: &Arc<App>, from: &str, data: Value) {
         if hello["rollback"] != false {
             peer.polite.store(false, Ordering::SeqCst); // a browser: it rolls back, we don't
         }
-        let verb = if peer.is_new.swap(false, Ordering::SeqCst) { "joined" } else { "is here" };
-        println!("[peer] {name} {verb}");
+        let change = if peer.is_new.swap(false, Ordering::SeqCst) { PeerChange::Joined } else { PeerChange::Here };
+        app.ui.event(Event::Peer { id: peer.id.clone(), name, change });
     } else if data.get("stopped").is_some() {
-        println!("[media] {} stopped sharing", peer.name());
+        app.ui.event(Event::RemoteStopped { id: peer.id.clone(), name: peer.name() });
     } else if let Some(desc) = data.get("description") {
         on_description(app, &peer, desc);
     } else if let Some(c) = data.get("candidate") {
@@ -415,7 +488,7 @@ fn send_description(app: &App, peer: &Peer, desc: &WebRTCSessionDescription) {
             }
             app.signal(&peer.id, json!({ "description": { "type": kind, "sdp": sdp } }))
         }
-        Err(e) => eprintln!("[webrtc] could not serialize {kind}: {e}"),
+        Err(e) => app.problem("webrtc", format!("could not serialize {kind}: {e}")),
     }
 }
 
@@ -427,7 +500,7 @@ fn on_description(app: &Arc<App>, peer: &Arc<Peer>, desc: &Value) {
         _ => return,
     };
     let Ok(sdp) = gst_sdp::SDPMessage::parse_buffer(desc["sdp"].as_str().unwrap_or("").as_bytes()) else {
-        eprintln!("[webrtc] could not parse the remote description");
+        app.problem("webrtc", "could not parse the remote description");
         return;
     };
     if debug_sdp() {
@@ -439,10 +512,10 @@ fn on_description(app: &Arc<App>, peer: &Arc<Peer>, desc: &Value) {
     if sdp_type == WebRTCSDPType::Answer {
         debug(format!("peer {}: got answer", peer.id));
         note_dtls_role(peer, desc["sdp"].as_str().unwrap_or(""));
-        let peer2 = peer.clone();
+        let (peer2, ui) = (peer.clone(), app.ui.clone());
         let applied = gst::Promise::with_change_func(move |reply| {
             if let Some(e) = promise_error(&reply) {
-                eprintln!("[webrtc] could not apply {}'s answer: {e}", peer2.name());
+                ui.event(Event::Problem("webrtc", format!("could not apply {}'s answer: {e}", peer2.name())));
             }
         });
         peer.webrtc.emit_by_name::<()>("set-remote-description", &[&description, &applied]);
@@ -459,10 +532,10 @@ fn on_description(app: &Arc<App>, peer: &Arc<Peer>, desc: &Value) {
     if collision {
         // we're polite: drop our own pending offer, then take theirs
         let rollback = WebRTCSessionDescription::new(WebRTCSDPType::Rollback, gst_sdp::SDPMessage::new());
-        let peer2 = peer.clone();
+        let (peer2, ui) = (peer.clone(), app.ui.clone());
         let rolled_back = gst::Promise::with_change_func(move |reply| {
             if let Some(e) = promise_error(&reply) {
-                eprintln!("[webrtc] could not take back our offer to {}: {e}", peer2.name());
+                ui.event(Event::Problem("webrtc", format!("could not take back our offer to {}: {e}", peer2.name())));
             }
         });
         peer.webrtc.emit_by_name::<()>("set-local-description", &[&rollback, &rolled_back]);
@@ -472,7 +545,7 @@ fn on_description(app: &Arc<App>, peer: &Arc<Peer>, desc: &Value) {
     let (app, peer2) = (app.clone(), peer.clone());
     let after_remote = gst::Promise::with_change_func(move |reply| {
         if let Some(e) = promise_error(&reply) {
-            eprintln!("[webrtc] could not apply {}'s offer: {e}", peer2.name());
+            app.problem("webrtc", format!("could not apply {}'s offer: {e}", peer2.name()));
             return;
         }
         debug(format!("peer {}: offer applied, creating answer", peer2.id));
@@ -490,9 +563,9 @@ fn on_description(app: &Arc<App>, peer: &Arc<Peer>, desc: &Value) {
                         attach_media(&app, &peer3);
                     }
                 }
-                Err(_) => eprintln!("[webrtc] could not create an answer: {s}"),
+                Err(_) => app.problem("webrtc", format!("could not create an answer: {s}")),
             },
-            _ => eprintln!("[webrtc] could not create an answer"),
+            _ => app.problem("webrtc", "could not create an answer"),
         });
         peer2.webrtc.emit_by_name::<()>("create-answer", &[&None::<gst::Structure>, &answered]);
     });
@@ -577,6 +650,7 @@ fn create_peer(app: &Arc<App>, id: &str, initiator: bool) -> Result<Arc<Peer>> {
     let webrtc = gst::ElementFactory::make("webrtcbin")
         .name("webrtc")
         .property_from_str("bundle-policy", "max-bundle") // what browsers use
+        .property("latency", 100u32) // ms of jitter buffer for what we receive (default 200)
         .build()
         .context("webrtcbin missing (gst-plugins-bad)")?;
     if let Some(stun) = &app.ice.stun {
@@ -634,12 +708,13 @@ fn create_peer(app: &Arc<App>, id: &str, initiator: bool) -> Result<Arc<Peer>> {
     });
     let get = both.clone();
     webrtc.connect_notify(Some("connection-state"), move |w, _| {
-        let Some((_, peer)) = get() else { return };
-        match w.property::<WebRTCPeerConnectionState>("connection-state") {
-            WebRTCPeerConnectionState::Connected => println!("[peer] connected to {}", peer.name()),
-            WebRTCPeerConnectionState::Failed => println!("[peer] connection to {} failed", peer.name()),
-            _ => {}
-        }
+        let Some((app, peer)) = get() else { return };
+        let change = match w.property::<WebRTCPeerConnectionState>("connection-state") {
+            WebRTCPeerConnectionState::Connected => PeerChange::Connected,
+            WebRTCPeerConnectionState::Failed => PeerChange::Failed,
+            _ => return,
+        };
+        app.ui.event(Event::Peer { id: peer.id.clone(), name: peer.name(), change });
     });
     // Transceivers created for their media copy the direction of their offer ("sendonly"), which
     // would let webrtcbin hand one of them to our own video later. They only ever receive.
@@ -649,28 +724,41 @@ fn create_peer(app: &Arc<App>, id: &str, initiator: bool) -> Result<Arc<Peer>> {
         }
         None
     });
-    // incoming media (someone shares their screen): discarded for now, shown in a later step
+    // incoming media (someone shares their screen): the window gets the pictures (see
+    // incoming.rs); the terminal, and audio for now, go to a sink that drops them
     let get = both.clone();
     let weak_pipeline = pipeline.downgrade();
     webrtc.connect_pad_added(move |_, pad| {
         if pad.direction() != gst::PadDirection::Src {
             return; // that's our own video going in
         }
-        let (Some(pipeline), Some((_, peer))) = (weak_pipeline.upgrade(), get()) else { return };
-        let Ok(sink) = gst::ElementFactory::make("fakesink").property("sync", false).property("async", false).build() else { return };
-        if pipeline.add(&sink).is_ok() && sink.sync_state_with_parent().is_ok() {
-            let _ = pad.link(&sink.static_pad("sink").expect("fakesink has a sink pad"));
-        }
+        let (Some(pipeline), Some((app, peer))) = (weak_pipeline.upgrade(), get()) else { return };
         let kind = pad
             .current_caps()
             .and_then(|c| c.structure(0).and_then(|s| s.get::<String>("media").ok()))
             .unwrap_or_else(|| "media".into());
-        println!("[media] receiving {kind} from {}", peer.name());
+        let shown = kind == "video" && app.ui.wants_video() && {
+            let (ui, id) = (app.ui.clone(), peer.id.clone());
+            match crate::incoming::show_video(&pipeline, pad, move |frame| ui.event(Event::Frame { id: id.clone(), frame })) {
+                Ok(()) => true,
+                Err(e) => {
+                    app.problem("media", format!("can't show {}'s screen: {e:#}", peer.name()));
+                    false
+                }
+            }
+        };
+        if !shown {
+            let Ok(sink) = gst::ElementFactory::make("fakesink").property("sync", false).property("async", false).build() else { return };
+            if pipeline.add(&sink).is_ok() && sink.sync_state_with_parent().is_ok() {
+                let _ = pad.link(&sink.static_pad("sink").expect("fakesink has a sink pad"));
+            }
+        }
+        app.ui.event(Event::RemoteMedia { id: peer.id.clone(), name: peer.name(), kind });
     });
 
     // errors inside webrtcbin are posted on the bus, not returned: print them
     let bus = pipeline.bus().expect("pipelines have a bus");
-    let peer_id = id.to_string();
+    let (peer_id, ui) = (id.to_string(), app.ui.clone());
     std::thread::spawn(move || {
         for msg in bus.iter_timed(gst::ClockTime::NONE) {
             if crate::util::is_bus_watch_done(&msg) {
@@ -682,7 +770,7 @@ fn create_peer(app: &Arc<App>, id: &str, initiator: bool) -> Result<Arc<Peer>> {
                 gst::MessageView::Error(e) if msg.src().is_some_and(|s| s.name().starts_with("sctp")) => {
                     debug(format!("peer {peer_id}: chat transport closed: {}", e.error()))
                 }
-                gst::MessageView::Error(e) => eprintln!("[webrtc] peer {peer_id}: {} ({:?})", e.error(), e.debug()),
+                gst::MessageView::Error(e) => ui.event(Event::Problem("webrtc", format!("peer {peer_id}: {} ({:?})", e.error(), e.debug()))),
                 gst::MessageView::Warning(w) => debug(format!("peer {peer_id} warning: {} ({:?})", w.error(), w.debug())),
                 gst::MessageView::Eos(_) => break,
                 _ => {}
@@ -713,23 +801,21 @@ fn create_peer(app: &Arc<App>, id: &str, initiator: bool) -> Result<Arc<Peer>> {
 // ---------------------------------------------------------------------------------------------
 // sharing our screen
 
-type Keyboard = tokio::io::Lines<tokio::io::BufReader<tokio::io::Stdin>>;
-
-async fn start_share(app: &Arc<App>, keyboard: &mut Keyboard) {
+async fn start_share(app: &Arc<App>) {
     if app.share.lock().unwrap().is_some() {
-        println!("[media] already sharing (/stop first to pick something else)");
+        app.say("media", "already sharing (/stop first to pick something else)");
         return;
     }
-    println!("[media] pick a screen or window in the dialog…");
+    app.say("media", "pick a screen or window in the dialog…");
     let since = SystemTime::now();
-    let share = match Share::start(app.bitrate_kbps).await {
+    let share = match Share::start(app.bitrate_kbps, app.ui.clone()).await {
         Ok(share) => share,
         Err(e) => {
-            println!("[media] could not share: {e:#}");
+            app.ui.event(Event::ShareStopped { reason: format!("could not share: {e:#}") });
             return;
         }
     };
-    println!("[media] sharing your screen ({})", share.description);
+    app.ui.event(Event::Sharing { description: share.description.clone() });
     // the capture can also end on its own (closed window, compositor's "stop" button, an error)
     let (bus, weak_app) = (share.bus(), Arc::downgrade(app));
     std::thread::spawn(move || {
@@ -748,7 +834,7 @@ async fn start_share(app: &Arc<App>, keyboard: &mut Keyboard) {
             break;
         }
     });
-    let target = audio_target(since, keyboard).await;
+    let target = audio_target(app, since).await;
     if let Some(target) = target {
         share.set_audio_target(target);
     }
@@ -760,7 +846,7 @@ async fn start_share(app: &Arc<App>, keyboard: &mut Keyboard) {
 }
 
 /// Whose audio goes with this share: what the picker wrapper saw (see picker.rs), or ask.
-async fn audio_target(since: SystemTime, keyboard: &mut Keyboard) -> Option<picker::Target> {
+async fn audio_target(app: &Arc<App>, since: SystemTime) -> Option<picker::Target> {
     if let Ok(pid) = std::env::var("TELINHA_FAKE_AUDIO_PID") {
         // tests: like picking the window of this process
         return Some(picker::Target::Window { pid: pid.parse().ok()?, name: "test app".into() });
@@ -769,43 +855,33 @@ async fn audio_target(since: SystemTime, keyboard: &mut Keyboard) -> Option<pick
         let hypr = picker::Hypr::query().unwrap_or_default();
         match picker::target_for(&pick, &hypr) {
             Some(target) => return Some(target),
-            None => println!("[media] couldn't tell which app that window belongs to"),
+            None => app.ui.event(Event::Audio("couldn't tell which app that window belongs to".into())),
         }
     } else if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some() {
-        println!("[media] tip: run `telinha setup` once, and the audio will match what you pick");
+        app.ui.event(Event::Audio("tip: run `telinha setup` once, and the audio will match what you pick".into()));
     }
     // ask: the apps playing sound right now
     let streams = match crate::audio::list_app_streams() {
         Ok(s) => s,
         Err(e) => {
-            println!("[media] no audio: {e:#}");
+            debug(format!("can't list apps' audio: {e:#}"));
+            app.ui.event(Event::Audio("no audio (couldn't list the apps playing sound)".into()));
             return None;
         }
     };
-    let mut apps: Vec<&str> = Vec::new();
+    let mut apps: Vec<String> = Vec::new();
     for s in streams.iter().filter(|s| !picker::is_voice_chat(&s.app) && !picker::is_voice_chat(&s.binary)) {
-        if !apps.contains(&s.app.as_str()) {
-            apps.push(&s.app);
+        if !apps.contains(&s.app) {
+            apps.push(s.app.clone());
         }
     }
     if apps.is_empty() {
-        println!("[media] no app is playing sound, so the share has no audio");
+        app.ui.event(Event::Audio("no app is playing sound, so the share has no audio".into()));
         return None;
     }
-    println!("[media] which app's sound goes with it?");
-    for (i, a) in apps.iter().enumerate() {
-        println!("  {}) {a}", i + 1);
-    }
-    println!("  Enter) none");
-    let line = keyboard.next_line().await.ok().flatten().unwrap_or_default();
-    let choice = line.trim().parse::<usize>().ok().and_then(|n| apps.get(n.checked_sub(1)?));
-    match choice {
-        Some(app) => Some(picker::Target::App { name: app.to_string() }),
-        None => {
-            println!("[media] no audio");
-            None
-        }
-    }
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    app.ui.event(Event::AskAudioApp { apps, reply });
+    answer.await.ok().flatten().map(|name| picker::Target::App { name })
 }
 
 fn stop_share(app: &Arc<App>, reason: &str) {
@@ -829,7 +905,7 @@ fn stop_share(app: &Arc<App>, reason: &str) {
             negotiate(app, &peer);
         }
     }
-    println!("[media] {reason}");
+    app.ui.event(Event::ShareStopped { reason: reason.to_string() });
 }
 
 /// Send our screen and its audio to this peer, if we're sharing and it's our turn to offer
@@ -855,7 +931,7 @@ fn attach_media(app: &Arc<App>, peer: &Arc<Peer>) {
                 inputs
             }
             Err(e) => {
-                eprintln!("[media] could not send to {}: {e:#}", peer.name());
+                app.problem("media", format!("could not send to {}: {e:#}", peer.name()));
                 return;
             }
         },
@@ -1096,14 +1172,6 @@ fn with_baseline_profile(fmtp: &str) -> String {
 // ---------------------------------------------------------------------------------------------
 // chat
 
-#[derive(Clone, Debug, PartialEq)]
-struct ChatMsg {
-    id: String,
-    ts: i64,
-    name: String,
-    text: String,
-}
-
 #[derive(Default)]
 struct Chat {
     log: Vec<ChatMsg>, // sorted by ts
@@ -1152,13 +1220,6 @@ fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
-fn hhmm(ts_ms: i64) -> String {
-    gst::DateTime::from_unix_epoch_local_time(ts_ms / 1000)
-        .ok()
-        .and_then(|d| Some(format!("{:02}:{:02}", d.hour()?, d.minute()?)))
-        .unwrap_or_else(|| "--:--".into())
-}
-
 fn setup_chat_channel(app: &Arc<App>, peer: &Arc<Peer>, dc: WebRTCDataChannel) {
     *peer.dc.lock().unwrap() = Some(dc.clone());
     if peer.can_offer.load(Ordering::SeqCst) {
@@ -1201,7 +1262,7 @@ fn setup_chat_channel(app: &Arc<App>, peer: &Arc<Peer>, dc: WebRTCDataChannel) {
         }
         let Some(m) = parse_chat(&frame) else { return };
         if app.chat.lock().unwrap().add(m.clone()) {
-            println!("[chat] {} {}: {}", hhmm(m.ts), m.name, m.text);
+            app.ui.event(Event::Chat { msg: m, mine: false });
         }
     });
 }
@@ -1210,6 +1271,7 @@ fn send_chat(app: &Arc<App>, text: &str) {
     let m = ChatMsg { id: uuid::Uuid::new_v4().to_string(), ts: now_ms(), name: app.name.clone(), text: truncate(text, 2000) };
     app.chat.lock().unwrap().add(m.clone());
     let frame = chat_json(&m);
+    app.ui.event(Event::Chat { msg: m, mine: true });
     for peer in app.peers.lock().unwrap().values() {
         if let Some(dc) = peer.dc.lock().unwrap().as_ref() {
             if dc.property::<gst_webrtc::WebRTCDataChannelState>("ready-state") == gst_webrtc::WebRTCDataChannelState::Open {
