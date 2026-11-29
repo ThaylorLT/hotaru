@@ -32,7 +32,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::events::{Cancelled, Event, Frame, Frontend, Source};
 
 #[derive(Clone, Copy, Debug)]
-#[allow(dead_code)] // the window's process is for the app-audio step
 pub enum Kind {
     Screen { monitor: u64 },
     Window { hwnd: u64, pid: u32 },
@@ -42,6 +41,18 @@ pub enum Kind {
 pub struct Picked {
     pub kind: Kind,
     pub size: Option<(i32, i32)>,
+    /// for a window: its program ("chrome"), or its title when that's unknown
+    pub app: String,
+}
+
+impl Picked {
+    /// Whose sound goes with it: a window's app, or for a whole screen everything but us.
+    pub fn audio(&self) -> crate::wasapi::Loopback {
+        match self.kind {
+            Kind::Window { pid, .. } => crate::wasapi::Loopback::App { pid, name: self.app.clone() },
+            Kind::Screen { .. } => crate::wasapi::Loopback::AllButUs,
+        }
+    }
 }
 
 impl Picked {
@@ -58,6 +69,7 @@ impl Picked {
 struct Choice {
     kind: Kind,
     size: Option<(i32, i32)>,
+    app: String,
     source: Source,
 }
 
@@ -71,7 +83,7 @@ pub async fn pick(ui: &Arc<dyn Frontend>) -> Result<Picked> {
     ui.event(Event::PickSource { sources: choices.iter().map(|c| c.source.clone()).collect(), reply });
     let i = answer.await.ok().flatten().filter(|&i| i < choices.len()).ok_or(Cancelled)?;
     let c = choices.swap_remove(i);
-    Ok(Picked { kind: c.kind, size: c.size })
+    Ok(Picked { kind: c.kind, size: c.size, app: c.app })
 }
 
 /// Screens first (the main one on top), then windows from front to back.
@@ -112,6 +124,7 @@ fn screens() -> Vec<Choice> {
         .map(|(i, (primary, (w, h), monitor))| Choice {
             kind: Kind::Screen { monitor },
             size: Some((w, h)),
+            app: String::new(),
             source: Source {
                 title: if several { format!("Screen {}", i + 1) } else { "Your screen".into() },
                 detail: format!("{w}×{h}{}", if primary && several { " · main" } else { "" }),
@@ -146,13 +159,14 @@ fn windows() -> Vec<Choice> {
             let minimized = unsafe { IsIconic(hwnd) } != 0;
             let detail = match (app.is_empty(), minimized) {
                 (false, true) => format!("{app} · minimized"),
-                (false, false) => app,
+                (false, false) => app.clone(),
                 (true, true) => "minimized".into(),
                 (true, false) => String::new(),
             };
             Some(Choice {
                 kind: Kind::Window { hwnd: hwnd as usize as u64, pid },
                 size: None,
+                app: if app.is_empty() { title.clone() } else { app },
                 source: Source { title, detail, icon: window_icon(hwnd), screen: false },
             })
         })

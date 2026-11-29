@@ -11,6 +11,9 @@
 //! Without the wrapper (or on other desktops), you pick the app in the terminal instead.
 //! (Hyprland is Linux only: on other systems, `setup` and the Hyprland queries just say so.)
 
+// Windows has its own picker (wincapture.rs): the Hyprland parts go unused there
+#![cfg_attr(target_os = "windows", allow(dead_code))]
+
 #[cfg(target_os = "linux")]
 use std::io::{Read, Write};
 #[cfg(target_os = "linux")]

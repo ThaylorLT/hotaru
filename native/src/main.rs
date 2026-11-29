@@ -6,7 +6,8 @@
 //!   cargo run --release -- join LINK …      join a room: chat, receive screens, /share yours (step 4c)
 //!   cargo run --release -- setup            once, on Hyprland: shared audio follows what you pick
 //!
-//! Linux (Hyprland) has everything. On Windows: everything but the shared app's audio (to come).
+//! Runs on Linux (Hyprland: PipeWire portal, per-app audio via PipeWire) and Windows (own picker,
+//! Windows Graphics Capture, per-app audio via WASAPI process loopback).
 
 mod audio;
 mod crypto;
@@ -19,6 +20,8 @@ mod share;
 mod ui;
 mod util;
 mod video;
+#[cfg(target_os = "windows")]
+mod wasapi;
 #[cfg(target_os = "windows")]
 mod wincapture;
 

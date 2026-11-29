@@ -80,6 +80,7 @@ pub enum Event {
     /// what our share's audio is doing ("sending audio from: …")
     Audio(String),
     /// which app's sound goes with the share? (when the picker couldn't tell)
+    #[cfg_attr(target_os = "windows", allow(dead_code))] // Windows knows what was picked
     AskAudioApp { apps: Vec<String>, reply: oneshot::Sender<Option<String>> },
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))] // only Windows has its own picker
     /// what to share? (our own picker; the answer is an index into `sources`, None = cancelled)

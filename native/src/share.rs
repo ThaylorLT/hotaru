@@ -4,8 +4,7 @@
 //! Opus are handed to every peer's connection (`add_outputs`).
 //!
 //! Video: same path as `capture-test`. PipeWire hands over GPU buffers, OpenGL converts them to
-//! NV12, NVENC encodes. On Windows: our own picker (wincapture.rs), Windows Graphics Capture,
-//! D3D11 converts to NV12 on the GPU, the GPU's encoder (Quick Sync, NVENC, AMF) encodes. Frames above 60 fps, and frames OpenGL couldn't upload (see
+//! NV12, NVENC encodes. Frames above 60 fps, and frames OpenGL couldn't upload (see
 //! `filter_frames`), are dropped before any work is done on them.
 //! Browsers only all agree on H.264 "constrained baseline" (Firefox's decoder needs it).
 //!
@@ -14,9 +13,13 @@
 //! an audio track even when nothing plays, and apps can come and go without renegotiating.
 //! Every 2 s the list of apps is checked again: a game that restarts its audio, or a new app on
 //! the shared screen, is picked up on its own.
+//!
+//! Windows: our own picker (wincapture.rs), Windows Graphics Capture, D3D11 converts to NV12 on
+//! the GPU, the GPU's encoder (Quick Sync, NVENC, AMF) encodes; the picked window's app (or, for
+//! a whole screen, everything but Telinha) is recorded with WASAPI loopback (wasapi.rs).
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -52,6 +55,9 @@ pub struct Share {
     mix: Arc<Mix>,
     last_keyframe: Mutex<Option<Instant>>,
     portal: Option<Portal>,
+    /// Windows: whose sound goes with what was picked (`start_audio`)
+    #[cfg(target_os = "windows")]
+    loopback: Option<crate::wasapi::Loopback>,
     /// what we're sending, for the terminal ("1920×1080, up to 60 fps, …")
     pub description: String,
 }
@@ -65,6 +71,11 @@ impl Share {
         let encoder_name = pick_encoder(std::env::var("TELINHA_ENCODER").ok().as_deref())?;
         let gpu_encoder = takes_gpu_frames(&encoder_name);
 
+        #[cfg(target_os = "windows")]
+        let mut loopback = std::env::var("TELINHA_FAKE_AUDIO_PID") // tests: this process's sound
+            .ok()
+            .and_then(|pid| pid.parse().ok())
+            .map(|pid| crate::wasapi::Loopback::App { pid, name: "test app".into() });
         let (portal, source, size) = if fake {
             let src = "videotestsrc name=src is-live=true pattern=ball ! video/x-raw,width=1280,height=720,framerate=30/1 \
                        ! videoconvert ! video/x-raw,format=(string)NV12";
@@ -73,6 +84,7 @@ impl Share {
             #[cfg(target_os = "windows")]
             {
                 let picked = crate::wincapture::pick(&ui).await?;
+                loopback = Some(picked.audio());
                 // D3D11 textures → NV12 on the GPU; a CPU encoder gets them copied out
                 let to_encoder = if gpu_encoder { "" } else { " ! d3d11download ! videoconvert" };
                 let src = format!(
@@ -101,10 +113,10 @@ impl Share {
             "{source} ! queue max-size-buffers=2 leaky=downstream ! {encoder_name} name=enc \
              ! video/x-h264,profile=(string){profile} ! h264parse config-interval=-1 \
              ! video/x-h264,stream-format=(string)byte-stream,alignment=(string)au \
-             ! appsink name=out sync=false max-buffers=8 drop=true \
+             ! appsink name=out sync=false async=false max-buffers=8 drop=true \
              audiotestsrc name=silence wave=silence is-live=true samplesperbuffer=960 ! {pcm} \
              ! audiomixer name=mix ! {pcm} ! audioconvert ! opusenc name=opus \
-             ! appsink name=aout sync=false max-buffers=50 drop=true"
+             ! appsink name=aout sync=false async=false max-buffers=50 drop=true"
         );
         let pipeline = gst::parse::launch(&description)
             .context("could not build the sharing pipeline")?
@@ -113,12 +125,44 @@ impl Share {
         crate::util::use_shared_clock(&pipeline);
         let encoder = pipeline.by_name("enc").context("encoder missing")?;
         configure_encoder(&encoder, &encoder_name, bitrate_kbps);
+        let counts = Arc::new(Counts::default());
         if !fake {
             let src = pipeline.by_name("src").context("capture source missing")?;
+            if let Some(pad) = src.static_pad("src") {
+                let counts = counts.clone();
+                pad.add_probe(gst::PadProbeType::BUFFER, move |_, _| {
+                    counts.captured.fetch_add(1, Ordering::Relaxed);
+                    gst::PadProbeReturn::Ok
+                });
+            }
             if let Some(rate) = pipeline.by_name("rate") {
                 ask_for_max_fps(&src, &rate);
             }
-            filter_frames(&src);
+            filter_frames(&src, counts.clone());
+        }
+
+        // Every viewer needs a keyframe to start from. Ask for one as soon as the first frame
+        // reaches the encoder: some hardware encoders (Intel QSV) hold their first output back
+        // until asked, and a viewer may not ask while it has nothing to decode yet.
+        if let (Some(sink_pad), Some(src_pad)) = (encoder.static_pad("sink"), encoder.static_pad("src")) {
+            let (asked, counts_in) = (AtomicBool::new(false), counts.clone());
+            sink_pad.add_probe(gst::PadProbeType::BUFFER, move |_, _| {
+                counts_in.into_encoder.fetch_add(1, Ordering::Relaxed);
+                if !asked.swap(true, Ordering::SeqCst) {
+                    let src_pad = src_pad.clone();
+                    // not from inside the encoder's own streaming thread
+                    std::thread::spawn(move || {
+                        src_pad.send_event(gst_video::UpstreamForceKeyUnitEvent::builder().all_headers(true).build());
+                    });
+                }
+                gst::PadProbeReturn::Ok
+            });
+        }
+        count_buffers(&encoder, &counts, |c| &c.out_of_encoder);
+        for (name, counter) in [("silence", (|c| &c.silence) as fn(&Counts) -> &AtomicU64), ("mix", |c| &c.mixed), ("opus", |c| &c.opus)] {
+            if let Some(element) = pipeline.by_name(name) {
+                count_buffers(&element, &counts, counter);
+            }
         }
 
         let mixer = pipeline.by_name("mix").context("audio mixer missing")?;
@@ -131,15 +175,29 @@ impl Share {
             set_if_supported(&opus, name, &value);
         }
 
-        let video_out = fan_out(&pipeline, "out")?;
-        let audio_out = fan_out(&pipeline, "aout")?;
+        let video_out = fan_out(&pipeline, "out", counts.clone(), true)?;
+        let audio_out = fan_out(&pipeline, "aout", counts.clone(), false)?;
         let mix = Arc::new(Mix { pipeline: pipeline.clone(), mixer, captures: Mutex::default(), stop: AtomicBool::new(false), ui });
+        if std::env::var_os("TELINHA_DEBUG").is_some() {
+            report_counts(mix.clone(), counts);
+        }
 
         pipeline.set_state(gst::State::Playing).context("could not start screen capture")?;
         let kind = if gpu_encoder { "GPU" } else { "CPU" };
         let size = size.map(|(w, h)| format!("{w}×{h}, ")).unwrap_or_default();
         let description = format!("{size}up to {MAX_FPS} fps, H.264 on the {kind}, {} Mbps", bitrate_kbps / 1000);
-        Ok(Share { pipeline, encoder, video_out, audio_out, mix, last_keyframe: Mutex::new(None), portal, description })
+        Ok(Share {
+            pipeline,
+            encoder,
+            video_out,
+            audio_out,
+            mix,
+            last_keyframe: Mutex::new(None),
+            portal,
+            #[cfg(target_os = "windows")]
+            loopback,
+            description,
+        })
     }
 
     pub fn bus(&self) -> gst::Bus {
@@ -147,11 +205,27 @@ impl Share {
     }
 
     /// Start (or switch) sending the audio of these apps; follows them until we stop sharing.
+    #[cfg_attr(target_os = "windows", allow(dead_code))] // Linux only (Windows: start_audio)
     pub fn set_audio_target(&self, target: Target) {
         let mix = self.mix.clone();
         std::thread::Builder::new()
             .name("audio-follower".into())
             .spawn(move || mix.follow(target))
+            .expect("could not start a thread");
+    }
+
+    /// Windows: start sending the sound of what was picked (the window's app, or for a screen
+    /// everything but Telinha). Keeps it going until we stop sharing.
+    #[cfg(target_os = "windows")]
+    pub fn start_audio(&self) {
+        let Some(source) = self.loopback.clone() else {
+            self.mix.ui.event(Event::Audio("no audio".into()));
+            return;
+        };
+        let mix = self.mix.clone();
+        std::thread::Builder::new()
+            .name("audio-loopback".into())
+            .spawn(move || mix.follow_loopback(source))
             .expect("could not start a thread");
     }
 
@@ -209,7 +283,7 @@ impl Drop for Share {
 /// clock (util::use_shared_clock), so a buffer's running time means the same moment in each:
 /// that's what goes across as its timestamp. (Not the raw timestamp: video encoders shift theirs
 /// by 1000 hours and say so in the segment, which doesn't travel with the buffer.)
-fn fan_out(pipeline: &gst::Pipeline, name: &str) -> Result<Outputs> {
+fn fan_out(pipeline: &gst::Pipeline, name: &str, counts: Arc<Counts>, video: bool) -> Result<Outputs> {
     let outputs: Outputs = Arc::default();
     let appsink = pipeline.by_name(name).context("output missing")?.downcast::<gst_app::AppSink>().unwrap();
     let outs = outputs.clone();
@@ -218,23 +292,113 @@ fn fan_out(pipeline: &gst::Pipeline, name: &str) -> Result<Outputs> {
             .new_sample(move |sink| {
                 let sample = sink.pull_sample().map_err(|_| gst::FlowError::Eos)?;
                 let (Some(mut buffer), Some(caps)) = (sample.buffer_owned(), sample.caps()) else { return Ok(gst::FlowSuccess::Ok) };
+                let (count, viewers) = if video { (&counts.encoded, &counts.video_viewers) } else { (&counts.audio, &counts.audio_viewers) };
+                count.fetch_add(1, Ordering::Relaxed);
                 if let Some(segment) = sample.segment().and_then(|s| s.downcast_ref::<gst::ClockTime>()) {
                     let b = buffer.make_mut(); // only the metadata is copied, not the data
                     let (pts, dts) = (segment.to_running_time(b.pts()), segment.to_running_time(b.dts()));
                     b.set_pts(pts);
                     b.set_dts(dts);
                 }
-                outs.lock().unwrap().retain(|(_, src)| {
+                let mut outs = outs.lock().unwrap();
+                outs.retain(|(_, src)| {
                     if src.caps().as_deref() != Some(caps) {
                         src.set_caps(Some(&caps.to_owned()));
                     }
                     src.push_buffer(buffer.clone()).is_ok() // fails once that connection is gone: drop it
                 });
+                viewers.store(outs.len() as u64, Ordering::Relaxed);
                 Ok(gst::FlowSuccess::Ok)
             })
             .build(),
     );
     Ok(outputs)
+}
+
+/// How many buffers got through each stage of the share (TELINHA_DEBUG prints them).
+#[derive(Default)]
+struct Counts {
+    captured: AtomicU64,
+    /// dropped for coming faster than MAX_FPS
+    limited: AtomicU64,
+    into_encoder: AtomicU64,
+    out_of_encoder: AtomicU64,
+    encoded: AtomicU64,
+    silence: AtomicU64,
+    mixed: AtomicU64,
+    opus: AtomicU64,
+    audio: AtomicU64,
+    video_viewers: AtomicU64,
+    audio_viewers: AtomicU64,
+}
+
+/// Count the buffers leaving this element.
+fn count_buffers(element: &gst::Element, counts: &Arc<Counts>, counter: fn(&Counts) -> &AtomicU64) {
+    let Some(pad) = element.static_pad("src") else { return };
+    let counts = counts.clone();
+    pad.add_probe(gst::PadProbeType::BUFFER, move |_, _| {
+        counter(&counts).fetch_add(1, Ordering::Relaxed);
+        gst::PadProbeReturn::Ok
+    });
+}
+
+/// TELINHA_DEBUG: every 5 s, how much got through each stage, so a stalled share shows where.
+fn report_counts(mix: Arc<Mix>, counts: Arc<Counts>) {
+    std::thread::spawn(move || {
+        let mut last = [0u64; 10];
+        while !mix.stop.load(Ordering::SeqCst) {
+            for _ in 0..50 {
+                if mix.stop.load(Ordering::SeqCst) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let app: u64 = mix.captures.lock().unwrap().values().filter_map(|c| c._capture.buffers()).sum();
+            let now = [
+                counts.captured.load(Ordering::Relaxed),
+                counts.limited.load(Ordering::Relaxed),
+                counts.into_encoder.load(Ordering::Relaxed),
+                counts.out_of_encoder.load(Ordering::Relaxed),
+                counts.encoded.load(Ordering::Relaxed),
+                counts.audio.load(Ordering::Relaxed),
+                app,
+                counts.silence.load(Ordering::Relaxed),
+                counts.mixed.load(Ordering::Relaxed),
+                counts.opus.load(Ordering::Relaxed),
+            ];
+            let d: Vec<u64> = now.iter().zip(last).map(|(n, l)| n.saturating_sub(l)).collect();
+            last = now;
+            let (_, state, _) = mix.pipeline.state(gst::ClockTime::ZERO);
+            eprintln!(
+                "[debug] share, last 5 s: {} frames captured ({} over the fps limit), {} into the encoder, {} out, {} sent; {} audio packets sent, {} app-audio buffers (silence {}, mixed {}, opus {}); to {} (video) / {} (audio); pipeline {state:?}",
+                d[0],
+                d[1],
+                d[2],
+                d[3],
+                d[4],
+                d[5],
+                d[6],
+                d[7],
+                d[8],
+                d[9],
+                counts.video_viewers.load(Ordering::Relaxed),
+                counts.audio_viewers.load(Ordering::Relaxed),
+            );
+        }
+    });
+}
+
+/// Prepare a captured app-audio buffer for the mixer's input: drop the timestamps it brought from
+/// its own capture pipeline (which counts from that pipeline's start), so the input stamps it on
+/// arrival in the share's time. Kept, they look minutes old and the mixer throws the sound away.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))] // PipeWire buffers come unstamped
+pub(crate) fn for_mixer(mut buffer: gst::Buffer) -> gst::Buffer {
+    let b = buffer.make_mut();
+    b.set_pts(gst::ClockTime::NONE);
+    b.set_dts(gst::ClockTime::NONE);
+    b.set_offset(u64::MAX); // GST_BUFFER_OFFSET_NONE
+    b.set_offset_end(u64::MAX);
+    buffer
 }
 
 /// The audio mix: one PipeWire capture per app stream, added and removed as apps come and go.
@@ -246,9 +410,34 @@ struct Mix {
     ui: Arc<dyn Frontend>,
 }
 
+/// A running app-audio capture (PipeWire on Linux, WASAPI loopback on Windows).
+trait Running: Send {
+    fn failed(&self) -> bool;
+    /// buffers captured so far, when the capture counts them (for TELINHA_DEBUG)
+    fn buffers(&self) -> Option<u64> {
+        None
+    }
+}
+
+impl Running for pwcapture::Capture {
+    fn failed(&self) -> bool {
+        pwcapture::Capture::failed(self)
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Running for crate::wasapi::Capture {
+    fn failed(&self) -> bool {
+        crate::wasapi::Capture::failed(self)
+    }
+    fn buffers(&self) -> Option<u64> {
+        Some(crate::wasapi::Capture::buffers(self))
+    }
+}
+
 struct Capturing {
     app: String,
-    _capture: pwcapture::Capture,
+    _capture: Box<dyn Running>,
     appsrc: gst_app::AppSrc,
     pad: gst::Pad,
     mixer: gst::Element,
@@ -268,6 +457,7 @@ impl Drop for Capturing {
 }
 
 impl Mix {
+    #[cfg_attr(target_os = "windows", allow(dead_code))] // Linux only (Windows: start_audio)
     fn follow(&self, target: Target) {
         let say = |text: String| self.ui.event(Event::Audio(text));
         say(format!("audio: {}", target.describe()));
@@ -302,6 +492,7 @@ impl Mix {
     }
 
     /// Capture exactly the streams that belong to the target now. Returns their app names.
+    #[cfg_attr(target_os = "windows", allow(dead_code))] // Linux only (Windows: start_audio)
     fn update(&self, target: &Target) -> Result<BTreeSet<String>> {
         let streams = list_app_streams()?;
         let hypr = match target {
@@ -325,7 +516,56 @@ impl Mix {
         Ok(captures.values().map(|c| c.app.clone()).collect())
     }
 
+    #[cfg_attr(target_os = "windows", allow(dead_code))] // Linux only (Windows: start_audio)
     fn capture(&self, stream: &AppStream) -> Result<Capturing> {
+        self.attach(&stream.app, |appsrc| Ok(Box::new(pwcapture::spawn(stream.serial, appsrc)?)))
+    }
+
+    /// Windows: capture the loopback source until we stop sharing; if it fails (the app closed
+    /// its audio, the device changed), try again every 2 s.
+    #[cfg(target_os = "windows")]
+    fn follow_loopback(&self, source: crate::wasapi::Loopback) {
+        let say = |text: String| self.ui.event(Event::Audio(text));
+        let name = source.describe();
+        let mut warned = false;
+        while !self.stop.load(Ordering::SeqCst) {
+            let running = self.captures.lock().unwrap().get(&0).is_some_and(|c| !c._capture.failed());
+            if !running {
+                self.captures.lock().unwrap().remove(&0);
+                let attached = self.attach(&name, |appsrc| {
+                    let capture = crate::wasapi::spawn(&source, appsrc)?;
+                    // a start that fails right away shows up as an error message, not a result
+                    std::thread::sleep(Duration::from_millis(300));
+                    match capture.failed() {
+                        true => Err(anyhow!(capture.error().unwrap_or_else(|| "capture failed".into()))),
+                        false => Ok(Box::new(capture) as Box<dyn Running>),
+                    }
+                });
+                match attached {
+                    Ok(c) => {
+                        self.captures.lock().unwrap().insert(0, c);
+                        say(format!("sending audio from: {name}"));
+                        warned = false;
+                    }
+                    Err(e) if !warned => {
+                        say(format!("audio: couldn't capture {name}: {e:#}"));
+                        warned = true;
+                    }
+                    Err(_) => {}
+                }
+            }
+            for _ in 0..20 {
+                if self.stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        self.captures.lock().unwrap().clear();
+    }
+
+    /// Add one input to the mixer, fed by `spawn` (which gets the input's appsrc).
+    fn attach(&self, app: &str, spawn: impl FnOnce(gst_app::AppSrc) -> Result<Box<dyn Running>>) -> Result<Capturing> {
         let appsrc = gst_app::AppSrc::builder()
             .is_live(true)
             .format(gst::Format::Time)
@@ -337,11 +577,17 @@ impl Mix {
         // limit, the extra piled up unseen and the sound drifted further behind during long shares.
         set_if_supported(appsrc.upcast_ref(), "max-time", "100000000");
         set_if_supported(appsrc.upcast_ref(), "leaky-type", "downstream");
+        // Say so: with that queue, audio can wait here up to 100 ms. Left alone, appsrc reports a
+        // maximum latency of 0, below the silence source's 20 ms, and the mixer then refuses to
+        // run ("Impossible to configure latency"): GStreamer 1.24 only warns, 1.28 (our Windows
+        // build) stops mixing, silence included.
+        appsrc.set_min_latency(0);
+        appsrc.set_max_latency(100_000_000);
         self.pipeline.add(&appsrc)?;
         let pad = self.mixer.request_pad_simple("sink_%u").context("mixer refused an input")?;
         appsrc.static_pad("src").context("appsrc has no src pad")?.link(&pad)?;
         appsrc.sync_state_with_parent()?;
-        let capture = match pwcapture::spawn(stream.serial, appsrc.clone()) {
+        let capture = match spawn(appsrc.clone()) {
             Ok(c) => c,
             Err(e) => {
                 let _ = appsrc.set_state(gst::State::Null);
@@ -351,7 +597,7 @@ impl Mix {
             }
         };
         Ok(Capturing {
-            app: stream.app.clone(),
+            app: app.to_string(),
             _capture: capture,
             appsrc,
             pad,
@@ -374,7 +620,7 @@ impl Mix {
 /// - Drop frames that come faster than MAX_FPS (this also returns the buffer to the compositor at
 ///   once). Timing jitter is tolerated, so a 120 Hz screen gives exactly every other frame, and a
 ///   144 Hz one still averages 60.
-fn filter_frames(src: &gst::Element) {
+fn filter_frames(src: &gst::Element, counts: Arc<Counts>) {
     let interval = gst::ClockTime::SECOND / MAX_FPS;
     let tolerance = interval / 4;
     let next: Mutex<Option<gst::ClockTime>> = Mutex::new(None);
@@ -412,7 +658,10 @@ fn filter_frames(src: &gst::Element) {
         let Some(pts) = buffer.pts() else { return gst::PadProbeReturn::Ok };
         let mut next = next.lock().unwrap();
         match *next {
-            Some(n) if pts + tolerance < n => gst::PadProbeReturn::Drop,
+            Some(n) if pts + tolerance < n => {
+                counts.limited.fetch_add(1, Ordering::Relaxed);
+                gst::PadProbeReturn::Drop
+            }
             Some(n) if pts < n + interval => {
                 *next = Some(n + interval);
                 gst::PadProbeReturn::Ok
@@ -474,6 +723,75 @@ mod tests {
         buffer
     }
 
+    /// The app's sound gets into the mix, also when it arrives with timestamps of its own
+    /// (Windows' capture pipeline stamps from its own start): for_mixer clears them.
+    /// How many of the mix's output buffers carry the app's sound (not just the silence).
+    fn mix_output(stamped: bool) -> usize {
+        gst::init().unwrap();
+        let pcm = "audio/x-raw,format=(string)F32LE,rate=(int)48000,channels=(int)2,layout=(string)interleaved";
+        let pipeline = gst::parse::launch(&format!(
+            "audiotestsrc wave=silence is-live=true samplesperbuffer=960 ! {pcm} ! audiomixer name=mix start-time-selection=first \
+             latency=40000000 ignore-inactive-pads=true ! appsink name=aout sync=false async=false"
+        ))
+        .unwrap()
+        .downcast::<gst::Pipeline>()
+        .unwrap();
+        crate::util::use_shared_clock(&pipeline);
+        std::thread::sleep(Duration::from_secs(2)); // the room has been running for a while
+        let mixer = pipeline.by_name("mix").unwrap();
+        let sink = pipeline.by_name("aout").unwrap().downcast::<gst_app::AppSink>().unwrap();
+        pipeline.set_state(gst::State::Playing).unwrap();
+        let mix = Mix { pipeline: pipeline.clone(), mixer, captures: Mutex::default(), stop: AtomicBool::new(false), ui: Arc::new(crate::events::Terminal::default()) };
+        struct Fake;
+        impl Running for Fake {
+            fn failed(&self) -> bool {
+                false
+            }
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _c = mix.attach("app", |appsrc| {
+            tx.send(appsrc).unwrap();
+            Ok(Box::new(Fake))
+        });
+        let appsrc = rx.recv().unwrap();
+        let mut q = gst::query::Latency::new();
+        assert!(appsrc.static_pad("src").unwrap().query(&mut q));
+        let (_, min, max) = q.result();
+        assert!(max.is_none_or(|max| max >= gst::ClockTime::from_mseconds(20)), "app input says max latency {max:?} (min {min})");
+        let feeder = std::thread::spawn(move || {
+            for i in 0..100u64 {
+                // a constant 0.5 on both channels: the app's "sound"
+                let samples: Vec<u8> = std::iter::repeat_n(0.5f32.to_le_bytes(), 960 * 2).flatten().collect();
+                let mut b = gst::Buffer::from_slice(samples);
+                if stamped {
+                    let b = b.get_mut().unwrap();
+                    b.set_pts(gst::ClockTime::from_mseconds(20 * i)); // its own pipeline's time
+                    b.set_duration(gst::ClockTime::from_mseconds(20));
+                }
+                let _ = appsrc.push_buffer(if stamped { for_mixer(b) } else { b });
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let mut n = 0;
+        let end = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < end {
+            let Some(sample) = sink.try_pull_sample(gst::ClockTime::from_mseconds(100)) else { continue };
+            let map = sample.buffer().unwrap().map_readable().unwrap();
+            if map.chunks_exact(4).any(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]) > 0.25) {
+                n += 1;
+            }
+        }
+        feeder.join().unwrap();
+        pipeline.set_state(gst::State::Null).unwrap();
+        n
+    }
+
+    #[test]
+    fn mix_keeps_going_with_restamped_app_audio() {
+        assert!(mix_output(false) > 50, "unstamped audio (Linux)");
+        assert!(mix_output(true) > 50, "audio stamped by its own pipeline (Windows)");
+    }
+
     #[test]
     fn frames_opengl_cannot_upload_are_dropped() {
         gst::init().unwrap();
@@ -483,7 +801,7 @@ mod tests {
             .unwrap();
         let src = pipeline.by_name("src").unwrap().downcast::<gst_app::AppSrc>().unwrap();
         let sink = pipeline.by_name("sink").unwrap().downcast::<gst_app::AppSink>().unwrap();
-        filter_frames(src.upcast_ref());
+        filter_frames(src.upcast_ref(), Arc::default());
         pipeline.set_state(gst::State::Playing).unwrap();
 
         src.set_caps(Some(&caps(64)));

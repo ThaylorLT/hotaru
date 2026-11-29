@@ -1122,6 +1122,11 @@ async fn start_share(app: &Arc<App>) {
             let reason = match msg.view() {
                 gst::MessageView::Eos(_) => "the shared screen or window went away".to_string(),
                 gst::MessageView::Error(e) => format!("screen capture failed: {} ({:?})", e.error(), e.debug()),
+                gst::MessageView::Warning(w) => {
+                    let from = msg.src().map(|s| s.name().to_string()).unwrap_or_default();
+                    debug(format!("share warning from {from}: {} ({:?})", w.error(), w.debug()));
+                    continue;
+                }
                 _ => continue,
             };
             if let Some(app) = weak_app.upgrade() {
@@ -1130,8 +1135,14 @@ async fn start_share(app: &Arc<App>) {
             break;
         }
     });
-    let target = audio_target(app, since).await;
-    if let Some(target) = target {
+    // Windows: we know exactly what was picked, so its sound needs no questions
+    #[cfg(target_os = "windows")]
+    {
+        let _ = since;
+        share.start_audio();
+    }
+    #[cfg(not(target_os = "windows"))]
+    if let Some(target) = audio_target(app, since).await {
         share.set_audio_target(target);
     }
     *app.share.lock().unwrap() = Some(share);
@@ -1142,6 +1153,7 @@ async fn start_share(app: &Arc<App>) {
 }
 
 /// Whose audio goes with this share: what the picker wrapper saw (see picker.rs), or ask.
+#[cfg_attr(target_os = "windows", allow(dead_code))] // Linux only (Windows: start_audio)
 async fn audio_target(app: &Arc<App>, since: SystemTime) -> Option<picker::Target> {
     if !cfg!(target_os = "linux") {
         app.ui.event(Event::Audio("no audio: sharing an app's sound isn't supported on this system yet".into()));
