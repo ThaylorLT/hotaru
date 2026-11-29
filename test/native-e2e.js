@@ -206,6 +206,14 @@ function startNative(link, name) {
       .map((t) => { const s = t.querySelector('video')?.srcObject; return { video: s?.getVideoTracks().length ?? 0, audio: s?.getAudioTracks().length ?? 0 }; }));
     const oneTile = await until(async () => { const t = await nativeTiles(a); return t.length === 1 && t[0].video === 1 && t[0].audio === 1 ? t : null; });
     check('browser Lucas: Nativo\'s picture and sound in one tile (so mute works)', !!oneTile, JSON.stringify(await nativeTiles(a)));
+    // the mute button silences their sound at the track too (Firefox ignores the element's mute for late tracks)
+    const nativeTile = (p) => p.evaluateHandle(() => [...document.querySelectorAll('.tile')].find((t) => t.querySelector('.label')?.textContent === 'Nativo'));
+    const audioEnabled = async (p) => (await nativeTile(p)).evaluate((t) => t.querySelector('video').srcObject.getAudioTracks().map((x) => x.enabled));
+    await (await nativeTile(a)).evaluate((t) => t.querySelector('.controls button').click());
+    const mutedTracks = await audioEnabled(a);
+    await (await nativeTile(a)).evaluate((t) => t.querySelector('.controls button').click());
+    const unmutedTracks = await audioEnabled(a);
+    check('browser Lucas: mute switches Nativo\'s sound off, unmute back on', JSON.stringify(mutedTracks) === '[false]' && JSON.stringify(unmutedTracks) === '[true]', `${JSON.stringify(mutedTracks)} ${JSON.stringify(unmutedTracks)}`);
     check('browsers: system message "Nativo started sharing"', !!(await until(async () => (await sys(a)).some((t) => t.includes('Nativo started sharing')))));
     const silent = await audioBytesPerPacket(a);
     check(`browser Lucas: receives Nativo's audio track (silent: ${silent} bytes/packet)`, silent > 0 && silent < 30);

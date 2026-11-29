@@ -392,7 +392,16 @@ function showTile(key, stream, label, isLocal, peerId = 'me') {
       vol.value = silent ? 0 : v.volume;
     };
     vol.oninput = () => { v.volume = Number(vol.value); v.muted = v.volume === 0; };
-    v.onvolumechange = sync;
+    // Muted also switches their sound off at the track: silent in every browser, even where the
+    // element's mute doesn't reach a track (Firefox: tracks that joined after playback started).
+    const applyMute = () => {
+      const on = !(v.muted || v.volume === 0);
+      for (const t of stream.getAudioTracks()) t.enabled = on;
+    };
+    v.onvolumechange = () => { sync(); applyMute(); };
+    // Their sound often arrives a moment after the picture. Firefox only applies the element's
+    // volume and mute to the tracks it had when it started playing: hand it the stream again.
+    stream.addEventListener('addtrack', () => { v.srcObject = stream; applyMute(); });
     bar.append(muteBtn, vol);
     v.play().catch(() => { v.muted = true; v.play(); }); // autoplay blocked → start muted, unmute from the bar
     sync();
