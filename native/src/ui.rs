@@ -103,6 +103,10 @@ pub fn run_window() -> Result<()> {
         let view = view.clone();
         move || view.borrow().command(Command::Stop)
     });
+    ui.on_switch_share({
+        let view = view.clone();
+        move || view.borrow().command(Command::Switch)
+    });
     ui.on_leave({
         let view = view.clone();
         move || view.borrow().command(Command::Leave)

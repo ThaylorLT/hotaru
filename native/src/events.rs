@@ -104,6 +104,8 @@ pub trait Frontend: Send + Sync + 'static {
 pub enum Command {
     Chat(String),
     Share,
+    /// share something else, without stopping
+    Switch,
     Stop,
     Leave,
     /// someone's sound: volume 0.0–1.0, muted
@@ -168,7 +170,7 @@ impl Frontend for Terminal {
             Event::Joined { label, name, .. } => {
                 let label = if label.is_empty() { "room".to_string() } else { label };
                 println!("[room] joined \"{label}\" as {name} (end-to-end encrypted)");
-                println!("[room] type to chat · /share your screen · /stop · /quit");
+                println!("[room] type to chat · /share your screen · /switch to something else · /stop · /quit");
             }
             Event::Peer { name, change, .. } => match change {
                 PeerChange::Joined => println!("[peer] {name} joined"),

@@ -6,7 +6,8 @@
 //! offer, and the peer with the higher id is "polite" when offers collide.
 //!
 //!   cargo run --release -- join "https://…onrender.com/#room.secret" --name Lucas
-//! In the terminal: type a line + Enter to chat, /share to share your screen, /stop to stop,
+//! In the terminal: type a line + Enter to chat, /share to share your screen, /switch to share
+//! something else, /stop to stop,
 //! /quit to leave. TELINHA_DEBUG=1 logs negotiation, TELINHA_DEBUG=sdp also prints every SDP.
 
 use std::collections::{HashMap, HashSet};
@@ -286,10 +287,11 @@ pub async fn join(args: impl Iterator<Item = String>) -> Result<()> {
             let command = match line.trim() {
                 "/quit" => Command::Leave,
                 "/share" => Command::Share,
+                "/switch" => Command::Switch,
                 "/stop" => Command::Stop,
                 "" => continue,
                 cmd if cmd.starts_with('/') && !cmd.contains(' ') => {
-                    println!("[room] commands: /share, /stop, /quit");
+                    println!("[room] commands: /share, /switch, /stop, /quit");
                     continue;
                 }
                 text => Command::Chat(text.to_string()),
@@ -344,16 +346,24 @@ pub async fn run(opts: Options, ui: Arc<dyn Frontend>, mut commands: mpsc::Unbou
             match command {
                 Command::Chat(text) => send_chat(&worker, &text),
                 Command::Share => start_share(&worker).await,
+                Command::Switch => switch_share(&worker).await,
                 Command::Stop => stop_share(&worker, "stopped sharing"),
                 Command::Leave => break,
                 Command::Volume { id, volume, muted } => {
-                    if let Some(peer) = worker.peer_by_key(&id) {
-                        *peer.volume.lock().unwrap() = (volume, muted);
-                        if let Some(level) = peer.volume_element.lock().unwrap().as_ref() {
+                    let Some(peer) = worker.peer_by_key(&id) else {
+                        debug(format!("volume {volume:.2} muted={muted}: nobody with key {id}"));
+                        continue;
+                    };
+                    *peer.volume.lock().unwrap() = (volume, muted);
+                    let applied = match peer.volume_element.lock().unwrap().as_ref() {
+                        Some(level) => {
                             level.set_property("volume", crate::incoming::gain(volume));
                             level.set_property("mute", muted);
+                            true
                         }
-                    }
+                        None => false,
+                    };
+                    debug(format!("volume {volume:.2} muted={muted} for {}: {}", peer.name(), if applied { "applied" } else { "no sound playing yet" }));
                 }
             }
         }
@@ -1095,7 +1105,7 @@ fn create_peer(app: &Arc<App>, id: &str, initiator: bool) -> Result<Arc<Peer>> {
 
 async fn start_share(app: &Arc<App>) {
     if app.share.lock().unwrap().is_some() {
-        app.say("media", "already sharing (/stop first to pick something else)");
+        app.say("media", "already sharing (/switch to pick something else)");
         return;
     }
     app.say("media", "pick a screen or window in the dialog…");
@@ -1194,6 +1204,55 @@ async fn audio_target(app: &Arc<App>, since: SystemTime) -> Option<picker::Targe
     let (reply, answer) = tokio::sync::oneshot::channel();
     app.ui.event(Event::AskAudioApp { apps, reply });
     answer.await.ok().flatten().map(|name| picker::Target::App { name })
+}
+
+/// Share something else without stopping: viewers keep their connection and just see the new
+/// picture (and hear its sound). Cancelling the picker keeps sharing what was shared.
+async fn switch_share(app: &Arc<App>) {
+    let Some(gpu_frames) = app.share.lock().unwrap().as_ref().map(|s| s.gpu_frames()) else {
+        app.say("media", "not sharing (/share first)");
+        return;
+    };
+    app.say("media", "pick what to share instead…");
+    let since = SystemTime::now();
+    let source = match crate::share::Source::open(&app.ui, gpu_frames).await {
+        Ok(source) => source,
+        Err(e) if e.is::<crate::events::Cancelled>() => {
+            app.say("media", "still sharing the same thing");
+            return;
+        }
+        Err(e) => {
+            app.say("media", &format!("could not switch: {e:#}"));
+            return;
+        }
+    };
+    let switched = {
+        let mut guard = app.share.lock().unwrap();
+        let Some(share) = guard.as_mut() else { return }; // stopped meanwhile
+        share.switch_to(source).map(|old_portal| {
+            #[cfg(target_os = "windows")]
+            share.start_audio(); // the new window's app, or everything for a screen
+            (old_portal, share.description.clone())
+        })
+    };
+    match switched {
+        Ok((old_portal, description)) => {
+            if let Some(portal) = old_portal {
+                app.runtime.spawn(portal.close());
+            }
+            app.say("media", &format!("now sharing: {description}"));
+            app.ui.event(Event::Sharing { description });
+            #[cfg(not(target_os = "windows"))]
+            if let Some(target) = audio_target(app, since).await {
+                if let Some(share) = app.share.lock().unwrap().as_ref() {
+                    share.set_audio_target(target);
+                }
+            }
+            #[cfg(target_os = "windows")]
+            let _ = since;
+        }
+        Err(e) => stop_share(app, &format!("could not switch: {e:#}")),
+    }
 }
 
 fn stop_share(app: &Arc<App>, reason: &str) {

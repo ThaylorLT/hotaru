@@ -46,7 +46,8 @@ function startGameWindow() {
 
 function startNative(link, name) {
   // TELINHA_FAKE_SCREEN: /share sends a moving test picture instead of opening the screen picker
-  const env = { ...process.env, TELINHA_FAKE_SCREEN: '1' };
+  // ('2': every other /share or /switch gets another picture and size, to see a switch happen)
+  const env = { ...process.env, TELINHA_FAKE_SCREEN: '2' };
   if (AUDIO) env.TELINHA_FAKE_AUDIO_PID = String(gameWindow.pid);
   const proc = spawn(BIN, ['join', link, '--name', name], { stdio: ['pipe', 'pipe', 'pipe'], env });
   const lines = [];
@@ -231,6 +232,23 @@ function startNative(link, name) {
     check('browsers: Nativo\'s tile gone after /stop', !!gone);
     native.say('/share');
     check('browsers: shares again after /stop', !!(await until(() => playing(a), 20000)) && !!(await until(() => playing(c), 20000)));
+
+    // 11. /switch: something else (another picture, another size) on the same connections
+    const startedBefore = (await sys(a)).filter((t) => t.includes('Nativo started sharing')).length;
+    const before = await nativeVideo(a);
+    native.say('/switch');
+    check('native: "now sharing" after /switch', await until(() => native.has(/^\[media\] now sharing: /)), native.lines.join('\n'));
+    for (const [who, p] of [['Lucas', a], ['Kailan', c]]) {
+      const after = await until(async () => {
+        const v = await nativeVideo(p);
+        return v && v.w !== before?.w ? v : null;
+      }, 20000);
+      check(`browser ${who}: picture switched without stopping (${before?.w}x${before?.h} → ${after?.w}x${after?.h})`, !!after, JSON.stringify(await nativeVideo(p)));
+      const moving = after && (await until(async () => ((await nativeVideo(p))?.frames ?? 0) > after.frames + 10));
+      check(`browser ${who}: keeps playing after the switch`, !!moving);
+    }
+    const startedAfter = (await sys(a)).filter((t) => t.includes('Nativo started sharing')).length;
+    check('browsers: a switch is no new "started sharing"', startedAfter === startedBefore, `${startedBefore} → ${startedAfter}`);
     // someone leaves while native shares: the others keep playing
     await c.close();
     check('native: "Kailan left" while sharing', await until(() => native.has(/^\[peer\] Kailan left/)), native.lines.join('\n'));

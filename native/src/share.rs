@@ -49,7 +49,13 @@ type Outputs = Arc<Mutex<Vec<(String, gst_app::AppSrc)>>>;
 
 pub struct Share {
     pipeline: gst::Pipeline,
+    /// the capture (a bin, so it can be swapped: `switch_to`) and the queue it feeds
+    source_bin: gst::Bin,
+    queue: gst::Element,
     encoder: gst::Element,
+    gpu_frames: bool,
+    bitrate_kbps: u32,
+    counts: Arc<Counts>,
     video_out: Outputs,
     audio_out: Outputs,
     mix: Arc<Mix>,
@@ -67,50 +73,14 @@ impl Share {
     /// `set_audio_target`). `TELINHA_FAKE_SCREEN=1` uses a moving test picture instead (for
     /// tests, and for trying it without a desktop).
     pub async fn start(bitrate_kbps: u32, ui: Arc<dyn Frontend>) -> Result<Share> {
-        let fake = std::env::var_os("TELINHA_FAKE_SCREEN").is_some();
         let encoder_name = pick_encoder(std::env::var("TELINHA_ENCODER").ok().as_deref())?;
-        let gpu_encoder = takes_gpu_frames(&encoder_name);
-
-        #[cfg(target_os = "windows")]
-        let mut loopback = std::env::var("TELINHA_FAKE_AUDIO_PID") // tests: this process's sound
-            .ok()
-            .and_then(|pid| pid.parse().ok())
-            .map(|pid| crate::wasapi::Loopback::App { pid, name: "test app".into() });
-        let (portal, source, size) = if fake {
-            let src = "videotestsrc name=src is-live=true pattern=ball ! video/x-raw,width=1280,height=720,framerate=30/1 \
-                       ! videoconvert ! video/x-raw,format=(string)NV12";
-            (None, src.to_string(), Some((1280, 720)))
-        } else if cfg!(target_os = "windows") {
-            #[cfg(target_os = "windows")]
-            {
-                let picked = crate::wincapture::pick(&ui).await?;
-                loopback = Some(picked.audio());
-                // D3D11 textures → NV12 on the GPU; a CPU encoder gets them copied out
-                let to_encoder = if gpu_encoder { "" } else { " ! d3d11download ! videoconvert" };
-                let src = format!(
-                    "{} ! capsfilter name=rate ! d3d11convert ! video/x-raw(memory:D3D11Memory),format=(string)NV12{to_encoder}",
-                    picked.element()
-                );
-                (None, src, picked.size)
-            }
-            #[cfg(not(target_os = "windows"))]
-            unreachable!()
-        } else {
-            let p = crate::video::open_portal().await.context("screen-share portal failed")?;
-            // see video.rs: GPU buffers → OpenGL NV12 (this also hands PipeWire its buffer back)
-            let to_encoder = if gpu_encoder { "" } else { " ! gldownload ! videoconvert" };
-            let src = format!(
-                "{} ! glupload ! glcolorconvert ! video/x-raw(memory:GLMemory),format=(string)NV12{to_encoder}",
-                p.source()
-            );
-            let size = p.size;
-            (Some(p), src, size)
-        };
+        let gpu_frames = takes_gpu_frames(&encoder_name);
+        let mut source = Source::open(&ui, gpu_frames).await?;
 
         let profile = webrtc_profile(&encoder_name);
         let pcm = "audio/x-raw,format=(string)F32LE,rate=(int)48000,channels=(int)2,layout=(string)interleaved";
         let description = format!(
-            "{source} ! queue max-size-buffers=2 leaky=downstream ! {encoder_name} name=enc \
+            "queue name=vq max-size-buffers=2 leaky=downstream ! {encoder_name} name=enc \
              ! video/x-h264,profile=(string){profile} ! h264parse config-interval=-1 \
              ! video/x-h264,stream-format=(string)byte-stream,alignment=(string)au \
              ! appsink name=out sync=false async=false max-buffers=8 drop=true \
@@ -126,20 +96,8 @@ impl Share {
         let encoder = pipeline.by_name("enc").context("encoder missing")?;
         configure_encoder(&encoder, &encoder_name, bitrate_kbps);
         let counts = Arc::new(Counts::default());
-        if !fake {
-            let src = pipeline.by_name("src").context("capture source missing")?;
-            if let Some(pad) = src.static_pad("src") {
-                let counts = counts.clone();
-                pad.add_probe(gst::PadProbeType::BUFFER, move |_, _| {
-                    counts.captured.fetch_add(1, Ordering::Relaxed);
-                    gst::PadProbeReturn::Ok
-                });
-            }
-            if let Some(rate) = pipeline.by_name("rate") {
-                ask_for_max_fps(&src, &rate);
-            }
-            filter_frames(&src, counts.clone());
-        }
+        let queue = pipeline.by_name("vq").context("video queue missing")?;
+        let source_bin = plug(&pipeline, &queue, &source, &counts)?;
 
         // Every viewer needs a keyframe to start from. Ask for one as soon as the first frame
         // reaches the encoder: some hardware encoders (Intel QSV) hold their first output back
@@ -177,27 +135,63 @@ impl Share {
 
         let video_out = fan_out(&pipeline, "out", counts.clone(), true)?;
         let audio_out = fan_out(&pipeline, "aout", counts.clone(), false)?;
-        let mix = Arc::new(Mix { pipeline: pipeline.clone(), mixer, captures: Mutex::default(), stop: AtomicBool::new(false), ui });
+        let mix = Arc::new(Mix {
+            pipeline: pipeline.clone(),
+            mixer,
+            captures: Mutex::default(),
+            stop: AtomicBool::new(false),
+            audio_generation: AtomicU64::new(0),
+            ui,
+        });
         if std::env::var_os("TELINHA_DEBUG").is_some() {
-            report_counts(mix.clone(), counts);
+            report_counts(mix.clone(), counts.clone());
         }
 
         pipeline.set_state(gst::State::Playing).context("could not start screen capture")?;
-        let kind = if gpu_encoder { "GPU" } else { "CPU" };
-        let size = size.map(|(w, h)| format!("{w}×{h}, ")).unwrap_or_default();
-        let description = format!("{size}up to {MAX_FPS} fps, H.264 on the {kind}, {} Mbps", bitrate_kbps / 1000);
         Ok(Share {
             pipeline,
+            source_bin,
+            queue,
             encoder,
+            gpu_frames,
+            bitrate_kbps,
+            counts,
             video_out,
             audio_out,
             mix,
             last_keyframe: Mutex::new(None),
-            portal,
+            portal: source.portal.take(),
             #[cfg(target_os = "windows")]
-            loopback,
-            description,
+            loopback: source.loopback.take(),
+            description: describe(source.size, gpu_frames, bitrate_kbps),
         })
+    }
+
+    /// Whether the encoder takes GPU frames (what `Source::open` needs to know).
+    pub fn gpu_frames(&self) -> bool {
+        self.gpu_frames
+    }
+
+    /// Share something else, without stopping: the new capture replaces the old one in front of
+    /// the encoder, so every viewer's connection stays as it is. Returns the old portal session,
+    /// to be closed. On Windows, call `start_audio` after (the sound follows); on Linux, set
+    /// the new audio target.
+    pub fn switch_to(&mut self, mut source: Source) -> Result<Option<Portal>> {
+        let _ = self.source_bin.set_state(gst::State::Null);
+        self.source_bin.unlink(&self.queue);
+        self.pipeline.remove(&self.source_bin).context("could not remove the old capture")?;
+        let bin = plug(&self.pipeline, &self.queue, &source, &self.counts)?;
+        bin.sync_state_with_parent().context("could not start the new capture")?;
+        self.source_bin = bin;
+        // a new picture, maybe of a new size: viewers need a keyframe of it right away
+        *self.last_keyframe.lock().unwrap() = None;
+        self.request_keyframe();
+        self.description = describe(source.size, self.gpu_frames, self.bitrate_kbps);
+        #[cfg(target_os = "windows")]
+        {
+            self.loopback = source.loopback.take();
+        }
+        Ok(std::mem::replace(&mut self.portal, source.portal.take()))
     }
 
     pub fn bus(&self) -> gst::Bus {
@@ -208,16 +202,18 @@ impl Share {
     #[cfg_attr(target_os = "windows", allow(dead_code))] // Linux only (Windows: start_audio)
     pub fn set_audio_target(&self, target: Target) {
         let mix = self.mix.clone();
+        let generation = mix.audio_generation.fetch_add(1, Ordering::SeqCst) + 1; // the previous follower steps aside
         std::thread::Builder::new()
             .name("audio-follower".into())
-            .spawn(move || mix.follow(target))
+            .spawn(move || mix.follow(target, generation))
             .expect("could not start a thread");
     }
 
     /// Windows: start sending the sound of what was picked (the window's app, or for a screen
-    /// everything but Telinha). Keeps it going until we stop sharing.
+    /// everything but Telinha). Keeps it going until we stop sharing or switch (call it again).
     #[cfg(target_os = "windows")]
     pub fn start_audio(&self) {
+        let generation = self.mix.audio_generation.fetch_add(1, Ordering::SeqCst) + 1;
         let Some(source) = self.loopback.clone() else {
             self.mix.ui.event(Event::Audio("no audio".into()));
             return;
@@ -225,7 +221,7 @@ impl Share {
         let mix = self.mix.clone();
         std::thread::Builder::new()
             .name("audio-loopback".into())
-            .spawn(move || mix.follow_loopback(source))
+            .spawn(move || mix.follow_loopback(source, generation))
             .expect("could not start a thread");
     }
 
@@ -407,6 +403,9 @@ struct Mix {
     mixer: gst::Element,
     captures: Mutex<HashMap<u64, Capturing>>,
     stop: AtomicBool,
+    /// which audio follower is the current one: switching what's shared starts a new one, and
+    /// the previous one steps aside
+    audio_generation: AtomicU64,
     ui: Arc<dyn Frontend>,
 }
 
@@ -458,12 +457,17 @@ impl Drop for Capturing {
 
 impl Mix {
     #[cfg_attr(target_os = "windows", allow(dead_code))] // Linux only (Windows: start_audio)
-    fn follow(&self, target: Target) {
+    /// Still the audio follower that should run (not stopped, not replaced by a newer one).
+    fn current(&self, generation: u64) -> bool {
+        !self.stop.load(Ordering::SeqCst) && self.audio_generation.load(Ordering::SeqCst) == generation
+    }
+
+    fn follow(&self, target: Target, generation: u64) {
         let say = |text: String| self.ui.event(Event::Audio(text));
         say(format!("audio: {}", target.describe()));
         let mut shown: Option<BTreeSet<String>> = None;
         let mut warned = false;
-        while !self.stop.load(Ordering::SeqCst) {
+        while self.current(generation) {
             match self.update(&target) {
                 Ok(apps) => {
                     if shown.as_ref() != Some(&apps) {
@@ -482,13 +486,17 @@ impl Mix {
                 Err(_) => {}
             }
             for _ in 0..20 {
-                if self.stop.load(Ordering::SeqCst) {
+                if !self.current(generation) {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }
         }
-        self.captures.lock().unwrap().clear();
+        // stopped: let go of the apps. Replaced: the new follower keeps what it still wants and
+        // drops the rest on its next round.
+        if self.stop.load(Ordering::SeqCst) {
+            self.captures.lock().unwrap().clear();
+        }
     }
 
     /// Capture exactly the streams that belong to the target now. Returns their app names.
@@ -524,14 +532,16 @@ impl Mix {
     /// Windows: capture the loopback source until we stop sharing; if it fails (the app closed
     /// its audio, the device changed), try again every 2 s.
     #[cfg(target_os = "windows")]
-    fn follow_loopback(&self, source: crate::wasapi::Loopback) {
+    fn follow_loopback(&self, source: crate::wasapi::Loopback, generation: u64) {
         let say = |text: String| self.ui.event(Event::Audio(text));
         let name = source.describe();
         let mut warned = false;
-        while !self.stop.load(Ordering::SeqCst) {
-            let running = self.captures.lock().unwrap().get(&0).is_some_and(|c| !c._capture.failed());
+        // this follower's one capture, under its own key: a newer follower never touches it
+        let key = generation;
+        while self.current(generation) {
+            let running = self.captures.lock().unwrap().get(&key).is_some_and(|c| !c._capture.failed());
             if !running {
-                self.captures.lock().unwrap().remove(&0);
+                self.captures.lock().unwrap().remove(&key);
                 let attached = self.attach(&name, |appsrc| {
                     let capture = crate::wasapi::spawn(&source, appsrc)?;
                     // a start that fails right away shows up as an error message, not a result
@@ -542,8 +552,8 @@ impl Mix {
                     }
                 });
                 match attached {
-                    Ok(c) => {
-                        self.captures.lock().unwrap().insert(0, c);
+                    Ok(c) if self.current(generation) => {
+                        self.captures.lock().unwrap().insert(key, c);
                         say(format!("sending audio from: {name}"));
                         warned = false;
                     }
@@ -551,17 +561,18 @@ impl Mix {
                         say(format!("audio: couldn't capture {name}: {e:#}"));
                         warned = true;
                     }
+                    Ok(_) => {} // replaced while starting: dropped right here
                     Err(_) => {}
                 }
             }
             for _ in 0..20 {
-                if self.stop.load(Ordering::SeqCst) {
+                if !self.current(generation) {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }
         }
-        self.captures.lock().unwrap().clear();
+        self.captures.lock().unwrap().remove(&key);
     }
 
     /// Add one input to the mixer, fed by `spawn` (which gets the input's appsrc).
@@ -675,6 +686,116 @@ fn filter_frames(src: &gst::Element, counts: Arc<Counts>) {
     });
 }
 
+/// What a share captures: a screen or window. `Source::open` shows the picker; `Share::start`
+/// or `Share::switch_to` plug it in.
+pub struct Source {
+    /// the capture, as GStreamer pipeline text ending in NV12 frames for the encoder
+    description: String,
+    size: Option<(i32, i32)>,
+    /// a real capture (not TELINHA_FAKE_SCREEN's test picture): its frames get checked
+    real: bool,
+    portal: Option<Portal>,
+    /// Windows: whose sound goes with it
+    #[cfg(target_os = "windows")]
+    loopback: Option<crate::wasapi::Loopback>,
+}
+
+impl Source {
+    /// Ask what to share (our picker on Windows, the desktop's on Linux) and prepare capturing
+    /// it. `gpu_frames`: the encoder takes GPU memory (no copy to the CPU in between).
+    /// `TELINHA_FAKE_SCREEN=1` uses a moving test picture instead (tests, no desktop needed);
+    /// `TELINHA_FAKE_SCREEN=2` alternates between two pictures of different sizes, so a test can
+    /// tell a switch happened.
+    pub async fn open(ui: &Arc<dyn Frontend>, gpu_frames: bool) -> Result<Source> {
+        if let Some(fake) = std::env::var_os("TELINHA_FAKE_SCREEN") {
+            let _ = (ui, gpu_frames);
+            // every other fake source: another picture and size, like switching to another window
+            let second = fake == "2" && FAKE_OPENED.fetch_add(1, Ordering::SeqCst) % 2 == 1;
+            let (pattern, w, h) = if second { ("snow", 960, 540) } else { ("ball", 1280, 720) };
+            return Ok(Source {
+                description: format!(
+                    "videotestsrc name=src is-live=true pattern={pattern} ! video/x-raw,width={w},height={h},framerate=30/1 \
+                     ! videoconvert ! video/x-raw,format=(string)NV12"
+                ),
+                size: Some((w, h)),
+                real: false,
+                portal: None,
+                #[cfg(target_os = "windows")]
+                loopback: std::env::var("TELINHA_FAKE_AUDIO_PID") // tests: this process's sound
+                    .ok()
+                    .and_then(|pid| pid.parse().ok())
+                    .map(|pid| crate::wasapi::Loopback::App { pid, name: "test app".into() }),
+            });
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let picked = crate::wincapture::pick(ui).await?;
+            // D3D11 textures → NV12 on the GPU; a CPU encoder gets them copied out
+            let to_encoder = if gpu_frames { "" } else { " ! d3d11download ! videoconvert" };
+            Ok(Source {
+                description: format!(
+                    "{} ! capsfilter name=rate ! d3d11convert ! video/x-raw(memory:D3D11Memory),format=(string)NV12{to_encoder}",
+                    picked.element()
+                ),
+                size: picked.size,
+                real: true,
+                portal: None,
+                loopback: Some(picked.audio()),
+            })
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = ui; // the desktop's portal shows its own picker
+            let p = crate::video::open_portal().await.context("screen-share portal failed")?;
+            // see video.rs: GPU buffers → OpenGL NV12 (this also hands PipeWire its buffer back)
+            let to_encoder = if gpu_frames { "" } else { " ! gldownload ! videoconvert" };
+            Ok(Source {
+                description: format!(
+                    "{} ! glupload ! glcolorconvert ! video/x-raw(memory:GLMemory),format=(string)NV12{to_encoder}",
+                    p.source()
+                ),
+                size: p.size,
+                real: true,
+                portal: Some(p),
+            })
+        }
+    }
+}
+
+/// Tests (TELINHA_FAKE_SCREEN=2): how many fake sources were opened so far.
+static FAKE_OPENED: AtomicU64 = AtomicU64::new(0);
+
+/// Put a capture in front of the encoder (linked to its queue, not started yet).
+fn plug(pipeline: &gst::Pipeline, queue: &gst::Element, source: &Source, counts: &Arc<Counts>) -> Result<gst::Bin> {
+    // the description ends in caps (a filter between two elements): give it an element to end on
+    let description = format!("{} ! identity name=capture_out", source.description);
+    let bin = gst::parse::bin_from_description(&description, true).context("could not build the capture")?;
+    pipeline.add(&bin)?;
+    bin.link(queue).context("could not connect the capture to the encoder")?;
+    if source.real {
+        let src = bin.by_name("src").context("capture source missing")?;
+        if let Some(pad) = src.static_pad("src") {
+            let counts = counts.clone();
+            pad.add_probe(gst::PadProbeType::BUFFER, move |_, _| {
+                counts.captured.fetch_add(1, Ordering::Relaxed);
+                gst::PadProbeReturn::Ok
+            });
+        }
+        if let Some(rate) = bin.by_name("rate") {
+            ask_for_max_fps(&src, &rate);
+        }
+        filter_frames(&src, counts.clone());
+    }
+    Ok(bin)
+}
+
+/// What we're sending, for people to read ("1920×1080, up to 60 fps, H.264 on the GPU, 8 Mbps").
+fn describe(size: Option<(i32, i32)>, gpu_frames: bool, bitrate_kbps: u32) -> String {
+    let kind = if gpu_frames { "GPU" } else { "CPU" };
+    let size = size.map(|(w, h)| format!("{w}×{h}, ")).unwrap_or_default();
+    format!("{size}up to {MAX_FPS} fps, H.264 on the {kind}, {} Mbps", bitrate_kbps / 1000)
+}
+
 /// Windows' capture delivers a steady frame rate that defaults to 30: ask for MAX_FPS when it
 /// can do that.
 fn ask_for_max_fps(src: &gst::Element, rate: &gst::Element) {
@@ -741,7 +862,14 @@ mod tests {
         let mixer = pipeline.by_name("mix").unwrap();
         let sink = pipeline.by_name("aout").unwrap().downcast::<gst_app::AppSink>().unwrap();
         pipeline.set_state(gst::State::Playing).unwrap();
-        let mix = Mix { pipeline: pipeline.clone(), mixer, captures: Mutex::default(), stop: AtomicBool::new(false), ui: Arc::new(crate::events::Terminal::default()) };
+        let mix = Mix {
+            pipeline: pipeline.clone(),
+            mixer,
+            captures: Mutex::default(),
+            stop: AtomicBool::new(false),
+            audio_generation: AtomicU64::new(0),
+            ui: Arc::new(crate::events::Terminal::default()),
+        };
         struct Fake;
         impl Running for Fake {
             fn failed(&self) -> bool {

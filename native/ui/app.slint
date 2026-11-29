@@ -1,7 +1,7 @@
 // Telinha's window: the same layout and colors as the website (index.html), Ripcord-style.
 // ui.rs fills the models and answers the callbacks.
 
-import { ScrollView, Palette, Slider } from "std-widgets.slint";
+import { ScrollView, Palette } from "std-widgets.slint";
 
 export global Theme {
     in-out property <bool> dark: true;
@@ -125,6 +125,51 @@ component IconBtn inherits Rectangle {
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+    }
+}
+
+// someone's volume, on their screen: a thin track from edge to edge, filled up to the knob.
+// Click or drag anywhere on it; all the way left is silent.
+component VolumeSlider inherits Rectangle {
+    in property <float> value; // 0–1
+    in property <bool> muted;
+    callback changed(float);
+    property <float> shown: root.muted ? 0 : root.value;
+    height: 16px;
+    Rectangle {
+        y: (root.height - self.height) / 2;
+        height: 4px;
+        border-radius: 2px;
+        background: #ffffff40;
+    }
+    Rectangle {
+        x: 0;
+        y: (root.height - self.height) / 2;
+        width: knob.x + knob.width / 2;
+        height: 4px;
+        border-radius: 2px;
+        background: #ffffffd9;
+    }
+    knob := Rectangle {
+        width: 10px;
+        height: 10px;
+        border-radius: 5px;
+        x: (root.width - self.width) * root.shown;
+        y: (root.height - self.height) / 2;
+        background: #fff;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                root.changed(clamp((self.mouse-x - knob.width / 2) / (root.width - knob.width), 0, 1));
+            }
+        }
+        moved => {
+            if self.pressed {
+                root.changed(clamp((self.mouse-x - knob.width / 2) / (root.width - knob.width), 0, 1));
+            }
+        }
     }
 }
 
@@ -349,19 +394,21 @@ component TileView inherits Rectangle {
                     if tile.has-audio: VerticalLayout {
                         alignment: center;
                         IconBtn {
-                            icon: tile.muted ? @image-url("icons/speaker-off.svg") : @image-url("icons/speaker.svg");
+                            icon: tile.muted || tile.volume == 0 ? @image-url("icons/speaker-off.svg") : @image-url("icons/speaker.svg");
                             size: 17px;
                             tint: #ffffffd9;
                             hover-tint: #fff;
                             clicked => { root.toggle-mute(); }
                         }
                     }
-                    if tile.has-audio: Slider {
-                        width: 90px;
-                        minimum: 0;
-                        maximum: 1;
-                        value: tile.volume;
-                        changed(v) => { root.volume-changed(v); }
+                    if tile.has-audio: VerticalLayout {
+                        alignment: center;
+                        VolumeSlider {
+                            width: 90px;
+                            value: tile.volume;
+                            muted: tile.muted;
+                            changed(v) => { root.volume-changed(v); }
+                        }
                     }
                     Rectangle { horizontal-stretch: 1; }
                     VerticalLayout {
@@ -526,6 +573,7 @@ export component MainWindow inherits Window {
     in property <string> notice;
     callback send-chat(string);
     callback share();
+    callback switch-share(); // share something else without stopping
     callback stop();
     callback copy-link();
     callback leave();
@@ -646,6 +694,10 @@ export component MainWindow inherits Window {
                             clicked => { root.share(); }
                         }
                         if root.sharing: Btn {
+                            text: "Switch screen or window";
+                            clicked => { root.switch-share(); }
+                        }
+                        if root.sharing: Btn {
                             text: "Stop sharing";
                             clicked => { root.stop(); }
                         }
@@ -712,7 +764,8 @@ export component MainWindow inherits Window {
                         }
                         toggle-fullscreen => { root.enter-fullscreen(tile.id); }
                         volume-changed(v) => { root.set-volume(tile.id, v, false); }
-                        toggle-mute => { root.set-volume(tile.id, tile.volume, !tile.muted); }
+                        // unmuting from 0 brings it back to half, like the website
+                        toggle-mute => { root.set-volume(tile.id, tile.volume == 0 ? 0.5 : tile.volume, !(tile.muted || tile.volume == 0)); }
                     }
                 }
                 Rectangle { height: 1px; background: Theme.line; }
@@ -817,7 +870,7 @@ export component MainWindow inherits Window {
                 toggle-focus => { }
                 toggle-fullscreen => { root.exit-fullscreen(); }
                 volume-changed(v) => { root.set-volume(root.big-tile.id, v, false); }
-                toggle-mute => { root.set-volume(root.big-tile.id, root.big-tile.volume, !root.big-tile.muted); }
+                toggle-mute => { root.set-volume(root.big-tile.id, root.big-tile.volume == 0 ? 0.5 : root.big-tile.volume, !(root.big-tile.muted || root.big-tile.volume == 0)); }
             }
         }
         init => { fs.focus(); }
