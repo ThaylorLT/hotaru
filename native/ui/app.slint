@@ -49,6 +49,15 @@ export struct Tab {
     label: string,
 }
 
+// something to share, in our own picker (Windows)
+export struct ShareSource {
+    title: string,
+    detail: string, // the app, the size
+    icon: image,
+    has-icon: bool,
+    screen: bool,
+}
+
 export struct Line {
     time: string,
     name: string,
@@ -433,6 +442,55 @@ component TabButton inherits Rectangle {
     }
 }
 
+// one screen or window in the share picker
+component SourceRow inherits Rectangle {
+    in property <ShareSource> source;
+    callback clicked();
+    height: 40px;
+    border-radius: 2px;
+    background: ta.has-hover ? Theme.hover : transparent;
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            if root.source.has-icon: Image {
+                source: root.source.icon;
+                width: 24px;
+                height: 24px;
+                image-fit: contain;
+            }
+            if !root.source.has-icon: Icon {
+                source: @image-url("icons/screen.svg");
+                width: 24px;
+                height: 24px;
+                tint: root.source.screen ? Theme.accent : Theme.dim;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: 1px;
+            Text {
+                text: root.source.title;
+                color: Theme.text;
+                overflow: elide;
+            }
+            if root.source.detail != "": Text {
+                text: root.source.detail;
+                color: Theme.dim;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 export component MainWindow inherits Window {
     title: in-room ? "Telinha — " + room-label : "Telinha";
     icon: @image-url("icons/screen.svg");
@@ -484,6 +542,11 @@ export component MainWindow inherits Window {
     in property <bool> asking-audio;
     in property <[string]> audio-apps;
     callback audio-chosen(int); // -1 = none
+
+    // what to share: our own picker (Windows has no system one)
+    in property <bool> picking-source;
+    in property <[ShareSource]> share-sources;
+    callback source-chosen(int); // -1 = cancelled
 
     property <bool> copied;
 
@@ -758,6 +821,47 @@ export component MainWindow inherits Window {
             }
         }
         init => { fs.focus(); }
+    }
+
+    // "share what?" over everything
+    if picking-source: Rectangle {
+        background: #0008;
+        TouchArea { } // the room behind doesn't react meanwhile
+        Rectangle {
+            width: min(480px, root.width - 40px);
+            height: min(520px, root.height - 60px);
+            background: Theme.panel;
+            border-width: 1px;
+            border-color: Theme.line;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                Text {
+                    text: "Share what?";
+                    color: Theme.text;
+                    font-weight: 600;
+                }
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        alignment: start;
+                        spacing: 2px;
+                        for s[i] in root.share-sources: SourceRow {
+                            source: s;
+                            clicked => { root.source-chosen(i); }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    Btn {
+                        text: "Cancel";
+                        width: 90px;
+                        clicked => { root.source-chosen(-1); }
+                    }
+                }
+            }
+        }
     }
 
     // "which app's sound?" over everything

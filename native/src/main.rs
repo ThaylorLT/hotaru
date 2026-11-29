@@ -6,8 +6,7 @@
 //!   cargo run --release -- join LINK …      join a room: chat, receive screens, /share yours (step 4c)
 //!   cargo run --release -- setup            once, on Hyprland: shared audio follows what you pick
 //!
-//! Linux (Hyprland) has everything. On Windows the window, chat and watching others work;
-//! sharing your own screen and app audio there are still to come.
+//! Linux (Hyprland) has everything. On Windows: everything but the shared app's audio (to come).
 
 mod audio;
 mod crypto;
@@ -20,6 +19,8 @@ mod share;
 mod ui;
 mod util;
 mod video;
+#[cfg(target_os = "windows")]
+mod wincapture;
 
 use anyhow::{Result, bail};
 use gstreamer as gst;

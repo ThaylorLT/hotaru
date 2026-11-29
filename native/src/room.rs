@@ -1102,6 +1102,10 @@ async fn start_share(app: &Arc<App>) {
     let since = SystemTime::now();
     let share = match Share::start(app.bitrate_kbps, app.ui.clone()).await {
         Ok(share) => share,
+        Err(e) if e.is::<crate::events::Cancelled>() => {
+            app.ui.event(Event::ShareStopped { reason: crate::events::SHARE_CANCELLED.into() });
+            return;
+        }
         Err(e) => {
             app.ui.event(Event::ShareStopped { reason: format!("could not share: {e:#}") });
             return;

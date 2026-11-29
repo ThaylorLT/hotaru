@@ -34,6 +34,33 @@ pub enum PeerChange {
 /// A decoded video frame, ready to show: RGBA, `width * height * 4` bytes.
 pub type Frame = slint::SharedPixelBuffer<slint::Rgba8Pixel>;
 
+/// `ShareStopped` reason when the picker was closed without picking anything.
+pub const SHARE_CANCELLED: &str = "share cancelled";
+
+/// The error from a share picker that was closed without picking anything.
+#[derive(Debug)]
+pub struct Cancelled;
+
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("nothing was picked")
+    }
+}
+
+impl std::error::Error for Cancelled {}
+
+/// A screen or window that can be shared, as our own picker shows it (Windows: the system has
+/// no share dialog of its own).
+#[derive(Clone)]
+pub struct Source {
+    pub title: String,
+    /// smaller text under the title: the app, the size
+    pub detail: String,
+    /// the app's icon, when it has one
+    pub icon: Option<Frame>,
+    pub screen: bool,
+}
+
 pub enum Event {
     /// general information ("[room] …" / "[media] …" lines in the terminal)
     Info(&'static str, String),
@@ -54,6 +81,9 @@ pub enum Event {
     Audio(String),
     /// which app's sound goes with the share? (when the picker couldn't tell)
     AskAudioApp { apps: Vec<String>, reply: oneshot::Sender<Option<String>> },
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))] // only Windows has its own picker
+    /// what to share? (our own picker; the answer is an index into `sources`, None = cancelled)
+    PickSource { sources: Vec<Source>, reply: oneshot::Sender<Option<usize>> },
     /// the room is over: we left, or the server connection dropped
     Closed { reason: String },
 }
@@ -89,20 +119,43 @@ pub fn hhmm(ts_ms: i64) -> String {
 /// The terminal: one line per event, as `telinha join` has always printed them.
 #[derive(Default)]
 pub struct Terminal {
-    /// the audio question waiting for the next line typed
-    pending_answer: Mutex<Option<(Vec<String>, oneshot::Sender<Option<String>>)>>,
+    /// the question waiting for the next line typed (gets that line)
+    pending_answer: Mutex<Option<Box<dyn FnOnce(&str) + Send>>>,
 }
 
 impl Terminal {
     /// If a question is waiting, this line answers it (returns true).
     pub fn answer(&self, line: &str) -> bool {
-        let Some((apps, reply)) = self.pending_answer.lock().unwrap().take() else { return false };
-        let choice = line.trim().parse::<usize>().ok().and_then(|n| apps.get(n.checked_sub(1)?).cloned());
-        if choice.is_none() {
-            println!("[media] no audio");
-        }
-        let _ = reply.send(choice);
+        let Some(answer) = self.pending_answer.lock().unwrap().take() else { return false };
+        answer(line);
         true
+    }
+
+    /// List the choices, numbered from 1; the next line typed picks one (`answer(index)` is
+    /// sent back), anything else sends None.
+    fn ask<T: Send + 'static>(
+        &self,
+        question: &str,
+        choices: &[String],
+        none: &str,
+        reply: oneshot::Sender<Option<T>>,
+        answer: impl FnOnce(usize) -> Option<T> + Send + 'static,
+    ) {
+        println!("[media] {question}");
+        for (i, c) in choices.iter().enumerate() {
+            println!("  {}) {c}", i + 1);
+        }
+        println!("  Enter) {none}");
+        let _ = std::io::stdout().flush();
+        let count = choices.len();
+        let none = none.to_string();
+        *self.pending_answer.lock().unwrap() = Some(Box::new(move |line: &str| {
+            let choice = line.trim().parse::<usize>().ok().and_then(|n| n.checked_sub(1)).filter(|&i| i < count).and_then(answer);
+            if choice.is_none() {
+                println!("[media] {none}");
+            }
+            let _ = reply.send(choice);
+        }));
     }
 }
 
@@ -137,15 +190,37 @@ impl Frontend for Terminal {
             Event::ShareStopped { reason } => println!("[media] {reason}"),
             Event::Audio(text) => println!("[media] {text}"),
             Event::AskAudioApp { apps, reply } => {
-                println!("[media] which app's sound goes with it?");
-                for (i, a) in apps.iter().enumerate() {
-                    println!("  {}) {a}", i + 1);
-                }
-                println!("  Enter) none");
-                let _ = std::io::stdout().flush();
-                *self.pending_answer.lock().unwrap() = Some((apps, reply));
+                self.ask("which app's sound goes with it?", &apps.clone(), "no audio", reply, move |i| apps.get(i).cloned());
+            }
+            Event::PickSource { sources, reply } => {
+                let choices: Vec<String> = sources
+                    .iter()
+                    .map(|s| if s.detail.is_empty() { s.title.clone() } else { format!("{}  ({})", s.title, s.detail) })
+                    .collect();
+                self.ask("share what?", &choices, "cancelled", reply, Some);
             }
             Event::Closed { reason } => println!("[room] {reason}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_questions_take_the_next_line() {
+        let t = Terminal::default();
+        let (reply, answer) = oneshot::channel();
+        t.event(Event::AskAudioApp { apps: vec!["Firefox".into(), "Steam".into()], reply });
+        assert!(t.answer("2"));
+        assert_eq!(answer.blocking_recv().unwrap(), Some("Steam".into()));
+        assert!(!t.answer("chat again")); // nothing waiting anymore
+
+        let (reply, answer) = oneshot::channel();
+        let source = |title: &str| Source { title: title.into(), detail: String::new(), icon: None, screen: false };
+        t.event(Event::PickSource { sources: vec![source("Screen 1"), source("Notepad")], reply });
+        assert!(t.answer("3")); // not in the list
+        assert_eq!(answer.blocking_recv().unwrap(), None);
     }
 }

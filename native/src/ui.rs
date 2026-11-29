@@ -21,7 +21,7 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::crypto::Room;
-use crate::events::{ChatMsg, Command, Event, Frame, Frontend, PeerChange, hhmm};
+use crate::events::{ChatMsg, Command, Event, Frame, Frontend, PeerChange, SHARE_CANCELLED, hhmm};
 use crate::room::{DEFAULT_BITRATE_KBPS, Options, run, truncate};
 
 slint::include_modules!();
@@ -144,6 +144,10 @@ pub fn run_window() -> Result<()> {
     ui.on_audio_chosen({
         let view = view.clone();
         move |i| view.borrow_mut().answer_audio(i)
+    });
+    ui.on_source_chosen({
+        let view = view.clone();
+        move |i| view.borrow_mut().answer_source(i)
     });
     ui.window().on_close_requested({
         let view = view.clone();
@@ -272,6 +276,7 @@ struct View {
     share_description: String,
     audio_status: String,
     audio_question: Option<(Vec<String>, oneshot::Sender<Option<String>>)>,
+    source_question: Option<oneshot::Sender<Option<usize>>>,
     clipboard: Option<arboard::Clipboard>,
     /// the tile shown over the whole display, if any
     fullscreen_id: Option<String>,
@@ -297,6 +302,7 @@ impl View {
             share_description: String::new(),
             audio_status: String::new(),
             audio_question: None,
+            source_question: None,
             clipboard: None,
             fullscreen_id: None,
             save_timer: slint::Timer::default(),
@@ -419,7 +425,7 @@ impl View {
                     self.audio_status.clear();
                 }
                 // "stopped sharing" is what you just did; anything else is worth a line
-                if reason != "stopped sharing" {
+                if reason != "stopped sharing" && reason != SHARE_CANCELLED {
                     eprintln!("[share] {reason}");
                     self.system(&upper_first(&reason));
                 }
@@ -435,16 +441,42 @@ impl View {
                 ui.set_asking_audio(true);
                 self.audio_question = Some((apps, reply));
             }
+            Event::PickSource { sources, reply } => {
+                let rows: Vec<ShareSource> = sources
+                    .into_iter()
+                    .map(|s| ShareSource {
+                        title: s.title.into(),
+                        detail: s.detail.into(),
+                        has_icon: s.icon.is_some(),
+                        icon: s.icon.map(slint::Image::from_rgba8).unwrap_or_default(),
+                        screen: s.screen,
+                    })
+                    .collect();
+                ui.set_share_sources(ModelRc::new(VecModel::from(rows)));
+                ui.set_picking_source(true);
+                self.source_question = Some(reply);
+            }
             Event::Closed { reason } => {
                 self.fullscreen(None);
                 self.commands = None;
                 ui.set_joining(false);
                 ui.set_asking_audio(false);
+                ui.set_picking_source(false);
+                self.source_question = None;
                 ui.set_in_room(false);
                 if reason != "left" {
                     ui.set_join_error(upper_first(&reason).into());
                 }
             }
+        }
+    }
+
+    fn answer_source(&mut self, i: i32) {
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_picking_source(false);
+        }
+        if let Some(reply) = self.source_question.take() {
+            let _ = reply.send(usize::try_from(i).ok());
         }
     }
 

@@ -4,7 +4,8 @@
 //! Opus are handed to every peer's connection (`add_outputs`).
 //!
 //! Video: same path as `capture-test`. PipeWire hands over GPU buffers, OpenGL converts them to
-//! NV12, NVENC encodes. Frames above 60 fps, and frames OpenGL couldn't upload (see
+//! NV12, NVENC encodes. On Windows: our own picker (wincapture.rs), Windows Graphics Capture,
+//! D3D11 converts to NV12 on the GPU, the GPU's encoder (Quick Sync, NVENC, AMF) encodes. Frames above 60 fps, and frames OpenGL couldn't upload (see
 //! `filter_frames`), are dropped before any work is done on them.
 //! Browsers only all agree on H.264 "constrained baseline" (Firefox's decoder needs it).
 //!
@@ -30,7 +31,7 @@ use crate::events::{Event, Frontend};
 use crate::picker::{Hypr, Target, parent_from_proc, wanted};
 use crate::pwcapture;
 use crate::util::set_if_supported;
-use crate::video::{Portal, configure_encoder, open_portal, pick_encoder};
+use crate::video::{Portal, configure_encoder, pick_encoder, takes_gpu_frames, webrtc_profile};
 
 pub const MAX_FPS: u64 = 60;
 pub const AUDIO_BITRATE: u32 = 256_000; // same as the website's stereo Opus
@@ -62,14 +63,28 @@ impl Share {
     pub async fn start(bitrate_kbps: u32, ui: Arc<dyn Frontend>) -> Result<Share> {
         let fake = std::env::var_os("TELINHA_FAKE_SCREEN").is_some();
         let encoder_name = pick_encoder(std::env::var("TELINHA_ENCODER").ok().as_deref())?;
-        let gpu_encoder = encoder_name.starts_with("nv");
+        let gpu_encoder = takes_gpu_frames(&encoder_name);
 
         let (portal, source, size) = if fake {
             let src = "videotestsrc name=src is-live=true pattern=ball ! video/x-raw,width=1280,height=720,framerate=30/1 \
                        ! videoconvert ! video/x-raw,format=(string)NV12";
             (None, src.to_string(), Some((1280, 720)))
+        } else if cfg!(target_os = "windows") {
+            #[cfg(target_os = "windows")]
+            {
+                let picked = crate::wincapture::pick(&ui).await?;
+                // D3D11 textures → NV12 on the GPU; a CPU encoder gets them copied out
+                let to_encoder = if gpu_encoder { "" } else { " ! d3d11download ! videoconvert" };
+                let src = format!(
+                    "{} ! capsfilter name=rate ! d3d11convert ! video/x-raw(memory:D3D11Memory),format=(string)NV12{to_encoder}",
+                    picked.element()
+                );
+                (None, src, picked.size)
+            }
+            #[cfg(not(target_os = "windows"))]
+            unreachable!()
         } else {
-            let p = open_portal().await.context("screen-share portal failed")?;
+            let p = crate::video::open_portal().await.context("screen-share portal failed")?;
             // see video.rs: GPU buffers → OpenGL NV12 (this also hands PipeWire its buffer back)
             let to_encoder = if gpu_encoder { "" } else { " ! gldownload ! videoconvert" };
             let src = format!(
@@ -80,10 +95,11 @@ impl Share {
             (Some(p), src, size)
         };
 
+        let profile = webrtc_profile(&encoder_name);
         let pcm = "audio/x-raw,format=(string)F32LE,rate=(int)48000,channels=(int)2,layout=(string)interleaved";
         let description = format!(
             "{source} ! queue max-size-buffers=2 leaky=downstream ! {encoder_name} name=enc \
-             ! video/x-h264,profile=(string)constrained-baseline ! h264parse config-interval=-1 \
+             ! video/x-h264,profile=(string){profile} ! h264parse config-interval=-1 \
              ! video/x-h264,stream-format=(string)byte-stream,alignment=(string)au \
              ! appsink name=out sync=false max-buffers=8 drop=true \
              audiotestsrc name=silence wave=silence is-live=true samplesperbuffer=960 ! {pcm} \
@@ -98,7 +114,11 @@ impl Share {
         let encoder = pipeline.by_name("enc").context("encoder missing")?;
         configure_encoder(&encoder, &encoder_name, bitrate_kbps);
         if !fake {
-            filter_frames(&pipeline.by_name("src").context("capture source missing")?);
+            let src = pipeline.by_name("src").context("capture source missing")?;
+            if let Some(rate) = pipeline.by_name("rate") {
+                ask_for_max_fps(&src, &rate);
+            }
+            filter_frames(&src);
         }
 
         let mixer = pipeline.by_name("mix").context("audio mixer missing")?;
@@ -404,6 +424,18 @@ fn filter_frames(src: &gst::Element) {
             }
         }
     });
+}
+
+/// Windows' capture delivers a steady frame rate that defaults to 30: ask for MAX_FPS when it
+/// can do that.
+fn ask_for_max_fps(src: &gst::Element, rate: &gst::Element) {
+    let Ok(want) = format!("video/x-raw(memory:D3D11Memory),framerate=(fraction){MAX_FPS}/1").parse::<gst::Caps>() else { return };
+    let possible = src.static_pad("src").is_some_and(|pad| pad.query_caps(None).can_intersect(&want));
+    if possible {
+        rate.set_property("caps", &want);
+    } else {
+        eprintln!("[share] the capture can't do {MAX_FPS} fps here, using its default");
+    }
 }
 
 /// Counts frames dropped for one reason, and says so in the terminal now and then.
