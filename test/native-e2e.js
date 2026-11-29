@@ -200,6 +200,12 @@ function startNative(link, name) {
       const v = await until(() => playing(p), 20000);
       check(`browser ${who}: plays Nativo's screen${v ? ` (${v.w}x${v.h})` : ''}`, !!v, `${JSON.stringify(await nativeVideo(p))} ${await inbound(p)}`);
     }
+    // picture and sound in one tile: its mute button and slider control what you hear
+    const nativeTiles = (p) => p.evaluate(() => [...document.querySelectorAll('.tile')]
+      .filter((t) => t.querySelector('.label')?.textContent === 'Nativo')
+      .map((t) => { const s = t.querySelector('video')?.srcObject; return { video: s?.getVideoTracks().length ?? 0, audio: s?.getAudioTracks().length ?? 0 }; }));
+    const oneTile = await until(async () => { const t = await nativeTiles(a); return t.length === 1 && t[0].video === 1 && t[0].audio === 1 ? t : null; });
+    check('browser Lucas: Nativo\'s picture and sound in one tile (so mute works)', !!oneTile, JSON.stringify(await nativeTiles(a)));
     check('browsers: system message "Nativo started sharing"', !!(await until(async () => (await sys(a)).some((t) => t.includes('Nativo started sharing')))));
     const silent = await audioBytesPerPacket(a);
     check(`browser Lucas: receives Nativo's audio track (silent: ${silent} bytes/packet)`, silent > 0 && silent < 30);

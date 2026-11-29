@@ -14,6 +14,9 @@ export global Theme {
     out property <color> dim: dark ? #8b8e96 : #696b72;
     out property <color> accent: dark ? #3d74c9 : #2f6bc4;
     out property <color> accent-hover: dark ? #4682dc : #2a5fae;
+    // for buttons that end something (Stop sharing)
+    out property <color> danger: dark ? #c24141 : #c23a3a;
+    out property <color> danger-hover: dark ? #d64d4d : #a93131;
     out property <color> field: dark ? #18191c : #ffffff;
     out property <color> stage: dark ? #141518 : #d7d7dc;
     out property <color> name: dark ? #7aa7e8 : #2a5ca8;
@@ -86,17 +89,21 @@ component RowIcon inherits VerticalLayout {
 component Btn inherits Rectangle {
     in property <string> text;
     in property <bool> primary;
+    in property <bool> danger; // red: ends something
     in property <bool> enabled: true;
     callback clicked();
     height: 26px;
     border-width: 1px;
     border-radius: 2px;
-    border-color: primary ? Theme.accent : Theme.line;
-    background: !enabled ? Theme.panel2 : primary ? (ta.has-hover ? Theme.accent-hover : Theme.accent) : (ta.has-hover ? Theme.hover : Theme.panel2);
+    border-color: danger ? Theme.danger : primary ? Theme.accent : Theme.line;
+    background: !enabled ? Theme.panel2
+        : danger ? (ta.has-hover ? Theme.danger-hover : Theme.danger)
+        : primary ? (ta.has-hover ? Theme.accent-hover : Theme.accent)
+        : (ta.has-hover ? Theme.hover : Theme.panel2);
     opacity: enabled ? 1 : 0.6;
     Text {
         text: root.text;
-        color: primary ? #fff : Theme.text;
+        color: primary || danger ? #fff : Theme.text;
         font-size: Theme.font;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -699,6 +706,7 @@ export component MainWindow inherits Window {
                         }
                         if root.sharing: Btn {
                             text: "Stop sharing";
+                            danger: true;
                             clicked => { root.stop(); }
                         }
                         Btn {

@@ -8,14 +8,14 @@
   :root, [data-theme="dark"] {
     color-scheme: dark;
     --bg: #1f2023; --panel: #26272b; --panel2: #2e2f34; --hover: #383a40; --line: #393a40;
-    --text: #d9dadd; --dim: #8b8e96; --accent: #3d74c9; --accent-hover: #4682dc;
+    --text: #d9dadd; --dim: #8b8e96; --accent: #3d74c9; --accent-hover: #4682dc; --danger: #c24141; --danger-hover: #d64d4d;
     --field: #18191c; --stage: #141518; --name: #7aa7e8; --name-me: #7fcf9f;
     --ok: #4caf6a; --warn: #d6a035; --bad: #d0533f;
   }
   [data-theme="light"] {
     color-scheme: light;
     --bg: #f4f4f5; --panel: #e8e8ea; --panel2: #dcdce0; --hover: #d2d2d7; --line: #c5c5cb;
-    --text: #1f2024; --dim: #696b72; --accent: #2f6bc4; --accent-hover: #2a5fae;
+    --text: #1f2024; --dim: #696b72; --accent: #2f6bc4; --accent-hover: #2a5fae; --danger: #c23a3a; --danger-hover: #a93131;
     --field: #ffffff; --stage: #d7d7dc; --name: #2a5ca8; --name-me: #23824c;
     --ok: #2f9a52; --warn: #b8821c; --bad: #c0412d;
   }
@@ -28,6 +28,8 @@
   button:hover { background: var(--hover); }
   button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
   button.primary:hover { background: var(--accent-hover); }
+  button.danger { background: var(--danger); border-color: var(--danger); color: #fff; }
+  button.danger:hover { background: var(--danger-hover); }
   .icon-btn { display: inline-flex; background: none; border: none; padding: 2px; color: var(--dim); }
   .icon-btn:hover { background: none; color: var(--text); }
   input { background: var(--field); border: 1px solid var(--line); border-radius: 2px; padding: 5px 8px; outline: none; }
@@ -163,7 +165,7 @@
     <div id="members"></div>
     <div id="controls">
       <button id="shareBtn" class="primary">Share screen</button>
-      <button id="stopBtn" style="display:none">Stop sharing</button>
+      <button id="stopBtn" class="danger" style="display:none">Stop sharing</button>
       <button id="copyBtn">Copy room link</button>
     </div>
   </aside>
