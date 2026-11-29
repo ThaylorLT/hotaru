@@ -10,6 +10,71 @@ pub fn user_name() -> Option<String> {
     ["USER", "USERNAME"].iter().find_map(|k| std::env::var(k).ok()).filter(|n| !n.is_empty())
 }
 
+/// The folder next to telinha.exe that holds the GStreamer plugins we ship (Windows packages).
+pub const BUNDLED_PLUGINS: &str = "gstreamer-plugins";
+
+/// In a package, use the GStreamer that ships next to telinha.exe, never one installed on the PC
+/// (its DLLs already win, being next to the exe; this does the same for the plugins). Without that
+/// folder (`cargo run`), the installed GStreamer is used as before. Returns whether it's bundled.
+///
+/// Must run before gst::init and before any other thread starts (it sets environment variables).
+pub fn use_bundled_gstreamer() -> bool {
+    let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|d| d.to_path_buf())) else { return false };
+    let plugins = dir.join(BUNDLED_PLUGINS);
+    if !plugins.is_dir() {
+        return false;
+    }
+    // where GStreamer keeps its list of plugins: ours, apart from any installed GStreamer's
+    let registry = std::env::var_os("LOCALAPPDATA")
+        .map(|d| std::path::PathBuf::from(d).join("telinha"))
+        .unwrap_or_else(|| dir.clone());
+    let _ = std::fs::create_dir_all(&registry);
+    // SAFETY: called first thing in main, while this is the only thread.
+    unsafe {
+        std::env::set_var("GST_PLUGIN_SYSTEM_PATH_1_0", &plugins);
+        std::env::set_var("GST_PLUGIN_SYSTEM_PATH", &plugins);
+        std::env::remove_var("GST_PLUGIN_PATH_1_0");
+        std::env::remove_var("GST_PLUGIN_PATH");
+        std::env::set_var("GST_REGISTRY_1_0", registry.join("gstreamer-registry.bin"));
+        // scan plugins in this process: no separate gst-plugin-scanner.exe to ship
+        std::env::set_var("GST_REGISTRY_FORK", "no");
+    }
+    true
+}
+
+/// `telinha selftest`: is every GStreamer element we use there? Packaging runs this on the
+/// finished folder to prove it works without GStreamer installed.
+pub fn selftest() -> anyhow::Result<()> {
+    const NEEDED: &[&str] = &[
+        // connections
+        "webrtcbin", "nicesrc", "nicesink", "dtlssrtpenc", "dtlssrtpdec", "srtpenc", "srtpdec", "sctpenc", "sctpdec",
+        "rtpbin", "rtpfunnel", "rtph264pay", "rtpopuspay", "rtph264depay", "rtpvp8depay", "rtpopusdepay",
+        // sending
+        "appsrc", "appsink", "queue", "capsfilter", "h264parse", "opusenc", "audiomixer", "audiotestsrc",
+        "videotestsrc", "audioconvert", "audioresample", "videoconvert", "x264enc",
+        // receiving
+        "decodebin", "typefind", "opusdec", "vp8dec", "avdec_h264", "volume", "autoaudiosink",
+    ];
+    #[cfg(target_os = "windows")]
+    const PLATFORM: &[&str] = &["d3d11screencapturesrc", "d3d11convert", "d3d11download", "wasapi2src", "wasapi2sink"];
+    #[cfg(not(target_os = "windows"))]
+    const PLATFORM: &[&str] = &["pipewiresrc", "glupload", "glcolorconvert", "pulsesink"];
+    // GPU encoders only show up when that GPU is there: listed, not required
+    const GPU: &[&str] = &["nvd3d11h264enc", "nvautogpuh264enc", "nvh264enc", "qsvh264enc", "amfh264enc", "mfh264enc"];
+
+    gst::init()?;
+    let missing: Vec<&str> = NEEDED.iter().chain(PLATFORM).copied().filter(|e| gst::ElementFactory::find(e).is_none()).collect();
+    let gpu: Vec<&str> = GPU.iter().copied().filter(|e| gst::ElementFactory::find(e).is_some()).collect();
+    println!("{}", gst::version_string());
+    println!("GPU encoders here: {}", if gpu.is_empty() { "none (x264 on the CPU)".to_string() } else { gpu.join(", ") });
+    if missing.is_empty() {
+        println!("selftest ok: all {} elements found", NEEDED.len() + PLATFORM.len());
+        Ok(())
+    } else {
+        anyhow::bail!("missing GStreamer elements: {}", missing.join(", "))
+    }
+}
+
 static BASE_TIME: OnceLock<gst::ClockTime> = OnceLock::new();
 
 /// All our pipelines (one per peer, one for what we share) run on the same clock from the same
