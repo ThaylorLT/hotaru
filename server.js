@@ -1,4 +1,4 @@
-// Telinha — tiny self-hosted P2P screen share for friends.
+// Hotaru — tiny self-hosted P2P screen share for friends.
 // The server only relays connection setup (signaling). Video/audio go peer-to-peer.
 const http = require('http');
 const fs = require('fs');
@@ -110,4 +110,4 @@ wss.on('connection', (ws) => {
   });
 });
 
-server.listen(PORT, () => console.log(`Telinha on http://localhost:${PORT}`));
+server.listen(PORT, () => console.log(`Hotaru on http://localhost:${PORT}`));

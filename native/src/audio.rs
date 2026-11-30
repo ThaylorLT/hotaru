@@ -40,7 +40,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options> {
                 Some("gst") => opts.native = false,
                 _ => bail!("--backend must be native or gst"),
             },
-            other => bail!("unknown option {other}\nusage: telinha {USAGE}"),
+            other => bail!("unknown option {other}\nusage: hotaru {USAGE}"),
         }
     }
     Ok(opts)
@@ -177,7 +177,7 @@ pub async fn audio_test(args: impl Iterator<Item = String>) -> Result<()> {
             // target-object links our capture to that app's output only. The app stays connected
             // to your speakers as well, so you keep hearing it normally.
             println!("Backend: GStreamer pipewiresrc");
-            format!("pipewiresrc name=src target-object={serial} client-name=telinha")
+            format!("pipewiresrc name=src target-object={serial} client-name=hotaru")
         }
     };
 
@@ -309,7 +309,7 @@ fn run(pipeline: &gst::Pipeline, meter: &Meter, save: Option<&str>) -> Result<()
                 warned = true;
                 println!(
                     "\nNo audio data is arriving. If the app is playing, PipeWire didn't link the capture to it.\n\
-                     While this runs, open another terminal, run `pw-link -l | grep -i -A2 telinha` and send me the output."
+                     While this runs, open another terminal, run `pw-link -l | grep -i -A2 hotaru` and send me the output."
                 );
             }
             (last_tick, last_packets) = (Instant::now(), packets);

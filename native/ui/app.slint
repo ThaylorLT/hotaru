@@ -1,25 +1,28 @@
-// Telinha's window: the same layout and colors as the website (index.html), Ripcord-style.
+// Hotaru's window: the same layout and colors as the website (index.html), Ripcord-style.
 // ui.rs fills the models and answers the callbacks.
 
 import { ScrollView, Palette } from "std-widgets.slint";
 
 export global Theme {
     in-out property <bool> dark: true;
-    out property <color> bg: dark ? #1f2023 : #f4f4f5;
-    out property <color> panel: dark ? #26272b : #e8e8ea;
-    out property <color> panel2: dark ? #2e2f34 : #dcdce0;
-    out property <color> hover: dark ? #383a40 : #d2d2d7;
-    out property <color> line: dark ? #393a40 : #c5c5cb;
-    out property <color> text: dark ? #d9dadd : #1f2024;
-    out property <color> dim: dark ? #8b8e96 : #696b72;
-    out property <color> accent: dark ? #3d74c9 : #2f6bc4;
-    out property <color> accent-hover: dark ? #4682dc : #2a5fae;
-    // for buttons that end something (Stop sharing)
-    out property <color> danger: dark ? #c24141 : #c23a3a;
-    out property <color> danger-hover: dark ? #d64d4d : #a93131;
-    out property <color> field: dark ? #18191c : #ffffff;
-    out property <color> stage: dark ? #141518 : #d7d7dc;
-    out property <color> name: dark ? #7aa7e8 : #2a5ca8;
+    // neutral black/grey, no blue in it
+    out property <color> bg: dark ? #1b1b1b : #f4f4f4;
+    out property <color> panel: dark ? #222222 : #e9e9e9;
+    out property <color> panel2: dark ? #2a2a2a : #dddddd;
+    out property <color> hover: dark ? #343434 : #d2d2d2;
+    out property <color> line: dark ? #363636 : #c6c6c6;
+    out property <color> text: dark ? #dcdcdc : #1f1f1f;
+    out property <color> dim: dark ? #8e8e8e : #6b6b6b;
+    // the firefly's yellow; text on it is dark (on-accent)
+    out property <color> accent: dark ? #f2b631 : #e0a21a;
+    out property <color> accent-hover: dark ? #ffc54a : #f0b030;
+    out property <color> on-accent: #1b1b1b;
+    // for buttons that end something (Stop sharing): red outline and red text
+    out property <color> danger: dark ? #e05252 : #c23a3a;
+    out property <color> danger-hover: dark ? #e0525226 : #c23a3a1f;
+    out property <color> field: dark ? #151515 : #ffffff;
+    out property <color> stage: dark ? #111111 : #d8d8d8;
+    out property <color> name: dark ? #e8c160 : #96680a;
     out property <color> name-me: dark ? #7fcf9f : #23824c;
     out property <color> ok: dark ? #4caf6a : #2f9a52;
     out property <color> warn: dark ? #d6a035 : #b8821c;
@@ -97,13 +100,13 @@ component Btn inherits Rectangle {
     border-radius: 2px;
     border-color: danger ? Theme.danger : primary ? Theme.accent : Theme.line;
     background: !enabled ? Theme.panel2
-        : danger ? (ta.has-hover ? Theme.danger-hover : Theme.danger)
+        : danger ? (ta.has-hover ? Theme.danger-hover : transparent)
         : primary ? (ta.has-hover ? Theme.accent-hover : Theme.accent)
         : (ta.has-hover ? Theme.hover : Theme.panel2);
     opacity: enabled ? 1 : 0.6;
     Text {
         text: root.text;
-        color: primary || danger ? #fff : Theme.text;
+        color: danger ? Theme.danger : primary ? Theme.on-accent : Theme.text;
         font-size: Theme.font;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -210,7 +213,7 @@ component Field inherits Rectangle {
         font-size: Theme.font;
         vertical-alignment: center;
         selection-background-color: Theme.accent;
-        selection-foreground-color: #fff;
+        selection-foreground-color: Theme.on-accent;
         accepted => { root.accepted(self.text); }
         edited => { root.edited(self.text); }
     }
@@ -248,13 +251,12 @@ component JoinView inherits Rectangle {
                             padding-right: 6px;
                             spacing: 6px;
                             alignment: stretch;
-                            RowIcon {
-                                source: @image-url("icons/screen.svg");
-                                size: 16px;
-                                tint: Theme.accent;
+                            VerticalLayout {
+                                alignment: center;
+                                Image { source: @image-url("icons/hotaru-mark.png"); width: 20px; height: 20px; }
                             }
                             Text {
-                                text: "Telinha";
+                                text: "hotaru";
                                 font-weight: 600;
                                 color: Theme.text;
                                 font-size: Theme.font;
@@ -545,9 +547,57 @@ component SourceRow inherits Rectangle {
     }
 }
 
+// a caption button: minimize, maximize/restore, close (red on hover, like Windows)
+component CaptionButton inherits Rectangle {
+    in property <string> kind; // min, max, restore, close
+    callback clicked();
+    width: 46px;
+    background: ta.has-hover ? (kind == "close" ? #c42b1c : Theme.hover) : transparent;
+    property <brush> ink: ta.has-hover && kind == "close" ? #ffffff : Theme.dim;
+    if kind == "min": Path { width: 10px; height: 10px; commands: "M 0 5 L 10 5"; stroke: root.ink; stroke-width: 1px; viewbox-width: 10; viewbox-height: 10; }
+    if kind == "max": Path { width: 10px; height: 10px; commands: "M 0.5 0.5 L 9.5 0.5 L 9.5 9.5 L 0.5 9.5 Z"; stroke: root.ink; stroke-width: 1px; viewbox-width: 10; viewbox-height: 10; }
+    if kind == "restore": Path { width: 10px; height: 10px; commands: "M 0.5 2.5 L 7.5 2.5 L 7.5 9.5 L 0.5 9.5 Z M 2.5 2.5 L 2.5 0.5 L 9.5 0.5 L 9.5 7.5 L 7.5 7.5"; stroke: root.ink; stroke-width: 1px; viewbox-width: 10; viewbox-height: 10; }
+    if kind == "close": Path { width: 10px; height: 10px; commands: "M 0 0 L 10 10 M 10 0 L 0 10"; stroke: root.ink; stroke-width: 1px; viewbox-width: 10; viewbox-height: 10; }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+// the window's title bar (Windows): the app's colors, its name in the middle, greyish
+component TitleBar inherits Rectangle {
+    in property <string> text;
+    in property <bool> is-maximized;
+    callback drag();
+    callback minimize();
+    callback maximize();
+    callback close();
+    height: 30px;
+    background: Theme.stage;
+    TouchArea {
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left { root.drag(); }
+        }
+    }
+    Text {
+        text: root.text;
+        color: Theme.dim;
+        font-size: 12px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        width: parent.width - 3 * 46px * 2;
+        x: (parent.width - self.width) / 2;
+        overflow: elide;
+    }
+    HorizontalLayout {
+        alignment: end;
+        CaptionButton { kind: "min"; clicked => { root.minimize(); } }
+        CaptionButton { kind: root.is-maximized ? "restore" : "max"; clicked => { root.maximize(); } }
+        CaptionButton { kind: "close"; clicked => { root.close(); } }
+    }
+}
+
 export component MainWindow inherits Window {
-    title: in-room ? "Telinha — " + room-label : "Telinha";
-    icon: @image-url("icons/screen.svg");
+    title: in-room ? "hotaru — " + room-label : "hotaru";
+    icon: @image-url("icons/hotaru.png");
     preferred-width: 1100px;
     preferred-height: 720px;
     min-width: 640px;
@@ -627,6 +677,22 @@ export component MainWindow inherits Window {
     init => {
         Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light;
     }
+
+    // Windows: no system frame; our own title bar (like Discord's) and resize edges
+    in property <bool> custom-frame;
+    in property <bool> is-maximized;
+    callback drag-window();
+    callback minimize();
+    callback toggle-maximize();
+    callback close-window();
+    callback resize-window(string); // n, s, e, w, ne, nw, se, sw
+    no-frame: custom-frame;
+    property <length> bar: custom-frame && !fullscreen ? 30px : 0px;
+
+    content := Rectangle {
+    y: root.bar;
+    width: root.width;
+    height: root.height - root.bar;
 
     JoinView {
         visible: !root.in-room;
@@ -953,12 +1019,36 @@ export component MainWindow inherits Window {
                     clicked => { root.audio-chosen(-1); }
                 }
                 Text {
-                    text: "Tip: run `telinha setup` once (Hyprland) and the sound follows what you pick.";
+                    text: "Tip: run `hotaru setup` once (Hyprland) and the sound follows what you pick.";
                     color: Theme.dim;
                     font-size: 12px;
                     wrap: word-wrap;
                 }
             }
         }
+    }
+    }
+
+    if root.bar > 0: TitleBar {
+        y: 0;
+        width: root.width;
+        text: root.title;
+        is-maximized: root.is-maximized;
+        drag => { root.drag-window(); }
+        minimize => { root.minimize(); }
+        maximize => { root.toggle-maximize(); }
+        close => { root.close-window(); }
+    }
+    if root.custom-frame && !root.is-maximized && !root.fullscreen: Rectangle {
+        // invisible grips along the edges (the frameless window has none of its own)
+        property <length> g: 5px;
+        TouchArea { x: g; y: 0; width: parent.width - 2 * g; height: g; mouse-cursor: ns-resize; pointer-event(e) => { if e.kind == PointerEventKind.down { root.resize-window("n"); } } }
+        TouchArea { x: g; y: parent.height - g; width: parent.width - 2 * g; height: g; mouse-cursor: ns-resize; pointer-event(e) => { if e.kind == PointerEventKind.down { root.resize-window("s"); } } }
+        TouchArea { x: 0; y: g; width: g; height: parent.height - 2 * g; mouse-cursor: ew-resize; pointer-event(e) => { if e.kind == PointerEventKind.down { root.resize-window("w"); } } }
+        TouchArea { x: parent.width - g; y: g; width: g; height: parent.height - 2 * g; mouse-cursor: ew-resize; pointer-event(e) => { if e.kind == PointerEventKind.down { root.resize-window("e"); } } }
+        TouchArea { x: 0; y: 0; width: g; height: g; mouse-cursor: nwse-resize; pointer-event(e) => { if e.kind == PointerEventKind.down { root.resize-window("nw"); } } }
+        TouchArea { x: parent.width - g; y: parent.height - g; width: g; height: g; mouse-cursor: nwse-resize; pointer-event(e) => { if e.kind == PointerEventKind.down { root.resize-window("se"); } } }
+        TouchArea { x: parent.width - g; y: 0; width: g; height: g; mouse-cursor: nesw-resize; pointer-event(e) => { if e.kind == PointerEventKind.down { root.resize-window("ne"); } } }
+        TouchArea { x: 0; y: parent.height - g; width: g; height: g; mouse-cursor: nesw-resize; pointer-event(e) => { if e.kind == PointerEventKind.down { root.resize-window("sw"); } } }
     }
 }

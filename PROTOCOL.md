@@ -1,4 +1,4 @@
-# Telinha protocol (v1)
+# Hotaru protocol (v1)
 
 Every client (browser, and later the native Rust app) must follow this exactly to interoperate.
 
@@ -15,7 +15,8 @@ https://<host>/#<label>.<secret>
 
 ## Key derivation
 
-HKDF-SHA256 with `ikm = UTF-8(frag)`, `salt = UTF-8("telinha-v1")`:
+HKDF-SHA256 with `ikm = UTF-8(frag)`, `salt = UTF-8("telinha-v1")` (Telinha was the app's first
+name; the salt keeps it so existing links and older versions keep working):
 
 | Output | `info` | Length |
 |---|---|---|

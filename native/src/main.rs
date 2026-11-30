@@ -1,4 +1,4 @@
-//! Telinha native client.
+//! Hotaru native client.
 //!
 //!   cargo run --release                     the app window (step 4d)
 //!   cargo run --release -- capture-test …   screen capture + GPU encoding (step 4a)
@@ -17,6 +17,7 @@ mod crypto;
 mod events;
 mod incoming;
 mod picker;
+mod titlebar;
 mod pwcapture;
 mod room;
 mod share;
@@ -41,7 +42,7 @@ fn main() -> Result<()> {
         let result = gst::init().map_err(Into::into).and_then(|_| ui::run_window());
         #[cfg(all(target_os = "windows", feature = "packaged"))]
         if let Err(e) = &result {
-            error_box(&format!("Telinha couldn't start:\n\n{e:#}"));
+            error_box(&format!("hotaru couldn't start:\n\n{e:#}"));
         }
         return result;
     }
@@ -57,7 +58,7 @@ fn main() -> Result<()> {
             Some("join") => room::join(args).await,
             Some("setup") => picker::setup(),
             _ => bail!(
-                "usage:\n  telinha               (the app window)\n  telinha {}\n  telinha setup\n  telinha selftest\n  telinha {}\n  telinha {}",
+                "usage:\n  hotaru               (the app window)\n  hotaru {}\n  hotaru setup\n  hotaru selftest\n  hotaru {}\n  hotaru {}",
                 room::USAGE,
                 video::USAGE,
                 audio::USAGE
@@ -68,7 +69,7 @@ fn main() -> Result<()> {
 
 /// Packaged Windows builds have no console window of their own (started from the Start menu, a
 /// console would pop up next to the app). Started from a terminal, print there instead.
-/// (Typing into `telinha join` works best from `cargo run`, which has its own console.)
+/// (Typing into `hotaru join` works best from `cargo run`, which has its own console.)
 #[cfg(all(target_os = "windows", feature = "packaged"))]
 fn attach_to_terminal() {
     use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE};
@@ -84,6 +85,6 @@ fn attach_to_terminal() {
 fn error_box(text: &str) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let (text, title) = (wide(text), wide("Telinha"));
+    let (text, title) = (wide(text), wide("hotaru"));
     unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR) };
 }

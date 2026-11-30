@@ -31,6 +31,8 @@ pub const DEFAULT_SERVER: &str = "https://telinha-je2k.onrender.com";
 
 pub fn run_window() -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    #[cfg(target_os = "windows")]
+    crate::titlebar::select_backend()?;
     let ui = MainWindow::new()?;
     let settings = Settings::load();
     ui.global::<Theme>().set_dark(settings.dark);
@@ -159,6 +161,11 @@ pub fn run_window() -> Result<()> {
             view.borrow().command(Command::Leave);
             slint::CloseRequestResponse::HideWindow
         }
+    });
+    #[cfg(target_os = "windows")]
+    crate::titlebar::attach(&ui, {
+        let view = view.clone();
+        move || view.borrow().command(Command::Leave)
     });
 
     ui.run()?;
@@ -698,8 +705,8 @@ fn now_ms() -> i64 {
 }
 
 // ---------------------------------------------------------------------------------------------
-// settings: ~/.config/telinha/settings.json (Windows: %APPDATA%\telinha\settings.json; a
-// portable copy: settings.json next to telinha.exe)
+// settings: ~/.config/hotaru/settings.json (Windows: %APPDATA%\hotaru\settings.json; a
+// portable copy: settings.json next to hotaru.exe)
 
 struct Settings {
     name: String,
@@ -714,18 +721,32 @@ impl Settings {
         if let Some(dir) = crate::util::portable_dir() {
             return Some(dir.join("settings.json"));
         }
-        let base = if cfg!(windows) {
+        Some(Self::config_dir()?.join("hotaru").join("settings.json"))
+    }
+
+    /// Where the app was called Telinha: read once when there are no Hotaru settings yet, so
+    /// nobody loses their name and volumes to the rename.
+    fn old_path() -> Option<std::path::PathBuf> {
+        Some(Self::config_dir()?.join("telinha").join("settings.json"))
+    }
+
+    fn config_dir() -> Option<std::path::PathBuf> {
+        Some(if cfg!(windows) {
             std::path::PathBuf::from(std::env::var_os("APPDATA")?)
         } else {
             std::env::var_os("XDG_CONFIG_HOME")
                 .map(std::path::PathBuf::from)
                 .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))?
-        };
-        Some(base.join("telinha").join("settings.json"))
+        })
     }
 
     fn load() -> Settings {
-        let saved: Value = Self::path()
+        let path = Self::path();
+        let from = match &path {
+            Some(p) if !p.exists() && crate::util::portable_dir().is_none() => Self::old_path(),
+            _ => path,
+        };
+        let saved: Value = from
             .and_then(|p| std::fs::read_to_string(p).ok())
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or(Value::Null);

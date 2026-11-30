@@ -1,4 +1,4 @@
-//! A Telinha room, for the native app: connection, chat, screens (shown by the window or the
+//! A Hotaru room, for the native app: connection, chat, screens (shown by the window or the
 //! terminal through events.rs: nothing here prints).
 //!
 //! Speaks PROTOCOL.md, exactly like the website: encrypted signaling through the server's
@@ -8,7 +8,7 @@
 //!   cargo run --release -- join "https://…onrender.com/#room.secret" --name Lucas
 //! In the terminal: type a line + Enter to chat, /share to share your screen, /switch to share
 //! something else, /stop to stop,
-//! /quit to leave. TELINHA_DEBUG=1 logs negotiation, TELINHA_DEBUG=sdp also prints every SDP.
+//! /quit to leave. HOTARU_DEBUG=1 logs negotiation, HOTARU_DEBUG=sdp also prints every SDP.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -57,25 +57,25 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options> {
             "--name" => name = args.next().context("--name needs a value")?,
             "--bitrate" => bitrate_kbps = args.next().context("--bitrate needs a value")?.parse().context("--bitrate is in kbps, e.g. 12000")?,
             other if link.is_none() && !other.starts_with("--") => link = Some(other.to_string()),
-            other => bail!("unknown option {other}\nusage: telinha {USAGE}"),
+            other => bail!("unknown option {other}\nusage: hotaru {USAGE}"),
         }
     }
     let name = truncate(name.trim(), 32);
     let name = if name.is_empty() { "anon".into() } else { name };
-    Ok(Options { link: link.context(format!("usage: telinha {USAGE}"))?, name, bitrate_kbps })
+    Ok(Options { link: link.context(format!("usage: hotaru {USAGE}"))?, name, bitrate_kbps })
 }
 
-/// TELINHA_DEBUG=1 prints every negotiation step.
+/// HOTARU_DEBUG=1 prints every negotiation step.
 fn debug(msg: impl AsRef<str>) {
     static ON: OnceLock<bool> = OnceLock::new();
-    if *ON.get_or_init(|| std::env::var_os("TELINHA_DEBUG").is_some()) {
+    if *ON.get_or_init(|| std::env::var_os("HOTARU_DEBUG").is_some()) {
         eprintln!("[debug] {}", msg.as_ref());
     }
 }
 
-/// TELINHA_DEBUG=sdp also prints every SDP in full.
+/// HOTARU_DEBUG=sdp also prints every SDP in full.
 fn debug_sdp() -> bool {
-    std::env::var("TELINHA_DEBUG").is_ok_and(|v| v == "sdp")
+    std::env::var("HOTARU_DEBUG").is_ok_and(|v| v == "sdp")
 }
 
 /// A promise reply that carries an "error" field means the operation failed.
@@ -272,7 +272,7 @@ fn check_plugins() -> Result<()> {
     Ok(())
 }
 
-/// `telinha join LINK`: the room in the terminal. Lines typed are chat, or /share, /stop, /quit.
+/// `hotaru join LINK`: the room in the terminal. Lines typed are chat, or /share, /stop, /quit.
 pub async fn join(args: impl Iterator<Item = String>) -> Result<()> {
     let opts = parse_args(args)?;
     let terminal = Arc::new(Terminal::default());
@@ -333,7 +333,7 @@ pub async fn run(opts: Options, ui: Arc<dyn Frontend>, mut commands: mpsc::Unbou
         ice,
         share: Mutex::default(),
         bitrate_kbps: opts.bitrate_kbps,
-        msid: format!("telinha-{}", uuid::Uuid::new_v4()),
+        msid: format!("hotaru-{}", uuid::Uuid::new_v4()),
         runtime: tokio::runtime::Handle::current(),
         ui,
     });
@@ -1169,7 +1169,7 @@ async fn audio_target(app: &Arc<App>, since: SystemTime) -> Option<picker::Targe
         app.ui.event(Event::Audio("no audio: sharing an app's sound isn't supported on this system yet".into()));
         return None;
     }
-    if let Ok(pid) = std::env::var("TELINHA_FAKE_AUDIO_PID") {
+    if let Ok(pid) = std::env::var("HOTARU_FAKE_AUDIO_PID") {
         // tests: like picking the window of this process
         return Some(picker::Target::Window { pid: pid.parse().ok()?, name: "test app".into() });
     }
@@ -1180,7 +1180,7 @@ async fn audio_target(app: &Arc<App>, since: SystemTime) -> Option<picker::Targe
             None => app.ui.event(Event::Audio("couldn't tell which app that window belongs to".into())),
         }
     } else if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some() {
-        app.ui.event(Event::Audio("tip: run `telinha setup` once, and the audio will match what you pick".into()));
+        app.ui.event(Event::Audio("tip: run `hotaru setup` once, and the audio will match what you pick".into()));
     }
     // ask: the apps playing sound right now
     let streams = match crate::audio::list_app_streams() {
@@ -1675,10 +1675,10 @@ mod tests {
     fn sdp_for_browsers() {
         let sdp = "v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=mid:0\r\n\
                    m=video 0 UDP/TLS/RTP/SAVPF 123\r\na=sendonly\r\na=rtpmap:123 H264/90000\r\n\
-                   a=ssrc:1 msid:telinha-x webrtctransceiver8\r\na=mid:video0\r\n";
+                   a=ssrc:1 msid:hotaru-x webrtctransceiver8\r\na=mid:video0\r\n";
         let out = for_browsers(sdp);
         assert!(out.contains("a=rtpmap:123 H264/90000\r\na=fmtp:123 packetization-mode=1;profile-level-id=42e01f;level-asymmetry-allowed=1\r\n"));
-        assert!(out.ends_with("a=mid:video0\r\na=msid:telinha-x webrtctransceiver8\r\n"));
+        assert!(out.ends_with("a=mid:video0\r\na=msid:hotaru-x webrtctransceiver8\r\n"));
         assert_eq!(out.matches("a=msid:").count(), 1, "only in the video section");
         assert_eq!(for_browsers(&out), out, "applying it twice changes nothing");
         assert_eq!(with_baseline_profile("a=fmtp:96 packetization-mode=1;profile-level-id=42C02A\r\n"), "a=fmtp:96 packetization-mode=1;profile-level-id=42e02A\r\n");

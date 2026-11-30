@@ -5,7 +5,7 @@
 //! installed). The picture is converted to RGBA and handed over one frame at a time: appsink
 //! keeps only the newest, so if the window can't keep up, old frames are skipped instead of
 //! piling up. The sound goes through a volume (the tile's slider) to the speakers, as an app
-//! called "Telinha", which our own screen shares leave out (picker.rs), so nobody hears an echo.
+//! called "Hotaru", which our own screen shares leave out (picker.rs), so nobody hears an echo.
 
 use anyhow::{Context, Result};
 use gstreamer as gst;
@@ -86,13 +86,13 @@ pub fn show_video(pipeline: &gst::Pipeline, pad: &gst::Pad, on_frame: impl Fn(Fr
 }
 
 /// The speakers: on Linux through PulseAudio (pipewire-pulse), the dependable way from GStreamer
-/// to PipeWire today, as an app called "Telinha"; elsewhere the system's default (WASAPI on
+/// to PipeWire today, as an app called "Hotaru"; elsewhere the system's default (WASAPI on
 /// Windows). Checked before use: no sound server means no sound, not a broken connection.
 fn audio_output() -> Result<gst::Element> {
     for name in ["pulsesink", "autoaudiosink"] {
         let Ok(sink) = gst::ElementFactory::make(name).build() else { continue };
         if name == "pulsesink" {
-            sink.set_property("client-name", "Telinha");
+            sink.set_property("client-name", "hotaru");
         }
         let opens = sink.set_state(gst::State::Paused).is_ok(); // pulsesink connects here
         let _ = sink.set_state(gst::State::Null);

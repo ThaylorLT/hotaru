@@ -101,20 +101,20 @@ mod pipewire_capture {
             *pw::keys::MEDIA_TYPE => "Audio",
             *pw::keys::MEDIA_CATEGORY => "Capture",
             *pw::keys::MEDIA_ROLE => "Game",
-            *pw::keys::NODE_NAME => "telinha",
-            *pw::keys::APP_NAME => "Telinha",
+            *pw::keys::NODE_NAME => "hotaru",
+            *pw::keys::APP_NAME => "hotaru",
             // link to that one app's output stream (the app also stays connected to your speakers)
             "target.object" => target_serial.to_string(),
             // if that stream goes away, don't fall back to recording the default microphone
             "node.dont-fallback" => "true",
         };
-        let stream = pw::stream::StreamBox::new(&core, "telinha-app-audio", props)?;
+        let stream = pw::stream::StreamBox::new(&core, "hotaru-app-audio", props)?;
 
         let _listener = stream
             .add_local_listener_with_user_data(appsrc)
             .state_changed(move |_, _, _old, new| {
                 if let pw::stream::StreamState::Error(e) = new {
-                    if std::env::var_os("TELINHA_DEBUG").is_some() {
+                    if std::env::var_os("HOTARU_DEBUG").is_some() {
                         eprintln!("[debug] PipeWire audio capture of node {target_serial}: {e}");
                     }
                     failed.store(true, Ordering::SeqCst);

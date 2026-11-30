@@ -16,7 +16,7 @@
 //!
 //! Windows: our own picker (wincapture.rs), Windows Graphics Capture, D3D11 converts to NV12 on
 //! the GPU, the GPU's encoder (Quick Sync, NVENC, AMF) encodes; the picked window's app (or, for
-//! a whole screen, everything but Telinha) is recorded with WASAPI loopback (wasapi.rs).
+//! a whole screen, everything but Hotaru) is recorded with WASAPI loopback (wasapi.rs).
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -70,10 +70,10 @@ pub struct Share {
 
 impl Share {
     /// Opens the screen picker and starts capturing + encoding (audio: silence until
-    /// `set_audio_target`). `TELINHA_FAKE_SCREEN=1` uses a moving test picture instead (for
+    /// `set_audio_target`). `HOTARU_FAKE_SCREEN=1` uses a moving test picture instead (for
     /// tests, and for trying it without a desktop).
     pub async fn start(bitrate_kbps: u32, ui: Arc<dyn Frontend>) -> Result<Share> {
-        let encoder_name = pick_encoder(std::env::var("TELINHA_ENCODER").ok().as_deref())?;
+        let encoder_name = pick_encoder(std::env::var("HOTARU_ENCODER").ok().as_deref())?;
         let gpu_frames = takes_gpu_frames(&encoder_name);
         let mut source = Source::open(&ui, gpu_frames).await?;
 
@@ -143,7 +143,7 @@ impl Share {
             audio_generation: AtomicU64::new(0),
             ui,
         });
-        if std::env::var_os("TELINHA_DEBUG").is_some() {
+        if std::env::var_os("HOTARU_DEBUG").is_some() {
             report_counts(mix.clone(), counts.clone());
         }
 
@@ -210,7 +210,7 @@ impl Share {
     }
 
     /// Windows: start sending the sound of what was picked (the window's app, or for a screen
-    /// everything but Telinha). Keeps it going until we stop sharing or switch (call it again).
+    /// everything but Hotaru). Keeps it going until we stop sharing or switch (call it again).
     #[cfg(target_os = "windows")]
     pub fn start_audio(&self) {
         let generation = self.mix.audio_generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -311,7 +311,7 @@ fn fan_out(pipeline: &gst::Pipeline, name: &str, counts: Arc<Counts>, video: boo
     Ok(outputs)
 }
 
-/// How many buffers got through each stage of the share (TELINHA_DEBUG prints them).
+/// How many buffers got through each stage of the share (HOTARU_DEBUG prints them).
 #[derive(Default)]
 struct Counts {
     captured: AtomicU64,
@@ -338,7 +338,7 @@ fn count_buffers(element: &gst::Element, counts: &Arc<Counts>, counter: fn(&Coun
     });
 }
 
-/// TELINHA_DEBUG: every 5 s, how much got through each stage, so a stalled share shows where.
+/// HOTARU_DEBUG: every 5 s, how much got through each stage, so a stalled share shows where.
 fn report_counts(mix: Arc<Mix>, counts: Arc<Counts>) {
     std::thread::spawn(move || {
         let mut last = [0u64; 10];
@@ -412,7 +412,7 @@ struct Mix {
 /// A running app-audio capture (PipeWire on Linux, WASAPI loopback on Windows).
 trait Running: Send {
     fn failed(&self) -> bool;
-    /// buffers captured so far, when the capture counts them (for TELINHA_DEBUG)
+    /// buffers captured so far, when the capture counts them (for HOTARU_DEBUG)
     fn buffers(&self) -> Option<u64> {
         None
     }
@@ -692,7 +692,7 @@ pub struct Source {
     /// the capture, as GStreamer pipeline text ending in NV12 frames for the encoder
     description: String,
     size: Option<(i32, i32)>,
-    /// a real capture (not TELINHA_FAKE_SCREEN's test picture): its frames get checked
+    /// a real capture (not HOTARU_FAKE_SCREEN's test picture): its frames get checked
     real: bool,
     portal: Option<Portal>,
     /// Windows: whose sound goes with it
@@ -703,11 +703,11 @@ pub struct Source {
 impl Source {
     /// Ask what to share (our picker on Windows, the desktop's on Linux) and prepare capturing
     /// it. `gpu_frames`: the encoder takes GPU memory (no copy to the CPU in between).
-    /// `TELINHA_FAKE_SCREEN=1` uses a moving test picture instead (tests, no desktop needed);
-    /// `TELINHA_FAKE_SCREEN=2` alternates between two pictures of different sizes, so a test can
+    /// `HOTARU_FAKE_SCREEN=1` uses a moving test picture instead (tests, no desktop needed);
+    /// `HOTARU_FAKE_SCREEN=2` alternates between two pictures of different sizes, so a test can
     /// tell a switch happened.
     pub async fn open(ui: &Arc<dyn Frontend>, gpu_frames: bool) -> Result<Source> {
-        if let Some(fake) = std::env::var_os("TELINHA_FAKE_SCREEN") {
+        if let Some(fake) = std::env::var_os("HOTARU_FAKE_SCREEN") {
             let _ = (ui, gpu_frames);
             // every other fake source: another picture and size, like switching to another window
             let second = fake == "2" && FAKE_OPENED.fetch_add(1, Ordering::SeqCst) % 2 == 1;
@@ -721,7 +721,7 @@ impl Source {
                 real: false,
                 portal: None,
                 #[cfg(target_os = "windows")]
-                loopback: std::env::var("TELINHA_FAKE_AUDIO_PID") // tests: this process's sound
+                loopback: std::env::var("HOTARU_FAKE_AUDIO_PID") // tests: this process's sound
                     .ok()
                     .and_then(|pid| pid.parse().ok())
                     .map(|pid| crate::wasapi::Loopback::App { pid, name: "test app".into() }),
@@ -762,7 +762,7 @@ impl Source {
     }
 }
 
-/// Tests (TELINHA_FAKE_SCREEN=2): how many fake sources were opened so far.
+/// Tests (HOTARU_FAKE_SCREEN=2): how many fake sources were opened so far.
 static FAKE_OPENED: AtomicU64 = AtomicU64::new(0);
 
 /// Put a capture in front of the encoder (linked to its queue, not started yet).

@@ -2,7 +2,7 @@
 //!
 //! Windows can record what one process (and its children) plays: browsers and Electron apps play
 //! from a child process, so the window's process tree is the right unit. For a whole screen we
-//! record everything except Telinha itself, so nobody hears their own voice or screen echoed back.
+//! record everything except Hotaru itself, so nobody hears their own voice or screen echoed back.
 //! (Process loopback needs Windows 10 2004 or newer.)
 //!
 //! Like pwcapture.rs on Linux: each capture runs in its own small pipeline and hands its audio to
@@ -21,7 +21,7 @@ use gstreamer_app as gst_app;
 pub enum Loopback {
     /// a window's app: its process and the processes it started
     App { pid: u32, name: String },
-    /// everything playing, except Telinha
+    /// everything playing, except Hotaru
     AllButUs,
 }
 
@@ -29,7 +29,7 @@ impl Loopback {
     pub fn describe(&self) -> String {
         match self {
             Loopback::App { name, .. } => name.clone(),
-            Loopback::AllButUs => "everything except Telinha".into(),
+            Loopback::AllButUs => "everything except hotaru".into(),
         }
     }
 }

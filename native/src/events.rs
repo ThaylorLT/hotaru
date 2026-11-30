@@ -119,7 +119,7 @@ pub fn hhmm(ts_ms: i64) -> String {
         .unwrap_or_else(|| "--:--".into())
 }
 
-/// The terminal: one line per event, as `telinha join` has always printed them.
+/// The terminal: one line per event, as `hotaru join` has always printed them.
 #[derive(Default)]
 pub struct Terminal {
     /// the question waiting for the next line typed (gets that line)

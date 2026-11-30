@@ -1,7 +1,7 @@
 // End-to-end: the native Rust client in a room with the real website (headless Chrome):
 // chat both ways, receiving browsers' screens, and sharing its own (a test picture, H.264).
 // Run: node test/native-e2e.js   (after `cargo build --release` in native/)
-// Env: CHROME=/path/to/chrome   TELINHA_BIN=/path/to/telinha
+// Env: CHROME=/path/to/chrome   HOTARU_BIN=/path/to/hotaru
 const puppeteer = require('puppeteer-core');
 const { spawn } = require('child_process');
 const path = require('path');
@@ -9,7 +9,7 @@ const fs = require('fs');
 
 const ROOT = path.join(__dirname, '..');
 const CHROME = process.env.CHROME || '/usr/bin/google-chrome';
-const BIN = process.env.TELINHA_BIN || path.join(ROOT, 'native/target/release/telinha');
+const BIN = process.env.HOTARU_BIN || path.join(ROOT, 'native/target/release/hotaru');
 const PORT = 3400;
 const BASE = `http://localhost:${PORT}/`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -31,10 +31,10 @@ const fakeDisplay = () => {
 };
 
 // the native client, with its output collected line by line
-// With TELINHA_TEST_AUDIO=1 (needs PipeWire + pipewire-pulse running), a fake game plays a
+// With HOTARU_TEST_AUDIO=1 (needs PipeWire + pipewire-pulse running), a fake game plays a
 // tone once /share has started, from a child of a "window" process; Nativo shares that window.
-const AUDIO = !!process.env.TELINHA_TEST_AUDIO;
-const GO = `/tmp/telinha-e2e-game-${process.pid}`;
+const AUDIO = !!process.env.HOTARU_TEST_AUDIO;
+const GO = `/tmp/hotaru-e2e-game-${process.pid}`;
 let gameWindow = null, voiceChat = null;
 function startGameWindow() {
   // through PulseAudio, like games under Proton and browsers
@@ -45,10 +45,10 @@ function startGameWindow() {
 }
 
 function startNative(link, name) {
-  // TELINHA_FAKE_SCREEN: /share sends a moving test picture instead of opening the screen picker
+  // HOTARU_FAKE_SCREEN: /share sends a moving test picture instead of opening the screen picker
   // ('2': every other /share or /switch gets another picture and size, to see a switch happen)
-  const env = { ...process.env, TELINHA_FAKE_SCREEN: '2' };
-  if (AUDIO) env.TELINHA_FAKE_AUDIO_PID = String(gameWindow.pid);
+  const env = { ...process.env, HOTARU_FAKE_SCREEN: '2' };
+  if (AUDIO) env.HOTARU_FAKE_AUDIO_PID = String(gameWindow.pid);
   const proc = spawn(BIN, ['join', link, '--name', name], { stdio: ['pipe', 'pipe', 'pipe'], env });
   const lines = [];
   for (const stream of [proc.stdout, proc.stderr]) {
@@ -75,7 +75,7 @@ function startNative(link, name) {
 }
 
 (async () => {
-  const log = fs.openSync('/tmp/telinha-native-server.log', 'w');
+  const log = fs.openSync('/tmp/hotaru-native-server.log', 'w');
   const server = spawn('node', ['server.js'], { cwd: ROOT, env: { ...process.env, PORT }, stdio: ['ignore', log, log] });
   await sleep(800);
   const browser = await puppeteer.launch({
@@ -275,8 +275,8 @@ function startNative(link, name) {
     await native.exited;
     check('browsers: "Nativo left"', !!(await until(async () => (await sys(a)).some((t) => t.includes('Nativo left')) && (await sys(b)).some((t) => t.includes('Nativo left')))));
     check('browsers: Nativo\'s tile gone after leaving', !!(await until(async () => !(await nativeVideo(a)) && !(await nativeVideo(b)))));
-    const serverLog = fs.readFileSync('/tmp/telinha-native-server.log', 'utf8');
-    check('server never saw names, room label or chat', !/Lucas|Suélen|Kailan|Nativo|game|oi |cheguei/i.test(serverLog.replace('Telinha on', '')), serverLog);
+    const serverLog = fs.readFileSync('/tmp/hotaru-native-server.log', 'utf8');
+    check('server never saw names, room label or chat', !/Lucas|Suélen|Kailan|Nativo|game|oi |cheguei/i.test(serverLog.replace('Hotaru on', '')), serverLog);
   } catch (e) {
     check('test crashed', false, e.stack);
   } finally {

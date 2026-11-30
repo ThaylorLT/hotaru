@@ -1,4 +1,4 @@
-// End-to-end test: headless Chromes join Telinha through the real server.
+// End-to-end test: headless Chromes join Hotaru through the real server.
 // Run: npm test   (set CHROME=/path/to/chrome-or-chromium if not at /usr/bin/google-chrome)
 const puppeteer = require('puppeteer-core');
 const { spawn } = require('child_process');
@@ -53,7 +53,7 @@ const tiles = (p) => p.$$eval('.tile', (els) => els.map((t) => {
 }));
 
 (async () => {
-  const log = fs.openSync('/tmp/telinha-server.log', 'w');
+  const log = fs.openSync('/tmp/hotaru-server.log', 'w');
   const server = spawn('node', ['server.js'], { cwd: path.join(__dirname, '..'), env: { ...process.env, PORT }, stdio: ['ignore', log, log] });
   await sleep(800);
 
@@ -190,8 +190,8 @@ const tiles = (p) => p.$$eval('.tile', (els) => els.map((t) => {
     check('real room never sees the intruder', !(await members(a)).some((m) => m.startsWith('Intruso')) && (await members(a)).length === 1);
 
     // 10. What the server saw
-    const serverLog = fs.readFileSync('/tmp/telinha-server.log', 'utf8');
-    check('server log has no names, room label or chat', !/Lucas|Suélen|Pedro|Intruso|sala|bora|cheguei/i.test(serverLog.replace('Telinha on', '')), '\n' + serverLog.trim());
+    const serverLog = fs.readFileSync('/tmp/hotaru-server.log', 'utf8');
+    check('server log has no names, room label or chat', !/Lucas|Suélen|Pedro|Intruso|sala|bora|cheguei/i.test(serverLog.replace('Hotaru on', '')), '\n' + serverLog.trim());
   } catch (e) {
     check('test crashed', false, e.stack);
   } finally {

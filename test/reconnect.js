@@ -8,7 +8,7 @@ const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
 const CHROME = process.env.CHROME || '/usr/bin/google-chrome';
-const BIN = process.env.TELINHA_BIN || path.join(ROOT, 'native/target/release/telinha');
+const BIN = process.env.HOTARU_BIN || path.join(ROOT, 'native/target/release/hotaru');
 const PORT = 3410;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
@@ -34,7 +34,7 @@ const fakeDisplay = () => {
 };
 
 function startNative(link, name) {
-  const proc = spawn(BIN, ['join', link, '--name', name], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, TELINHA_FAKE_SCREEN: '1' } });
+  const proc = spawn(BIN, ['join', link, '--name', name], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, HOTARU_FAKE_SCREEN: '1' } });
   const lines = [];
   for (const stream of [proc.stdout, proc.stderr]) {
     let buf = '';

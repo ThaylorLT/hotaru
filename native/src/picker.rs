@@ -1,9 +1,9 @@
 //! Which audio goes with what you share (step 4c, part 3).
 //!
 //! The desktop's share dialog never tells the app *what* was picked: Hyprland's portal only
-//! reports a size and whether it's a screen or a window. So `telinha setup` puts a small wrapper
+//! reports a size and whether it's a screen or a window. So `hotaru setup` puts a small wrapper
 //! around Hyprland's normal picker (xdph's `custom_picker_binary` option): the same dialog, but
-//! it also writes down the choice in $XDG_RUNTIME_DIR/telinha/. After the dialog, we read that and
+//! it also writes down the choice in $XDG_RUNTIME_DIR/hotaru/. After the dialog, we read that and
 //! turn it into an audio `Target`:
 //!   - a window    → that app's audio (its process, and processes it started)
 //!   - a screen    → every app with a window visible on that screen, except voice chat
@@ -60,15 +60,15 @@ impl Target {
 }
 
 // ---------------------------------------------------------------------------------------------
-// `telinha setup`
+// `hotaru setup`
 
 #[cfg(target_os = "linux")]
 const WRAPPER: &str = r#"#!/bin/sh
-# Telinha's screen-share picker for Hyprland: shows the usual picker (hyprland-share-picker)
-# and also writes down what you picked, so Telinha can share the matching audio.
-# Installed by `telinha setup`. To stop using it, remove the custom_picker_binary line that
+# Hotaru's screen-share picker for Hyprland: shows the usual picker (hyprland-share-picker)
+# and also writes down what you picked, so Hotaru can share the matching audio.
+# Installed by `hotaru setup`. To stop using it, remove the custom_picker_binary line that
 # setup added to ~/.config/hypr/xdph.conf and restart the portal.
-dir="${XDG_RUNTIME_DIR:-/tmp}/telinha"
+dir="${XDG_RUNTIME_DIR:-/tmp}/hotaru"
 mkdir -p "$dir" && chmod 700 "$dir"
 picked=$(hyprland-share-picker "$@")
 status=$?
@@ -84,7 +84,7 @@ const CONFIG_KEY: &str = "custom_picker_binary";
 
 #[cfg(not(target_os = "linux"))]
 pub fn setup() -> Result<()> {
-    bail!("`telinha setup` is only for Hyprland (Linux)")
+    bail!("`hotaru setup` is only for Hyprland (Linux)")
 }
 
 #[cfg(target_os = "linux")]
@@ -97,7 +97,7 @@ pub fn setup() -> Result<()> {
         bail!("hyprland-share-picker not found (it comes with xdg-desktop-portal-hyprland)");
     }
 
-    let wrapper = home.join(".local/share/telinha/share-picker");
+    let wrapper = home.join(".local/share/hotaru/share-picker");
     std::fs::create_dir_all(wrapper.parent().unwrap())?;
     std::fs::write(&wrapper, WRAPPER).with_context(|| format!("could not write {}", wrapper.display()))?;
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755))?;
@@ -106,8 +106,22 @@ pub fn setup() -> Result<()> {
     let config = home.join(".config/hypr/xdph.conf");
     let current = std::fs::read_to_string(&config).unwrap_or_default();
     let line = format!("screencopy:{CONFIG_KEY} = {}", wrapper.display());
+    // set up back when the app was called Telinha: point that line at the new wrapper
+    let old_wrapper = home.join(".local/share/telinha/share-picker").display().to_string();
     if current.lines().any(|l| l.trim() == line) {
         println!("✓ {} already uses it", config.display());
+    } else if current.lines().any(|l| l.contains(CONFIG_KEY) && l.contains(&old_wrapper)) {
+        let updated: Vec<String> = current
+            .lines()
+            .map(|l| match l {
+                l if l.contains(CONFIG_KEY) && l.contains(&old_wrapper) => line.clone(),
+                l if l.starts_with("# Telinha:") => l.replacen("# Telinha:", "# Hotaru:", 1).replace("Telinha", "Hotaru"),
+                l => l.to_string(),
+            })
+            .collect();
+        std::fs::write(&config, updated.join("\n") + "\n")?;
+        let _ = std::fs::remove_dir_all(home.join(".local/share/telinha"));
+        println!("✓ updated {} (it pointed at the old Telinha picker):\n    {line}", config.display());
     } else if let Some(other) = current.lines().find(|l| l.contains(CONFIG_KEY) && !l.trim_start().starts_with('#')) {
         bail!(
             "{} already sets a custom picker:\n    {}\nReplace that line with:\n    {line}\nthen run: systemctl --user restart xdg-desktop-portal-hyprland",
@@ -118,7 +132,7 @@ pub fn setup() -> Result<()> {
         std::fs::create_dir_all(config.parent().unwrap())?;
         let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&config)?;
         let sep = if current.is_empty() || current.ends_with('\n') { "" } else { "\n" };
-        write!(file, "{sep}\n# Telinha: the same share picker, it also tells Telinha what you picked (to share its audio).\n# Remove these lines to undo.\n{line}\n")?;
+        write!(file, "{sep}\n# Hotaru: the same share picker, it also tells Hotaru what you picked (to share its audio).\n# Remove these lines to undo.\n{line}\n")?;
         println!("✓ added to {}:\n    {line}", config.display());
     }
 
@@ -144,7 +158,7 @@ fn in_path(binary: &str) -> bool {
 // reading the pick
 
 fn pick_dir() -> PathBuf {
-    PathBuf::from(std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into())).join("telinha")
+    PathBuf::from(std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into())).join("hotaru")
 }
 
 /// What was picked in the dialog that closed after `since`, if the wrapper is installed.
@@ -266,7 +280,7 @@ pub fn target_for(pick: &Pick, hypr: &Hypr) -> Option<Target> {
 
 /// Voice chat never goes out with a whole screen: your friends would hear themselves.
 const VOICE_CHAT: [&str; 10] =
-    ["discord", "vesktop", "webcord", "equibop", "legcord", "armcord", "mumble", "teamspeak", "webrtc voiceengine", "telinha"];
+    ["discord", "vesktop", "webcord", "equibop", "legcord", "armcord", "mumble", "teamspeak", "webrtc voiceengine", "hotaru"];
 
 pub fn is_voice_chat(name: &str) -> bool {
     let name = name.to_lowercase();

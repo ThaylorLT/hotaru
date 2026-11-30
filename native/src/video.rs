@@ -208,7 +208,7 @@ impl Portal {
 
 #[cfg(not(target_os = "linux"))]
 pub(crate) async fn open_portal() -> Result<Portal> {
-    bail!("sharing your screen isn't supported on this system yet (TELINHA_FAKE_SCREEN=1 shares a test picture)")
+    bail!("sharing your screen isn't supported on this system yet (HOTARU_FAKE_SCREEN=1 shares a test picture)")
 }
 
 /// Frame counters along the chain: capture → encoder output → window.
@@ -236,8 +236,8 @@ fn build_pipeline(source: &str, opts: &Options) -> Result<(gst::Pipeline, Stats)
     // capture → convert only if the encoder needs it → encode → decode → window.
     // Formats are pinned to 8-bit 4:2:0-compatible input and H.264 "high" output: that's what
     // browsers can decode. NVENC takes the screen's BGRx directly (no CPU conversion).
-    // (TELINHA_PREVIEW_SINK overrides the window output, e.g. ximagesink or fakesink)
-    let preview_sink = std::env::var("TELINHA_PREVIEW_SINK").unwrap_or_else(|_| "autovideosink".into());
+    // (HOTARU_PREVIEW_SINK overrides the window output, e.g. ximagesink or fakesink)
+    let preview_sink = std::env::var("HOTARU_PREVIEW_SINK").unwrap_or_else(|_| "autovideosink".into());
     // Two ways to get frames into the encoder:
     //  normal memory: the compositor copies every frame GPU → RAM (simple, but slow on NVIDIA)
     //  --gpu:         PipeWire hands over GPU buffers (DMA-BUF), imported into OpenGL and given to

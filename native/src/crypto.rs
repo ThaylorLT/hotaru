@@ -12,7 +12,7 @@ use hkdf::Hkdf;
 use sha2::Sha256;
 
 pub struct Room {
-    /// http(s)://host[:port] of the Telinha server
+    /// http(s)://host[:port] of the Hotaru server
     pub origin: String,
     /// ws(s)://host[:port]/ for signaling
     pub ws_url: String,
@@ -71,6 +71,8 @@ impl Room {
 }
 
 fn derive(frag: &str) -> (String, Aes256Gcm) {
+    // "telinha" is the app's first name: kept here, or every room link made so far would stop
+    // working (and older versions couldn't talk to this one)
     let hk = Hkdf::<Sha256>::new(Some(b"telinha-v1"), frag.as_bytes());
     let mut id = [0u8; 16];
     let mut key = [0u8; 32];

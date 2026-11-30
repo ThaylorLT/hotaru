@@ -1,4 +1,4 @@
-# Builds Telinha for Windows as a self-contained folder: telinha.exe, the GStreamer DLLs it needs
+# Builds Hotaru for Windows as a self-contained folder: hotaru.exe, the GStreamer DLLs it needs
 # next to it, and only the GStreamer plugins we use in gstreamer-plugins\. Runs on a PC (or GitHub's
 # build machine) with Rust, Visual Studio's C++ tools and GStreamer (MSVC, "devel") installed;
 # the folder it makes runs without any of them.
@@ -6,11 +6,11 @@
 #   cd native
 #   powershell -ExecutionPolicy Bypass -File packaging\windows\bundle.ps1
 #
-# Result: native\dist\telinha\  (the installer and the portable zip are made from it)
+# Result: native\dist\hotaru\  (the installer and the portable zip are made from it)
 
 param(
     [string]$GstRoot = $env:GSTREAMER_1_0_ROOT_MSVC_X86_64,
-    [string]$Out = "dist\telinha",
+    [string]$Out = "dist\hotaru",
     [switch]$NoBuild
 )
 $ErrorActionPreference = "Stop"
@@ -53,10 +53,10 @@ if (-not $NoBuild) {
 if (Test-Path $Out) { Remove-Item -Recurse -Force $Out }
 $PluginsOut = Join-Path $Out "gstreamer-plugins"
 New-Item -ItemType Directory -Force $PluginsOut | Out-Null
-Copy-Item "target\release\telinha.exe" $Out
+Copy-Item "target\release\hotaru.exe" $Out
 
 $toScan = New-Object System.Collections.Generic.Queue[string]
-$toScan.Enqueue((Join-Path $Out "telinha.exe"))
+$toScan.Enqueue((Join-Path $Out "hotaru.exe"))
 foreach ($name in $Required + $Gpu) {
     $file = Join-Path $GstPlugins "gst$name.dll"
     if (Test-Path $file) {
@@ -70,7 +70,7 @@ foreach ($name in $Required + $Gpu) {
 }
 
 # Every DLL those need (and what those need, and so on) that comes with GStreamer goes next to
-# telinha.exe. Windows' own DLLs aren't in GStreamer's bin and stay where they are.
+# hotaru.exe. Windows' own DLLs aren't in GStreamer's bin and stay where they are.
 $copied = @{}
 while ($toScan.Count -gt 0) {
     $file = $toScan.Dequeue()
@@ -96,8 +96,8 @@ foreach ($v in "GSTREAMER_1_0_ROOT_MSVC_X86_64", "GST_PLUGIN_PATH", "GST_PLUGIN_
 }
 $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -and $_ -notmatch 'gstreamer' }) -join ';'
 try {
-    $log = Join-Path $env:TEMP "telinha-selftest.txt"
-    $p = Start-Process -FilePath (Join-Path $Out "telinha.exe") -ArgumentList "selftest" -Wait -PassThru -NoNewWindow `
+    $log = Join-Path $env:TEMP "hotaru-selftest.txt"
+    $p = Start-Process -FilePath (Join-Path $Out "hotaru.exe") -ArgumentList "selftest" -Wait -PassThru -NoNewWindow `
         -RedirectStandardOutput $log -RedirectStandardError "$log.err"
     $p.WaitForExit()
     Get-Content $log, "$log.err"

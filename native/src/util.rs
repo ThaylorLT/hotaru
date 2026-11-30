@@ -10,20 +10,20 @@ pub fn user_name() -> Option<String> {
     ["USER", "USERNAME"].iter().find_map(|k| std::env::var(k).ok()).filter(|n| !n.is_empty())
 }
 
-/// The folder next to telinha.exe that holds the GStreamer plugins we ship (Windows packages).
+/// The folder next to hotaru.exe that holds the GStreamer plugins we ship (Windows packages).
 pub const BUNDLED_PLUGINS: &str = "gstreamer-plugins";
 
-/// A portable copy (the installer's "Portable" choice) has this file next to telinha.exe.
+/// A portable copy (the installer's "Portable" choice) has this file next to hotaru.exe.
 pub const PORTABLE_MARKER: &str = "portable.txt";
 
-/// The folder of telinha.exe, when it's a portable copy: it keeps its settings there too, so the
+/// The folder of hotaru.exe, when it's a portable copy: it keeps its settings there too, so the
 /// whole thing moves (a USB stick, another PC) and leaves nothing behind.
 pub fn portable_dir() -> Option<std::path::PathBuf> {
     let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
     dir.join(PORTABLE_MARKER).is_file().then_some(dir)
 }
 
-/// In a package, use the GStreamer that ships next to telinha.exe, never one installed on the PC
+/// In a package, use the GStreamer that ships next to hotaru.exe, never one installed on the PC
 /// (its DLLs already win, being next to the exe; this does the same for the plugins). Without that
 /// folder (`cargo run`), the installed GStreamer is used as before. Returns whether it's bundled.
 ///
@@ -37,7 +37,7 @@ pub fn use_bundled_gstreamer() -> bool {
     // where GStreamer keeps its list of plugins: ours, apart from any installed GStreamer's
     // (a portable copy keeps it in its own folder)
     let registry = portable_dir()
-        .or_else(|| std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join("telinha")))
+        .or_else(|| std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join("hotaru")))
         .unwrap_or_else(|| dir.clone());
     let _ = std::fs::create_dir_all(&registry);
     // SAFETY: called first thing in main, while this is the only thread.
@@ -53,7 +53,7 @@ pub fn use_bundled_gstreamer() -> bool {
     true
 }
 
-/// `telinha selftest`: is every GStreamer element we use there? Packaging runs this on the
+/// `hotaru selftest`: is every GStreamer element we use there? Packaging runs this on the
 /// finished folder to prove it works without GStreamer installed.
 pub fn selftest() -> anyhow::Result<()> {
     const NEEDED: &[&str] = &[
@@ -122,7 +122,7 @@ pub fn install_ctrl_c(pipeline: &gst::Pipeline) {
 }
 
 /// Name of the message that ends a thread watching a pipeline's bus (see `release_bus_watch`).
-pub const BUS_WATCH_DONE: &str = "telinha-bus-watch-done";
+pub const BUS_WATCH_DONE: &str = "hotaru-bus-watch-done";
 
 /// Wake up and end the thread that waits on this pipeline's bus: stopping a pipeline doesn't
 /// post anything by itself, so without this the thread would wait forever.
