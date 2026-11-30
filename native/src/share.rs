@@ -19,6 +19,8 @@
 //! a whole screen, everything but Hotaru) is recorded with WASAPI loopback (wasapi.rs).
 
 use std::collections::{BTreeSet, HashMap};
+#[cfg(target_os = "windows")]
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -221,7 +223,10 @@ impl Share {
         let mix = self.mix.clone();
         std::thread::Builder::new()
             .name("audio-loopback".into())
-            .spawn(move || mix.follow_loopback(source, generation))
+            .spawn(move || match source {
+                crate::wasapi::Loopback::Screen => mix.follow_screen_apps(generation),
+                source => mix.follow_loopback(source, generation),
+            })
             .expect("could not start a thread");
     }
 
@@ -573,6 +578,77 @@ impl Mix {
             }
         }
         self.captures.lock().unwrap().remove(&key);
+    }
+
+    /// Windows, a whole screen: capture each app playing sound (not voice chat, not hotaru), one
+    /// capture per app, and keep the list current every 2 s as apps start and stop playing.
+    #[cfg(target_os = "windows")]
+    fn follow_screen_apps(&self, generation: u64) {
+        let say = |text: String| self.ui.event(Event::Audio(text));
+        say(format!("audio: {}", crate::wasapi::Loopback::Screen.describe()));
+        // this follower's captures: its generation in the top half of the key, the pid below
+        let key = |pid: u32| (generation << 32) | pid as u64;
+        let mine = |k: u64| k >> 32 == generation;
+        let mut shown: Option<BTreeSet<String>> = None;
+        let mut refused: HashSet<u32> = HashSet::new(); // couldn't be captured: not retried while it lasts
+        while self.current(generation) {
+            let apps = match crate::wasapi::audio_apps() {
+                Ok(apps) => apps,
+                Err(e) => {
+                    // can't tell the apps apart: the old way, everything but hotaru
+                    say(format!("audio: couldn't list the apps playing sound ({e:#}); sending everything except hotaru"));
+                    self.captures.lock().unwrap().retain(|k, _| !mine(*k));
+                    return self.follow_loopback(crate::wasapi::Loopback::AllButUs, generation);
+                }
+            };
+            refused.retain(|pid| apps.iter().any(|(p, _)| p == pid));
+            // gone (stopped playing for good, closed) or broken: let go; broken ones come back below
+            self.captures
+                .lock()
+                .unwrap()
+                .retain(|k, c| !mine(*k) || (!c._capture.failed() && apps.iter().any(|(pid, _)| key(*pid) == *k)));
+            for (pid, name) in &apps {
+                if refused.contains(pid) || self.captures.lock().unwrap().contains_key(&key(*pid)) {
+                    continue;
+                }
+                let source = crate::wasapi::Loopback::App { pid: *pid, name: name.clone() };
+                let attached = self.attach(name, |appsrc| {
+                    let capture = crate::wasapi::spawn(&source, appsrc)?;
+                    std::thread::sleep(Duration::from_millis(300)); // a start that fails right away
+                    match capture.failed() {
+                        true => Err(anyhow!(capture.error().unwrap_or_else(|| "capture failed".into()))),
+                        false => Ok(Box::new(capture) as Box<dyn Running>),
+                    }
+                });
+                match attached {
+                    Ok(c) if self.current(generation) => {
+                        self.captures.lock().unwrap().insert(key(*pid), c);
+                    }
+                    Ok(_) => break, // replaced while starting: dropped right here
+                    Err(e) => {
+                        say(format!("audio: couldn't capture {name}: {e:#}"));
+                        refused.insert(*pid);
+                    }
+                }
+            }
+            let now: BTreeSet<String> =
+                self.captures.lock().unwrap().iter().filter(|(k, _)| mine(**k)).map(|(_, c)| c.app.clone()).collect();
+            if shown.as_ref() != Some(&now) {
+                if now.is_empty() {
+                    say("audio: nothing playing right now".into());
+                } else {
+                    say(format!("sending audio from: {}", now.iter().cloned().collect::<Vec<_>>().join(", ")));
+                }
+                shown = Some(now);
+            }
+            for _ in 0..20 {
+                if !self.current(generation) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        self.captures.lock().unwrap().retain(|k, _| !mine(*k));
     }
 
     /// Add one input to the mixer, fed by `spawn` (which gets the input's appsrc).

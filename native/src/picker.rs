@@ -20,6 +20,7 @@ use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::time::SystemTime;
+use std::collections::{HashMap, HashSet};
 
 #[cfg(target_os = "linux")]
 use anyhow::Context;
@@ -279,12 +280,49 @@ pub fn target_for(pick: &Pick, hypr: &Hypr) -> Option<Target> {
 // which streams belong to the target
 
 /// Voice chat never goes out with a whole screen: your friends would hear themselves.
-const VOICE_CHAT: [&str; 10] =
-    ["discord", "vesktop", "webcord", "equibop", "legcord", "armcord", "mumble", "teamspeak", "webrtc voiceengine", "hotaru"];
+const VOICE_CHAT: [&str; 12] = [
+    "discord", "vesktop", "webcord", "equibop", "legcord", "armcord", "mumble", "teamspeak", "webrtc voiceengine", "hotaru",
+    "ms-teams", "zoom",
+];
 
 pub fn is_voice_chat(name: &str) -> bool {
     let name = name.to_lowercase();
     VOICE_CHAT.iter().any(|v| name.contains(v))
+}
+
+/// Windows, a whole screen: which processes with sound to capture. Windows records a process
+/// together with every process it started, so a process is left out when it, or anything it
+/// started, is voice chat or hotaru itself: capturing it would bring them back in.
+/// `processes`: pid → (parent pid, program name). Returns (pid, name without ".exe").
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn screen_audio_apps(
+    with_sound: &[u32],
+    processes: &HashMap<u32, (u32, String)>,
+    me: u32,
+) -> Vec<(u32, String)> {
+    let name = |pid: u32| processes.get(&pid).map(|(_, n)| n.trim_end_matches(".exe").trim_end_matches(".EXE").to_string());
+    // a voice chat app or us, and every process above it
+    let mut tainted = HashSet::new();
+    for (&pid, (_, exe)) in processes {
+        if pid == me || is_voice_chat(exe) {
+            let mut p = pid;
+            for _ in 0..64 {
+                if p == 0 || !tainted.insert(p) {
+                    break;
+                }
+                p = processes.get(&p).map_or(0, |(parent, _)| *parent);
+            }
+        }
+    }
+    let mut out: Vec<(u32, String)> = with_sound
+        .iter()
+        .copied()
+        .filter(|&pid| pid != 0 && !tainted.contains(&pid))
+        .filter_map(|pid| name(pid).map(|n| (pid, n)))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 fn stream_is_voice_chat(s: &AppStream) -> bool {
@@ -357,6 +395,31 @@ pub fn parent_from_proc(pid: u32) -> Option<u32> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn windows_screen_audio_leaves_out_voice_chat_and_us() {
+        // explorer started Discord, hotaru, Steam (which started the game) and Chrome (whose
+        // sound plays from a child process); Discord's sound also plays from a child
+        let procs: HashMap<u32, (u32, String)> = [
+            (4, (0, "explorer.exe")),
+            (10, (4, "Discord.exe")),
+            (11, (10, "Discord.exe")),
+            (20, (4, "hotaru.exe")),
+            (30, (4, "steam.exe")),
+            (31, (30, "eldenring.exe")),
+            (40, (4, "chrome.exe")),
+            (41, (40, "chrome.exe")),
+            (50, (4, "Spotify.exe")),
+        ]
+        .into_iter()
+        .map(|(pid, (parent, name))| (pid, (parent, name.to_string())))
+        .collect();
+        // with sound: explorer (a notification), Discord's child, us, the game, Chrome's child,
+        // Spotify, and a process that's gone (99)
+        let got = screen_audio_apps(&[4, 11, 20, 31, 41, 50, 99, 0], &procs, 20);
+        let names: Vec<&str> = got.iter().map(|(_, n)| n.as_str()).collect();
+        assert_eq!(names, ["eldenring", "chrome", "Spotify"]);
+    }
 
     fn stream(serial: u64, app: &str, pid: u32) -> AppStream {
         AppStream { serial, app: app.into(), binary: String::new(), title: String::new(), playing: true, pid: Some(pid) }

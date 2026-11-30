@@ -2,7 +2,8 @@
 //!
 //! Windows can record what one process (and its children) plays: browsers and Electron apps play
 //! from a child process, so the window's process tree is the right unit. For a whole screen we
-//! record everything except Hotaru itself, so nobody hears their own voice or screen echoed back.
+//! record each app that's playing sound on its own, leaving out voice chat and hotaru itself, so
+//! nobody hears their own voice or screen echoed back (`audio_apps`, followed by share.rs).
 //! (Process loopback needs Windows 10 2004 or newer.)
 //!
 //! Like pwcapture.rs on Linux: each capture runs in its own small pipeline and hands its audio to
@@ -21,7 +22,9 @@ use gstreamer_app as gst_app;
 pub enum Loopback {
     /// a window's app: its process and the processes it started
     App { pid: u32, name: String },
-    /// everything playing, except Hotaru
+    /// a whole screen: every app playing sound, except voice chat and hotaru (`audio_apps`)
+    Screen,
+    /// everything playing, except hotaru: for a whole screen when the apps can't be listed
     AllButUs,
 }
 
@@ -29,6 +32,7 @@ impl Loopback {
     pub fn describe(&self) -> String {
         match self {
             Loopback::App { name, .. } => name.clone(),
+            Loopback::Screen => "apps playing sound (voice chat left out)".into(),
             Loopback::AllButUs => "everything except hotaru".into(),
         }
     }
@@ -71,6 +75,7 @@ pub fn spawn(source: &Loopback, appsrc: gst_app::AppSrc) -> Result<Capture> {
     let (mode, pid) = match source {
         Loopback::App { pid, .. } => ("include-process-tree", *pid),
         Loopback::AllButUs => ("exclude-process-tree", std::process::id()),
+        Loopback::Screen => anyhow::bail!("a whole screen is captured app by app"),
     };
     let caps = crate::pwcapture::caps();
     let description = format!(
@@ -114,4 +119,58 @@ pub fn spawn(source: &Loopback, appsrc: gst_app::AppSrc) -> Result<Capture> {
     let capture = Capture { pipeline, failed, error, buffers };
     capture.pipeline.set_state(gst::State::Playing).context("could not start capturing the audio")?;
     Ok(capture)
+}
+
+/// The apps to capture for a whole screen right now: the processes with a sound session on the
+/// speakers, minus voice chat and hotaru (see picker::screen_audio_apps). (pid, name)
+pub fn audio_apps() -> Result<Vec<(u32, String)>> {
+    use windows::Win32::Media::Audio::{
+        AudioSessionStateExpired, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, MMDeviceEnumerator,
+        eConsole, eRender,
+    };
+    use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+    use windows::core::Interface;
+
+    let mut with_sound = Vec::new();
+    unsafe {
+        // this thread's COM (fine to repeat: later calls just say it's already set up)
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let devices: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).context("no audio devices")?;
+        let speakers = devices.GetDefaultAudioEndpoint(eRender, eConsole).context("no speakers")?;
+        let manager: IAudioSessionManager2 = speakers.Activate(CLSCTX_ALL, None).context("no audio sessions")?;
+        let sessions = manager.GetSessionEnumerator()?;
+        for i in 0..sessions.GetCount()? {
+            let Ok(session) = sessions.GetSession(i) else { continue };
+            if session.GetState().is_ok_and(|s| s == AudioSessionStateExpired) {
+                continue; // the app closed its sound for good
+            }
+            if let Ok(pid) = session.cast::<IAudioSessionControl2>().and_then(|s| s.GetProcessId()) {
+                with_sound.push(pid);
+            }
+        }
+    }
+    Ok(crate::picker::screen_audio_apps(&with_sound, &processes()?, std::process::id()))
+}
+
+/// Every process: pid → (parent pid, program file name).
+fn processes() -> Result<std::collections::HashMap<u32, (u32, String)>> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    };
+    let mut all = std::collections::HashMap::new();
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).context("could not list processes")?;
+        let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
+        while more {
+            let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+            let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
+            all.insert(entry.th32ProcessID, (entry.th32ParentProcessID, name));
+            more = Process32NextW(snapshot, &mut entry).is_ok();
+        }
+        let _ = CloseHandle(snapshot);
+    }
+    Ok(all)
 }

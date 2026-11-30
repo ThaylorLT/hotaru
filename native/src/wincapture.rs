@@ -50,7 +50,7 @@ impl Picked {
     pub fn audio(&self) -> crate::wasapi::Loopback {
         match self.kind {
             Kind::Window { pid, .. } => crate::wasapi::Loopback::App { pid, name: self.app.clone() },
-            Kind::Screen { .. } => crate::wasapi::Loopback::AllButUs,
+            Kind::Screen { .. } => crate::wasapi::Loopback::Screen,
         }
     }
 }
