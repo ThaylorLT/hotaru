@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=hotaru
+Comment=Watch each other's screens, peer to peer
+Exec=hotaru
+Icon=hotaru
+Terminal=false
+Categories=Network;AudioVideo;Video;
+StartupWMClass=hotaru

@@ -4,7 +4,8 @@
 #   powershell -ExecutionPolicy Bypass -File packaging\windows\installer.ps1
 #
 # Needs what bundle.ps1 needs, plus Inno Setup 6 (winget install JRSoftware.InnoSetup).
-# Result: native\dist\hotaru-setup-<version>.exe  (version: Cargo.toml's)
+# Result: native\dist\hotaru-setup-<version>.exe and native\dist\hotaru-portable-<version>.zip
+# (version: Cargo.toml's)
 
 param(
     [switch]$NoBundle  # use the dist\hotaru folder as it is
@@ -34,3 +35,16 @@ if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed (see above)" }
 
 $setup = Join-Path $out "hotaru-setup-$version.exe"
 Write-Host ("done: {0}  ({1:N0} MB)" -f $setup, ((Get-Item $setup).Length / 1MB))
+
+# the portable zip: the same folder plus the marker that keeps settings next to the exe
+$staging = Join-Path $out "portable\hotaru"
+if (Test-Path (Join-Path $out "portable")) { Remove-Item -Recurse -Force (Join-Path $out "portable") }
+New-Item -ItemType Directory -Force $staging | Out-Null
+Copy-Item -Recurse "$source\*" $staging
+Set-Content -Path (Join-Path $staging "portable.txt") -Encoding ASCII `
+    -Value "This copy of hotaru is portable: it keeps its settings in this folder."
+$zip = Join-Path $out "hotaru-portable-$version.zip"
+if (Test-Path $zip) { Remove-Item -Force $zip }
+Compress-Archive -Path $staging -DestinationPath $zip
+Remove-Item -Recurse -Force (Join-Path $out "portable")
+Write-Host ("done: {0}  ({1:N0} MB)" -f $zip, ((Get-Item $zip).Length / 1MB))
