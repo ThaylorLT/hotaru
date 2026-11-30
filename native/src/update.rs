@@ -122,9 +122,11 @@ pub fn install(release: &Release, progress: impl Fn(u8)) -> Result<()> {
     if total > 0 && done < total {
         anyhow::bail!("the download broke off");
     }
-    // quiet: no questions, just a progress window; it closes us if we're still running
+    // fully quiet: no questions, no window; it closes us if we're still running. The test
+    // setting stays here, so the hotaru it opens afterwards is just the new version.
     std::process::Command::new(&path)
-        .args(["/SP-", "/SILENT", "/NOCANCEL", "/SUPPRESSMSGBOXES", "/NORESTART"])
+        .args(["/SP-", "/VERYSILENT", "/NOCANCEL", "/SUPPRESSMSGBOXES", "/NORESTART"])
+        .env_remove("HOTARU_UPDATE_TEST")
         .spawn()
         .context("couldn't start the installer")?;
     std::thread::sleep(Duration::from_millis(300));
