@@ -27,7 +27,7 @@ use crate::room::{DEFAULT_BITRATE_KBPS, Options, run, truncate};
 slint::include_modules!();
 
 /// Where "Create room" makes new rooms (the same server as the website).
-pub const DEFAULT_SERVER: &str = "https://telinha-je2k.onrender.com";
+pub const DEFAULT_SERVER: &str = "https://hotaru-1.onrender.com";
 
 pub fn run_window() -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
@@ -782,7 +782,7 @@ mod tests {
     #[test]
     fn new_links_work_like_the_website() {
         let link = new_room_link("Game Night!");
-        assert!(link.starts_with("https://telinha-je2k.onrender.com/#game-night."), "{link}");
+        assert!(link.starts_with("https://hotaru-1.onrender.com/#game-night."), "{link}");
         let room = Room::from_link(&link).unwrap();
         assert_eq!(room.label, "game-night");
         assert!(new_room_link("").split('#').nth(1).unwrap().len() >= 22);
@@ -791,7 +791,7 @@ mod tests {
 
     #[test]
     fn links_are_recognized() {
-        assert!(looks_like_link("https://telinha-je2k.onrender.com/#a.b"));
+        assert!(looks_like_link("https://hotaru-1.onrender.com/#a.b"));
         assert!(!looks_like_link("game night"));
     }
 

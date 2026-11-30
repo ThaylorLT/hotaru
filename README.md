@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/kleemxnn/hotaru/releases/latest"><b>Download</b></a> ·
-  <a href="https://telinha-je2k.onrender.com">Open in the browser</a>
+  <a href="https://hotaru-1.onrender.com">Open in the browser</a>
 </p>
 
 ---
@@ -57,7 +57,7 @@ picked, so the right app's sound goes with it.
 
 ### Browser
 
-Open [the website](https://telinha-je2k.onrender.com), make a room and send the link. Works in
+Open [the website](https://hotaru-1.onrender.com), make a room and send the link. Works in
 Chrome, Firefox and the browsers based on them. The browser shares screens with your mic or tab
 audio, not app sound; the app does that.
 

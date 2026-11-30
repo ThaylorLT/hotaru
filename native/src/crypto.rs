@@ -86,13 +86,13 @@ fn derive(frag: &str) -> (String, Aes256Gcm) {
 mod tests {
     use super::*;
 
-    const LINK: &str = "https://telinha-je2k.onrender.com/#game-night.Pc0Ltx2C6BDef-YZ6MRawQ";
+    const LINK: &str = "https://hotaru-1.onrender.com/#game-night.Pc0Ltx2C6BDef-YZ6MRawQ";
 
     #[test]
     fn parses_link_and_derives_room() {
         let room = Room::from_link(LINK).unwrap();
-        assert_eq!(room.origin, "https://telinha-je2k.onrender.com");
-        assert_eq!(room.ws_url, "wss://telinha-je2k.onrender.com/");
+        assert_eq!(room.origin, "https://hotaru-1.onrender.com");
+        assert_eq!(room.ws_url, "wss://hotaru-1.onrender.com/");
         assert_eq!(room.label, "game-night");
         assert_eq!(room.room_id.len(), 32);
         let local = Room::from_link("http://localhost:3000/#Pc0Ltx2C6BDef-YZ6MRawQ").unwrap();
@@ -108,7 +108,7 @@ mod tests {
         let sealed = room.seal(b"{\"hello\":{\"name\":\"Lucas\"}}", "1", "2");
         assert_eq!(room.unseal(&sealed, "1", "2").unwrap(), b"{\"hello\":{\"name\":\"Lucas\"}}");
         assert!(room.unseal(&sealed, "1", "3").is_err(), "redirected to another peer");
-        let other = Room::from_link("https://telinha-je2k.onrender.com/#game-night.Pc0Ltx2C6BDef-YZ6MRawX").unwrap();
+        let other = Room::from_link("https://hotaru-1.onrender.com/#game-night.Pc0Ltx2C6BDef-YZ6MRawX").unwrap();
         assert!(other.unseal(&sealed, "1", "2").is_err(), "different room key");
         let mut bytes = B64.decode(&sealed).unwrap();
         bytes[20] ^= 1;
