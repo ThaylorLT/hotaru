@@ -698,7 +698,8 @@ fn now_ms() -> i64 {
 }
 
 // ---------------------------------------------------------------------------------------------
-// settings: ~/.config/telinha/settings.json (Windows: %APPDATA%\telinha\settings.json)
+// settings: ~/.config/telinha/settings.json (Windows: %APPDATA%\telinha\settings.json; a
+// portable copy: settings.json next to telinha.exe)
 
 struct Settings {
     name: String,
@@ -710,6 +711,9 @@ struct Settings {
 
 impl Settings {
     fn path() -> Option<std::path::PathBuf> {
+        if let Some(dir) = crate::util::portable_dir() {
+            return Some(dir.join("settings.json"));
+        }
         let base = if cfg!(windows) {
             std::path::PathBuf::from(std::env::var_os("APPDATA")?)
         } else {
