@@ -21,7 +21,7 @@ or one at a time, with a chat on the side.
   only introduces you to each other.
 - **End-to-end encrypted.** The room's key is in the link, after the `#`, which browsers never send
   to the server. The server sees an opaque room id and encrypted messages it can't read.
-- **App sound** Share a window and its sound goes with it (Windows, and Linux on
+- **App sound.** Share a window and its sound goes with it (Windows, and Linux on
   Hyprland); share a whole screen and the sound of your apps goes with it.
 - **App or browser.** The desktop app (Windows, Linux) encodes with your GPU and shares app sound;
   anyone can also just open the link in a browser to watch or share.
