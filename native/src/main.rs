@@ -60,8 +60,9 @@ fn main() -> Result<()> {
             Some("audio-test") => audio::audio_test(args).await,
             Some("join") => room::join(args).await,
             Some("setup") => picker::setup(),
+            Some("update") => update::update_command(),
             _ => bail!(
-                "usage:\n  hotaru               (the app window)\n  hotaru {}\n  hotaru setup\n  hotaru selftest\n  hotaru {}\n  hotaru {}",
+                "usage:\n  hotaru               (the app window)\n  hotaru {}\n  hotaru setup\n  hotaru update\n  hotaru selftest\n  hotaru {}\n  hotaru {}",
                 room::USAGE,
                 video::USAGE,
                 audio::USAGE

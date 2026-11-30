@@ -1027,8 +1027,9 @@ fn updater(ui: &MainWindow) {
                         });
                     }
                 };
-                match crate::update::install(&release, progress) {
-                    // the installer takes it from here, and opens hotaru again when it's done
+                match crate::update::install(&release, progress, true) {
+                    // Windows: the installer takes it from here, and opens hotaru again when it's
+                    // done; Linux: the new version is already starting
                     Ok(()) => std::process::exit(0),
                     Err(e) => {
                         let text = format!("Update failed: {e:#}");
