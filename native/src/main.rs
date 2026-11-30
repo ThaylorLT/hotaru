@@ -25,6 +25,7 @@ mod room;
 mod share;
 mod ui;
 mod util;
+mod voice;
 mod video;
 #[cfg(target_os = "windows")]
 mod wasapi;

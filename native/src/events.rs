@@ -25,6 +25,17 @@ pub struct FileInfo {
     pub from: String,
 }
 
+/// Someone's voice (PROTOCOL.md: Voice): in it, mic off, hearing nobody.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct VoiceState {
+    pub on: bool,
+    pub muted: bool,
+    pub deaf: bool,
+}
+
+/// The id `Event::VoiceState` and `Event::Speaking` use for ourselves.
+pub const ME: &str = "me";
+
 /// How a download of a shared file is going (by the file's message id).
 #[derive(Clone, Debug, PartialEq)]
 pub enum FileState {
@@ -93,6 +104,12 @@ pub enum Event {
     Chat { msg: ChatMsg, mine: bool },
     /// a download of a shared file (`id`: its chat message) moved on
     File { id: String, state: FileState },
+    /// someone's voice state changed (`id`: their key, or `ME`)
+    VoiceState { id: String, name: String, state: VoiceState },
+    /// someone started or stopped speaking (`id`: their key, or `ME`)
+    Speaking { id: String, speaking: bool },
+    /// someone's voice started arriving
+    Hearing { name: String },
     /// someone's screen (or its audio) started arriving
     RemoteMedia { id: String, name: String, kind: String },
     RemoteStopped { id: String, name: String },
@@ -132,6 +149,11 @@ pub enum Command {
     /// download the file in this chat message / stop downloading it
     GetFile(String),
     CancelFile(String),
+    /// voice: talk with the room / stop; mic off; hear nobody
+    JoinVoice,
+    LeaveVoice,
+    Mute(bool),
+    Deafen(bool),
     Share,
     /// share something else, without stopping
     Switch,
@@ -222,6 +244,22 @@ impl Frontend for Terminal {
                 None if !mine => println!("[chat] {} {}: {}", hhmm(msg.ts), msg.name, msg.text),
                 None => {}
             },
+            Event::VoiceState { id, name, state } => {
+                let who = if id == ME { "you".to_string() } else { name };
+                let how = match (state.on, state.deaf, state.muted) {
+                    (false, _, _) => "not in voice",
+                    (true, true, _) => "in voice, deafened",
+                    (true, false, true) => "in voice, muted",
+                    (true, false, false) => "in voice",
+                };
+                println!("[voice] {who}: {how}");
+            }
+            Event::Speaking { id, speaking } => {
+                if std::env::var_os("HOTARU_DEBUG").is_some() || std::env::var_os("HOTARU_SHOW_SPEAKING").is_some() {
+                    println!("[voice] {id} {}", if speaking { "speaking" } else { "quiet" });
+                }
+            }
+            Event::Hearing { name } => println!("[voice] hearing {name}"),
             Event::File { id, state } => match state {
                 FileState::Downloading(_) => {}
                 FileState::Done(path) => println!("[file] {id}: saved to {}", path.display()),

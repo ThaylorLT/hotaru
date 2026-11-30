@@ -111,17 +111,39 @@ pub fn gain(slider: f64) -> f64 {
 
 /// Play someone's sound. Returns the branch and its volume element (see `gain`, and `mute`).
 pub fn play_audio(pipeline: &gst::Pipeline, pad: &gst::Pad, volume: f64, muted: bool) -> Result<(Branch, gst::Element)> {
+    // the output first: a sink that fails inside the pipeline would take the whole connection down
+    play(pipeline, pad, volume, muted, None, audio_output()?)
+}
+
+/// Play someone's voice (muted while we're deafened), through a level meter named "voicemeter"
+/// whose messages say when they speak (voice.rs: Meter). `out`: to the speakers, or (the
+/// terminal) nowhere, still metered.
+pub fn play_voice(pipeline: &gst::Pipeline, pad: &gst::Pad, out: bool, deaf: bool) -> Result<(Branch, gst::Element)> {
+    let meter = gst::ElementFactory::make("level")
+        .name(format!("voicemeter-{}", pad.name()))
+        .property("interval", crate::voice::METER_INTERVAL.as_nanos() as u64)
+        .property("post-messages", true)
+        .build()
+        .context("level missing (gst-plugins-good)")?;
+    let sink = if out { audio_output()? } else { gst::ElementFactory::make("fakesink").property("sync", true).property("async", false).build()? };
+    play(pipeline, pad, 1.0, deaf, Some(meter), sink)
+}
+
+fn play(pipeline: &gst::Pipeline, pad: &gst::Pad, volume: f64, muted: bool, meter: Option<gst::Element>, sink: gst::Element) -> Result<(Branch, gst::Element)> {
     let queue = gst::ElementFactory::make("queue").build()?;
     let decode = gst::ElementFactory::make("decodebin").build().context("decodebin missing (gst-plugins-base)")?;
     let convert = gst::ElementFactory::make("audioconvert").build()?;
     let resample = gst::ElementFactory::make("audioresample").build()?;
     let level = gst::ElementFactory::make("volume").property("volume", gain(volume)).property("mute", muted).build()?;
-    let sink = audio_output()?; // before touching the pipeline: a sink that fails in there would take the whole connection down
-    let elements = [&queue, &decode, &convert, &resample, &level, &sink];
-    pipeline.add_many(elements)?;
-    let linked = queue.link(&decode).is_ok() && gst::Element::link_many([&convert, &resample, &level, &sink]).is_ok();
+    let mut chain = vec![convert.clone(), resample.clone()];
+    chain.extend(meter.clone());
+    chain.extend([level.clone(), sink.clone()]);
+    let mut elements = vec![queue.clone(), decode.clone()];
+    elements.extend(chain.iter().cloned());
+    pipeline.add_many(&elements)?;
+    let linked = queue.link(&decode).is_ok() && gst::Element::link_many(&chain).is_ok();
     if !linked {
-        for e in elements {
+        for e in &elements {
             let _ = e.set_state(gst::State::Null);
             let _ = pipeline.remove(e);
         }
@@ -139,11 +161,11 @@ pub fn play_audio(pipeline: &gst::Pipeline, pad: &gst::Pad, volume: f64, muted: 
             }
         }
     });
-    for element in [&queue, &decode, &convert, &resample, &level, &sink] {
+    for element in &elements {
         element.sync_state_with_parent()?;
     }
     pad.link(&queue.static_pad("sink").context("queue has no sink pad")?)?;
-    Ok((Branch { pad: pad.clone(), elements: vec![queue, decode, convert, resample, level.clone(), sink] }, level))
+    Ok((Branch { pad: pad.clone(), elements }, level))
 }
 
 /// Copy one RGBA picture out of GStreamer (row by row: GStreamer may pad the rows).

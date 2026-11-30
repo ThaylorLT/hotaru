@@ -21,7 +21,7 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::crypto::Room;
-use crate::events::{ChatMsg, Command, Event, FileInfo, FileState, Frame, Frontend, PeerChange, SHARE_CANCELLED, hhmm};
+use crate::events::{ChatMsg, Command, Event, FileInfo, FileState, Frame, Frontend, ME, PeerChange, SHARE_CANCELLED, VoiceState, hhmm};
 use crate::room::{DEFAULT_BITRATE_KBPS, Options, run, truncate};
 
 slint::include_modules!();
@@ -128,6 +128,28 @@ pub fn run_window() -> Result<()> {
     ui.on_leave({
         let view = view.clone();
         move || view.borrow().command(Command::Leave)
+    });
+    ui.on_join_voice({
+        let view = view.clone();
+        move || view.borrow().command(Command::JoinVoice)
+    });
+    ui.on_leave_voice({
+        let view = view.clone();
+        move || view.borrow().command(Command::LeaveVoice)
+    });
+    ui.on_toggle_mute({
+        let view = view.clone();
+        move || {
+            let v = view.borrow().voice;
+            view.borrow().command(Command::Mute(!(v.muted || v.deaf)));
+        }
+    });
+    ui.on_toggle_deaf({
+        let view = view.clone();
+        move || {
+            let v = view.borrow().voice;
+            view.borrow().command(Command::Deafen(!v.deaf));
+        }
     });
     ui.on_copy_link({
         let (view, ui) = (view.clone(), ui.as_weak());
@@ -276,6 +298,9 @@ struct PeerView {
     name: String,
     state: i32,
     sharing: bool,
+    /// their voice state (None until they've told us), and whether they're talking
+    voice: Option<VoiceState>,
+    speaking: bool,
 }
 
 #[derive(Clone)]
@@ -307,6 +332,9 @@ struct View {
     lines: Rc<VecModel<Line>>,
     /// how downloads of shared files are going, by message id
     files: HashMap<String, FileState>,
+    /// our voice, and whether we're talking
+    voice: VoiceState,
+    speaking: bool,
     sharing: bool,
     share_description: String,
     audio_status: String,
@@ -334,6 +362,8 @@ impl View {
             chat: Vec::new(),
             lines: Rc::new(VecModel::default()),
             files: HashMap::new(),
+            voice: VoiceState::default(),
+            speaking: false,
             sharing: false,
             share_description: String::new(),
             audio_status: String::new(),
@@ -392,7 +422,7 @@ impl View {
                 match change {
                     PeerChange::Joined | PeerChange::Here => {
                         if !self.peers.iter().any(|(p, _)| *p == id) {
-                            self.peers.push((id.clone(), PeerView { name: name.clone(), state: 0, sharing: false }));
+                            self.peers.push((id.clone(), PeerView { name: name.clone(), state: 0, sharing: false, voice: None, speaking: false }));
                         }
                         if change == PeerChange::Joined {
                             self.system(&format!("{name} joined"));
@@ -419,6 +449,37 @@ impl View {
             }
             Event::Chat { msg, mine } => self.add_chat(msg, mine),
             Event::File { id, state } => self.file_state(id, state),
+            Event::VoiceState { id, name, state } => {
+                if id == ME {
+                    if state.on != self.voice.on {
+                        self.system(if state.on { "You joined voice." } else { "You left voice." });
+                    }
+                    self.voice = state;
+                    if !state.on {
+                        self.speaking = false;
+                    }
+                } else if let Some((_, p)) = self.peers.iter_mut().find(|(p, _)| *p == id) {
+                    // the first state we hear is how things are; after that, changes are news
+                    let news = p.voice.is_some_and(|old| old.on != state.on);
+                    p.voice = Some(state);
+                    if !state.on {
+                        p.speaking = false;
+                    }
+                    if news {
+                        self.system(&format!("{name} {} voice", if state.on { "joined" } else { "left" }));
+                    }
+                }
+                self.refresh();
+            }
+            Event::Speaking { id, speaking } => {
+                if id == ME {
+                    self.speaking = speaking;
+                } else if let Some((_, p)) = self.peers.iter_mut().find(|(p, _)| *p == id) {
+                    p.speaking = speaking;
+                }
+                self.refresh();
+            }
+            Event::Hearing { .. } => {}
             Event::RemoteMedia { id, name, kind } => {
                 if kind != "video" && kind != "audio" {
                     return;
@@ -500,6 +561,8 @@ impl View {
                 ui.set_asking_audio(false);
                 ui.set_picking_source(false);
                 self.source_question = None;
+                self.voice = VoiceState::default();
+                self.speaking = false;
                 ui.set_in_room(false);
                 if reason != "left" {
                     ui.set_join_error(upper_first(&reason).into());
@@ -691,9 +754,34 @@ impl View {
 
     fn refresh(&mut self) {
         let Some(ui) = self.ui.upgrade() else { return };
-        let mut members = vec![Member { name: self.my_name.clone().into(), me: true, state: 1, sharing: self.sharing }];
-        members.extend(self.peers.iter().map(|(_, p)| Member { name: p.name.clone().into(), me: false, state: p.state, sharing: p.sharing }));
+        let v = self.voice;
+        let mut members = vec![Member {
+            name: self.my_name.clone().into(),
+            me: true,
+            state: 1,
+            sharing: self.sharing,
+            voice: v.on,
+            muted: v.muted,
+            deaf: v.deaf,
+            speaking: self.speaking,
+        }];
+        members.extend(self.peers.iter().map(|(_, p)| {
+            let v = p.voice.unwrap_or_default();
+            Member {
+                name: p.name.clone().into(),
+                me: false,
+                state: p.state,
+                sharing: p.sharing,
+                voice: v.on,
+                muted: v.muted,
+                deaf: v.deaf,
+                speaking: p.speaking,
+            }
+        }));
         self.members.set_vec(members);
+        ui.set_in_voice(v.on);
+        ui.set_voice_muted(v.muted);
+        ui.set_voice_deaf(v.deaf);
 
         let mut tabs = vec![Tab { id: "".into(), label: format!("All ({})", self.tiles.row_count()).into() }];
         tabs.extend(self.tiles.iter().map(|t| Tab { id: t.id.clone(), label: t.name.clone() }));

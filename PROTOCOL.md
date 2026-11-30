@@ -79,6 +79,25 @@ Text frames, JSON: `{"type":"chat","id":"<uuid>","ts":<ms epoch>,"name":"Lucas",
 - No server storage: history lives only in the clients that are in the room.
 - Receivers add `stereo=1;sprop-stereo=1;maxaveragebitrate=256000` to Opus `fmtp` lines of incoming SDP.
 
+## Voice
+
+Talking, separate from sharing a screen: each person in voice sends their microphone as one more
+audio track (sendonly) on each connection, and plays everyone else's.
+
+- **Marking it:** a voice track's stream id (the `a=msid` stream id, `stream.id` in browsers)
+  starts with `hotaru-voice-`. Receivers play it as voice, never as a screen's sound or a tile.
+  Browsers can't choose their stream ids, so the website rewrites its microphone stream's id in the
+  SDP it sends (`<id>` → `hotaru-voice-<id>`): only the receiving side's label changes. The native
+  app sets that msid on its voice input.
+- **State:** `{"type":"voice","on":true,"muted":false,"deaf":false}` on the `chat` channel, sent
+  whenever it changes and when the channel opens (with the chat history). `on`: in voice. `muted`:
+  their mic is off. `deaf`: they hear nobody (deafened people are also muted).
+- **Leaving voice** sets the voice transceivers' direction to inactive (browsers: `removeTrack`) and
+  sends `on: false`.
+- **Speaking** isn't sent: each side measures the voice it receives (and its own microphone).
+- Microphones use echo cancellation, noise suppression and automatic gain where available. Opus,
+  mono is fine; receivers don't need to do anything special.
+
 ## Files (on the same `chat` channel)
 
 Files go straight from the person who shares them to each person who downloads them, over the

@@ -20,7 +20,7 @@ $ErrorActionPreference = "Stop"
 # installation has them.
 $Required = @(
     # basics, and what decodebin needs to find decoders
-    "coreelements", "app", "playback", "typefindfunctions", "autodetect", "volume",
+    "coreelements", "app", "playback", "typefindfunctions", "autodetect", "volume", "level",
     "audioconvert", "audioresample", "audiotestsrc", "audiomixer", "videotestsrc", "videoconvertscale",
     # connections: WebRTC, ICE, encryption, chat channel, RTP
     "webrtc", "nice", "dtls", "srtp", "sctp", "rtp", "rtpmanager",

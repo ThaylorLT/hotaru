@@ -64,7 +64,7 @@ pub fn selftest() -> anyhow::Result<()> {
         "appsrc", "appsink", "queue", "capsfilter", "h264parse", "opusenc", "audiomixer", "audiotestsrc",
         "videotestsrc", "audioconvert", "audioresample", "videoconvert", "x264enc",
         // receiving
-        "decodebin", "typefind", "opusdec", "vp8dec", "avdec_h264", "volume", "autoaudiosink",
+        "decodebin", "typefind", "opusdec", "vp8dec", "avdec_h264", "volume", "level", "autoaudiosink",
     ];
     #[cfg(target_os = "windows")]
     const PLATFORM: &[&str] = &["d3d11screencapturesrc", "d3d11convert", "d3d11download", "wasapi2src", "wasapi2sink"];

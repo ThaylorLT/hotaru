@@ -59,7 +59,7 @@ const tiles = (p) => p.$$eval('.tile', (els) => els.map((t) => {
 
   const browser = await puppeteer.launch({
     executablePath: CHROME, headless: 'new', protocolTimeout: 20000, timeout: 20000,
-    args: ['--no-sandbox', '--no-proxy-server', '--disable-background-networking', '--disable-sync', '--no-first-run', '--disable-gpu', '--disable-component-update', '--disable-features=MediaRouter,OptimizationHints', '--autoplay-policy=no-user-gesture-required', '--use-fake-ui-for-media-stream'],
+    args: ['--no-sandbox', '--no-proxy-server', '--disable-background-networking', '--disable-sync', '--no-first-run', '--disable-gpu', '--disable-component-update', '--disable-features=MediaRouter,OptimizationHints', '--autoplay-policy=no-user-gesture-required', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'],
   });
 
   try {
@@ -198,6 +198,71 @@ const tiles = (p) => p.$$eval('.tile', (els) => els.map((t) => {
       });
       check('files: a file the sharer no longer has fails with a reason', refused?.kind === 'failed' && /isn't shared anymore/.test(refused.why), JSON.stringify(refused));
       fs.rmSync(dir, { recursive: true, force: true });
+    }
+
+    // Voice: Chrome's fake microphone beeps, which is enough to see sound arrive and stop
+    {
+      const voiceOf = (p) => p.evaluate(() => {
+        const peer = [...peers.values()][0];
+        return { inVoice: !!peer?.voiceIn, playing: !!peer?.voiceIn && !peer.voiceIn.el.paused, muted: peer?.voiceIn?.el.muted,
+          speaking: !!peer?.speaking, state: peer?.voiceState, tiles: [...document.querySelectorAll('.tile .label')].filter((l) => l.textContent === 'Lucas').length,
+          icon: document.querySelector('#members .member:not(.self) .tag use[href*="mic"], #members .member:not(.self) .tag use[href*="headphones"]')?.getAttribute('href') };
+      });
+      // bytes of their voice that reached us so far
+      const voiceBytes = (p) => p.evaluate(async () => {
+        const peer = [...peers.values()][0];
+        if (!peer?.voiceIn) return 0;
+        const id = peer.voiceIn.stream.getAudioTracks()[0]?.id;
+        let n = 0;
+        (await peer.pc.getStats()).forEach((r) => { if (r.type === 'inbound-rtp' && r.kind === 'audio' && r.trackIdentifier === id) n = r.bytesReceived; });
+        return n;
+      });
+      const level = (p) => p.evaluate(async () => {
+        const peer = [...peers.values()][0];
+        const id = peer?.voiceIn?.stream.getAudioTracks()[0]?.id;
+        let lvl = 0;
+        (await peer.pc.getStats()).forEach((r) => { if (r.type === 'inbound-rtp' && r.kind === 'audio' && r.trackIdentifier === id) lvl = r.audioLevel ?? 0; });
+        return lvl;
+      });
+      await click(a, '#voiceBtn');
+      const heard = await until(async () => { const v = await voiceOf(b); return v.playing && v.state?.on ? v : null; });
+      check('voice: Suélen plays Lucas\'s voice, not as a tile', !!heard && heard.tiles === 0, JSON.stringify(await voiceOf(b)));
+      check('voice: Suélen\'s list shows Lucas in voice', heard?.icon === '#i-headphones', JSON.stringify(heard));
+      check('voice: "Lucas joined voice" in Suélen\'s chat', (await b.$$eval('#messages .sys', (els) => els.map((e) => e.textContent))).some((t) => t.includes('Lucas joined voice')));
+      const b1 = await voiceBytes(b); await sleep(1500); const b2 = await voiceBytes(b);
+      check('voice: sound keeps arriving', b2 > b1 + 2000, `${b1} → ${b2}`);
+      check('voice: Lucas shows as speaking (the beeps)', !!(await until(async () => (await voiceOf(b)).speaking)));
+      const loud = await until(async () => (await level(b)) > 0.01);
+      check('voice: Suélen hears sound (level above zero)', !!loud);
+      // mute with the keyboard shortcut
+      await a.bringToFront();
+      await a.keyboard.down('Control'); await a.keyboard.down('Shift'); await a.keyboard.press('KeyM'); await a.keyboard.up('Shift'); await a.keyboard.up('Control');
+      const muted = await until(async () => { const v = await voiceOf(b); return v.state?.muted ? v : null; });
+      check('voice: Ctrl+Shift+M mutes; Suélen sees the muted icon', muted?.icon === '#i-mic-off', JSON.stringify(await voiceOf(b)));
+      const silent = await until(async () => (await level(b)) < 0.001 && !(await voiceOf(b)).speaking, 8000);
+      check('voice: muted means silence and no speaking ring', !!silent);
+      await click(a, '#micBtn');
+      check('voice: unmuting brings the sound back', !!(await until(async () => (await level(b)) > 0.01)));
+      // both in voice, Suélen deafens: she hears nothing, Lucas sees it
+      await click(b, '#voiceBtn');
+      check('voice: Lucas plays Suélen\'s voice too', !!(await until(async () => (await voiceOf(a)).playing)));
+      await click(b, '#deafBtn');
+      check('voice: deafened plays nothing', (await voiceOf(b)).muted === true);
+      check('voice: Lucas sees Suélen deafened', (await until(async () => (await voiceOf(a)).icon === '#i-headphones-off')), JSON.stringify(await voiceOf(a)));
+      check('voice: deafened is also muted', (await until(async () => (await level(a)) < 0.001, 8000)));
+      await click(b, '#deafBtn');
+      check('voice: undeafen plays again', (await voiceOf(b)).muted === false);
+      // a screen share on top of voice: one tile, voice goes on
+      await click(a, '#shareBtn');
+      const both = await until(async () => { const v = await voiceOf(b); return v.tiles === 1 && v.playing ? v : null; });
+      check('voice: screen share and voice together (one tile, voice still playing)', !!both, JSON.stringify(await voiceOf(b)));
+      await click(a, '#stopBtn');
+      check('voice: stopping the share keeps voice', !!(await until(async () => { const v = await voiceOf(b); return v.tiles === 0 && v.playing; })));
+      // leaving voice
+      await click(a, '#leaveVoiceBtn');
+      check('voice: Suélen stops playing Lucas after he leaves voice', !!(await until(async () => !(await voiceOf(b)).inVoice)), JSON.stringify(await voiceOf(b)));
+      check('voice: "Lucas left voice"', (await b.$$eval('#messages .sys', (els) => els.map((e) => e.textContent))).some((t) => t.includes('Lucas left voice')));
+      await click(b, '#leaveVoiceBtn');
     }
 
     // Theme toggle

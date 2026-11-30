@@ -32,7 +32,7 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::crypto::Room;
-use crate::events::{ChatMsg, Command, Event, FileState, Frontend, PeerChange, Terminal};
+use crate::events::{ChatMsg, Command, Event, FileState, Frontend, PeerChange, Terminal, VoiceState};
 use crate::picker;
 use crate::share::{Inputs, Share};
 
@@ -118,6 +118,11 @@ struct App {
     chat: Mutex<Chat>,
     /// files we share and download (files.rs)
     files: crate::files::Files,
+    /// our microphone while we're in voice, and our voice state (voice.rs, PROTOCOL.md: Voice)
+    voice: Mutex<Option<crate::voice::Voice>>,
+    voice_state: Mutex<VoiceState>,
+    /// the stream our voice is in: "hotaru-voice-…", which tells others it's voice
+    voice_msid: String,
     ice: Ice,
     /// our screen, while we're sharing it
     share: Mutex<Option<Share>>,
@@ -233,6 +238,11 @@ struct Peer {
     /// their sound: volume 0.0–1.0 and muted, set from the window; and where it applies
     volume: Mutex<(f64, bool)>,
     volume_element: Mutex<Option<gst::Element>>,
+    /// our voice going to them (kept after leaving voice, like `media`)
+    voice_out: Mutex<Option<(gst_app::AppSrc, WebRTCRTPTransceiver)>>,
+    /// their voice: its volume element (muted while we're deafened), and their voice state
+    voice_in: Mutex<Option<gst::Element>>,
+    voice_state: Mutex<Option<VoiceState>>,
 }
 
 struct MediaOut {
@@ -292,10 +302,16 @@ pub async fn join(args: impl Iterator<Item = String>) -> Result<()> {
                 "/switch" => Command::Switch,
                 "/stop" => Command::Stop,
                 "" => continue,
+                "/voice" => Command::JoinVoice,
+                "/leavevoice" => Command::LeaveVoice,
+                "/mute" => Command::Mute(true),
+                "/unmute" => Command::Mute(false),
+                "/deaf" => Command::Deafen(true),
+                "/undeaf" => Command::Deafen(false),
                 cmd if cmd.starts_with("/send ") => Command::SendFile(cmd[6..].trim().into()),
                 cmd if cmd.starts_with("/get ") => Command::GetFile(cmd[5..].trim().into()),
                 cmd if cmd.starts_with('/') && !cmd.contains(' ') => {
-                    println!("[room] commands: /share, /switch, /stop, /send FILE, /get ID, /quit");
+                    println!("[room] commands: /share, /switch, /stop, /send FILE, /get ID, /voice, /mute, /unmute, /deaf, /undeaf, /leavevoice, /quit");
                     continue;
                 }
                 text => Command::Chat(text.to_string()),
@@ -339,6 +355,9 @@ pub async fn run(opts: Options, ui: Arc<dyn Frontend>, mut commands: mpsc::Unbou
         bitrate_kbps: opts.bitrate_kbps,
         msid: format!("hotaru-{}", uuid::Uuid::new_v4()),
         files: Default::default(),
+        voice: Mutex::new(None),
+        voice_state: Mutex::default(),
+        voice_msid: format!("hotaru-voice-{}", uuid::Uuid::new_v4()),
         runtime: tokio::runtime::Handle::current(),
         ui,
     });
@@ -353,6 +372,15 @@ pub async fn run(opts: Options, ui: Arc<dyn Frontend>, mut commands: mpsc::Unbou
                 Command::SendFile(path) => send_file(&worker, &path),
                 Command::GetFile(id) => get_file(&worker, &id),
                 Command::CancelFile(id) => cancel_file(&worker, &id),
+                Command::JoinVoice => join_voice(&worker),
+                Command::LeaveVoice => leave_voice(&worker),
+                Command::Mute(muted) => set_voice(&worker, |v| {
+                    v.muted = muted;
+                    if !muted {
+                        v.deaf = false; // unmuting also undeafens (as in Discord)
+                    }
+                }),
+                Command::Deafen(deaf) => set_voice(&worker, |v| v.deaf = deaf),
                 Command::Share => start_share(&worker).await,
                 Command::Switch => switch_share(&worker).await,
                 Command::Stop => stop_share(&worker, "stopped sharing"),
@@ -785,6 +813,7 @@ fn on_description(app: &Arc<App>, peer: &Arc<Peer>, desc: &Value) {
                     // first offer answered: from now on we may offer too, e.g. our screen
                     if !peer3.can_offer.swap(true, Ordering::SeqCst) {
                         attach_media(&app, &peer3);
+                        attach_voice(&app, &peer3);
                     }
                 }
                 Err(_) => app.problem("webrtc", format!("could not create an answer: {s}")),
@@ -904,7 +933,8 @@ fn negotiate(app: &Arc<App>, peer: &Arc<Peer>) {
 /// changing a direction from on-new-transceiver (while it's being applied) runs webrtcbin's
 /// negotiation check mid-update, which aborts on an assertion (seen with GStreamer 1.28).
 fn receive_only(peer: &Peer) {
-    let ours: Vec<WebRTCRTPTransceiver> = peer.media.lock().unwrap().as_ref().map(|m| m.transceivers.to_vec()).unwrap_or_default();
+    let mut ours: Vec<WebRTCRTPTransceiver> = peer.media.lock().unwrap().as_ref().map(|m| m.transceivers.to_vec()).unwrap_or_default();
+    ours.extend(peer.voice_out.lock().unwrap().as_ref().map(|(_, t)| t.clone())); // our voice sends too
     for i in 0.. {
         let Some(t) = peer.webrtc.emit_by_name::<Option<WebRTCRTPTransceiver>>("get-transceiver", &[&i]) else { break };
         if !ours.contains(&t) && t.property::<WebRTCRTPTransceiverDirection>("direction") == WebRTCRTPTransceiverDirection::Sendonly {
@@ -962,6 +992,9 @@ fn create_peer(app: &Arc<App>, id: &str, initiator: bool) -> Result<Arc<Peer>> {
         branches: Mutex::default(),
         volume: Mutex::new((1.0, false)),
         volume_element: Mutex::new(None),
+        voice_out: Mutex::new(None),
+        voice_in: Mutex::new(None),
+        voice_state: Mutex::new(None),
     });
 
     // callbacks hold weak references: when someone leaves, their connection can be freed
@@ -1023,6 +1056,31 @@ fn create_peer(app: &Arc<App>, id: &str, initiator: bool) -> Result<Arc<Peer>> {
             .current_caps()
             .and_then(|c| c.structure(0).and_then(|s| s.get::<String>("media").ok()))
             .unwrap_or_else(|| "media".into());
+        // their voice (PROTOCOL.md: Voice): played (and metered), never a tile or the screen's sound
+        let stream = incoming_stream(&peer.webrtc, pad).unwrap_or_default();
+        if kind == "audio" && stream.starts_with("hotaru-voice-") {
+            let deaf = app.voice_state.lock().unwrap().deaf;
+            match crate::incoming::play_voice(&pipeline, pad, app.ui.wants_media(), deaf) {
+                Ok((branch, volume)) => {
+                    *peer.voice_in.lock().unwrap() = Some(volume);
+                    if let Some(old) = peer.branches.lock().unwrap().insert("voice".into(), branch) {
+                        if old.pad != *pad {
+                            old.remove(&pipeline);
+                        }
+                    }
+                }
+                Err(e) => {
+                    app.problem("voice", format!("can't play {}'s voice: {e:#}", peer.name()));
+                    if let Ok(sink) = gst::ElementFactory::make("fakesink").property("sync", false).property("async", false).build() {
+                        if pipeline.add(&sink).is_ok() && sink.sync_state_with_parent().is_ok() {
+                            let _ = pad.link(&sink.static_pad("sink").expect("fakesink has a sink pad"));
+                        }
+                    }
+                }
+            }
+            app.ui.event(Event::Hearing { name: peer.name() });
+            return;
+        }
         let branch = match kind.as_str() {
             "video" if app.ui.wants_media() => {
                 let (ui, id) = (app.ui.clone(), peer.key.clone());
@@ -1063,11 +1121,18 @@ fn create_peer(app: &Arc<App>, id: &str, initiator: bool) -> Result<Arc<Peer>> {
     let bus = pipeline.bus().expect("pipelines have a bus");
     let (peer_id, ui, get) = (id.to_string(), app.ui.clone(), both.clone());
     std::thread::spawn(move || {
+        let mut meter = crate::voice::Meter::default();
         for msg in bus.iter_timed(gst::ClockTime::NONE) {
             if crate::util::is_bus_watch_done(&msg) {
                 break;
             }
             match msg.view() {
+                // their voice's level: speaking or not
+                gst::MessageView::Element(e) if msg.src().is_some_and(|s| s.name().starts_with("voicemeter")) => {
+                    if let (Some(change), Some((_, peer))) = (e.structure().and_then(|s| meter.update(s)), get()) {
+                        ui.event(Event::Speaking { id: peer.key.clone(), speaking: change });
+                    }
+                }
                 // the chat transport errors out whenever someone leaves abruptly: that's
                 // "X left", not a problem. For an old connection (from before a server
                 // reconnect) it's the only sign they left: no server tells us any more.
@@ -1103,6 +1168,7 @@ fn create_peer(app: &Arc<App>, id: &str, initiator: bool) -> Result<Arc<Peer>> {
         setup_chat_channel(app, &peer, dc);
         peer.can_offer.store(true, Ordering::SeqCst);
         attach_media(app, &peer); // if we're already sharing, the first offer carries it too
+        attach_voice(app, &peer); // the same for our voice
         negotiate(app, &peer); // in case webrtcbin's request came before we were ready
     }
     Ok(peer)
@@ -1357,9 +1423,9 @@ fn create_media_out(app: &Arc<App>, peer: &Arc<Peer>) -> Result<MediaOut> {
         .context("rtph264pay missing (gst-plugins-good)")?;
     let audio_pay = gst::ElementFactory::make("rtpopuspay").property("pt", audio_pt).build().context("rtpopuspay missing (gst-plugins-good)")?;
 
-    peer.media_waiting.store(2, Ordering::SeqCst);
-    let (video, video_t) = add_input(app, peer, "screen-video", video_pay, &video_prefs)?;
-    let (audio, audio_t) = add_input(app, peer, "screen-audio", audio_pay, &audio_prefs)?;
+    peer.media_waiting.fetch_add(2, Ordering::SeqCst);
+    let (video, video_t) = add_input(app, peer, "screen-video", video_pay, &video_prefs, &app.msid)?;
+    let (audio, audio_t) = add_input(app, peer, "screen-audio", audio_pay, &audio_prefs, &app.msid)?;
 
     // their browser lost a picture or just started: the encoder sends a keyframe
     let weak_app = Arc::downgrade(app);
@@ -1379,7 +1445,7 @@ fn create_media_out(app: &Arc<App>, peer: &Arc<Peer>) -> Result<MediaOut> {
 }
 
 /// appsrc → payloader → a new sendonly transceiver of webrtcbin, in our stream (msid).
-fn add_input(app: &Arc<App>, peer: &Arc<Peer>, name: &str, pay: gst::Element, prefs: &gst::Caps) -> Result<(gst_app::AppSrc, WebRTCRTPTransceiver)> {
+fn add_input(app: &Arc<App>, peer: &Arc<Peer>, name: &str, pay: gst::Element, prefs: &gst::Caps, msid: &str) -> Result<(gst_app::AppSrc, WebRTCRTPTransceiver)> {
     // timestamps come from the sharing pipeline as they are (same clock: util::use_shared_clock)
     let appsrc = gst_app::AppSrc::builder().name(name).is_live(true).format(gst::Format::Time).build();
     // a stuck connection drops its oldest data instead of piling it up
@@ -1390,7 +1456,7 @@ fn add_input(app: &Arc<App>, peer: &Arc<Peer>, name: &str, pay: gst::Element, pr
 
     let sink = peer.webrtc.request_pad_simple("sink_%u").context("webrtcbin refused an input")?;
     if sink.find_property("msid").is_some() {
-        sink.set_property("msid", &app.msid); // video and audio: one stream, one tile
+        sink.set_property("msid", msid); // the screen's video and audio: one stream, one tile
     }
     let transceiver = sink.property::<WebRTCRTPTransceiver>("transceiver");
     transceiver.set_property("direction", WebRTCRTPTransceiverDirection::Sendonly);
@@ -1638,6 +1704,7 @@ fn setup_chat_channel(app: &Arc<App>, peer: &Arc<Peer>, dc: WebRTCDataChannel) {
             for m in app.chat.lock().unwrap().log.iter() {
                 dc.send_string(Some(&chat_json(m)));
             }
+            dc.send_string(Some(&voice_json(&app.voice_state.lock().unwrap())));
         }
     };
     // webrtcbin sometimes loses the first messages that arrive on a channel it's still setting
@@ -1655,6 +1722,7 @@ fn setup_chat_channel(app: &Arc<App>, peer: &Arc<Peer>, dc: WebRTCDataChannel) {
         on_open(&dc);
     }
     let weak_for_data = weak_app.clone();
+    let weak_voice_peer = Arc::downgrade(peer);
     dc.connect_on_message_data(move |_, data| {
         if let (Some(app), Some(data)) = (weak_for_data.upgrade(), data) {
             receive_file_data(&app, &data);
@@ -1665,6 +1733,19 @@ fn setup_chat_channel(app: &Arc<App>, peer: &Arc<Peer>, dc: WebRTCDataChannel) {
         let Ok(frame) = serde_json::from_str::<Value>(text) else { return };
         if frame["type"] == "sync" {
             sync_history(dc);
+            return;
+        }
+        if frame["type"] == "voice" {
+            let Some(peer) = weak_voice_peer.upgrade() else { return };
+            let state = VoiceState {
+                on: frame["on"].as_bool().unwrap_or(false),
+                muted: frame["muted"].as_bool().unwrap_or(false),
+                deaf: frame["deaf"].as_bool().unwrap_or(false),
+            };
+            let changed = peer.voice_state.lock().unwrap().replace(state) != Some(state);
+            if changed {
+                app.ui.event(Event::VoiceState { id: peer.key.clone(), name: peer.name(), state });
+            }
             return;
         }
         let tid = frame["tid"].as_str().and_then(crate::files::parse_tid);
@@ -1712,6 +1793,155 @@ fn post_chat(app: &Arc<App>, m: ChatMsg) {
             }
         }
     }
+}
+
+// ---- voice (PROTOCOL.md: Voice) ----------------------------------------------------------
+
+fn join_voice(app: &Arc<App>) {
+    if app.voice.lock().unwrap().is_some() {
+        return;
+    }
+    let weak = Arc::downgrade(app);
+    let voice = match crate::voice::Voice::start(move |speaking| {
+        if let Some(app) = weak.upgrade() {
+            app.ui.event(Event::Speaking { id: crate::events::ME.into(), speaking });
+        }
+    }) {
+        Ok(voice) => voice,
+        Err(e) => return app.problem("voice", format!("couldn't use your microphone: {e:#}")),
+    };
+    *app.voice.lock().unwrap() = Some(voice);
+    set_voice(app, |v| *v = VoiceState { on: true, muted: false, deaf: false });
+    for peer in app.peers.lock().unwrap().values().cloned().collect::<Vec<_>>() {
+        attach_voice(app, &peer);
+    }
+}
+
+fn leave_voice(app: &Arc<App>) {
+    let Some(voice) = app.voice.lock().unwrap().take() else { return };
+    voice.stop();
+    for peer in app.peers.lock().unwrap().values().cloned().collect::<Vec<_>>() {
+        let had = match peer.voice_out.lock().unwrap().as_ref() {
+            Some((_, transceiver)) => {
+                transceiver.set_property("direction", WebRTCRTPTransceiverDirection::Inactive);
+                true
+            }
+            None => false,
+        };
+        if had {
+            negotiate(app, &peer);
+        }
+    }
+    set_voice(app, |v| *v = VoiceState::default());
+}
+
+/// Change our voice state, apply it (mic, others' voices) and tell everyone.
+fn set_voice(app: &Arc<App>, change: impl FnOnce(&mut VoiceState)) {
+    let state = {
+        let mut current = app.voice_state.lock().unwrap();
+        let mut next = *current;
+        change(&mut next);
+        if !next.on {
+            next = VoiceState::default(); // muting or deafening outside voice does nothing
+        }
+        if next == *current {
+            return;
+        }
+        *current = next;
+        next
+    };
+    if let Some(voice) = app.voice.lock().unwrap().as_ref() {
+        voice.set_muted(state.muted || state.deaf);
+    }
+    for peer in app.all_peers() {
+        if let Some(volume) = peer.voice_in.lock().unwrap().as_ref() {
+            volume.set_property("mute", state.deaf);
+        }
+    }
+    let frame = voice_json(&state);
+    for peer in app.all_peers() {
+        if let Some(dc) = peer.dc.lock().unwrap().as_ref() {
+            if dc.property::<gst_webrtc::WebRTCDataChannelState>("ready-state") == gst_webrtc::WebRTCDataChannelState::Open {
+                dc.send_string(Some(&frame));
+            }
+        }
+    }
+    app.ui.event(Event::VoiceState { id: crate::events::ME.into(), name: app.name.clone(), state });
+}
+
+fn voice_json(state: &VoiceState) -> String {
+    json!({ "type": "voice", "on": state.on, "muted": state.muted, "deaf": state.deaf }).to_string()
+}
+
+/// Send our voice to this peer, if we're in voice and it's our turn to offer (as attach_media).
+fn attach_voice(app: &Arc<App>, peer: &Arc<Peer>) {
+    if !peer.can_offer.load(Ordering::SeqCst) || peer.orphan.load(Ordering::SeqCst) {
+        return;
+    }
+    let guard = app.voice.lock().unwrap();
+    let Some(voice) = guard.as_ref() else { return };
+    let existing = peer.voice_out.lock().unwrap().as_ref().map(|(appsrc, transceiver)| {
+        transceiver.set_property("direction", WebRTCRTPTransceiverDirection::Sendonly);
+        appsrc.clone()
+    });
+    let appsrc = match existing {
+        Some(appsrc) => appsrc,
+        None => match create_voice_out(app, peer) {
+            Ok((appsrc, transceiver)) => {
+                *peer.voice_out.lock().unwrap() = Some((appsrc.clone(), transceiver));
+                appsrc
+            }
+            Err(e) => {
+                drop(guard);
+                return app.problem("voice", format!("could not send your voice to {}: {e:#}", peer.name()));
+            }
+        },
+    };
+    voice.add_output(&peer.key, &appsrc);
+    drop(guard);
+    negotiate(app, peer);
+}
+
+/// Inside this peer's pipeline: appsrc (our voice, Opus) → RTP → webrtcbin, in our voice stream.
+fn create_voice_out(app: &Arc<App>, peer: &Arc<Peer>) -> Result<(gst_app::AppSrc, WebRTCRTPTransceiver)> {
+    let (_, pt) = pick_payload_types(peer);
+    let prefs = gst::Caps::builder("application/x-rtp")
+        .field("media", "audio")
+        .field("encoding-name", "OPUS")
+        .field("clock-rate", 48000i32)
+        .field("encoding-params", "2")
+        .field("payload", pt as i32)
+        .field("minptime", "10")
+        .field("useinbandfec", "1")
+        .build();
+    let pay = gst::ElementFactory::make("rtpopuspay").property("pt", pt).build().context("rtpopuspay missing (gst-plugins-good)")?;
+    peer.media_waiting.fetch_add(1, Ordering::SeqCst);
+    add_input(app, peer, "voice", pay, &prefs, &app.voice_msid).inspect_err(|_| {
+        peer.media_waiting.fetch_sub(1, Ordering::SeqCst);
+    })
+}
+
+/// The stream (msid) of the media section with this mid, in an SDP.
+fn msid_for_mid(sdp: &str, mid: &str) -> Option<String> {
+    let mid_line = format!("a=mid:{mid}");
+    let section = sdp.split("\nm=").find(|section| section.lines().any(|l| l.trim_end() == mid_line))?;
+    section.lines().find_map(|l| {
+        let l = l.trim_end();
+        if let Some(rest) = l.strip_prefix("a=msid:") {
+            return rest.split_whitespace().next().map(String::from);
+        }
+        let (_, rest) = l.strip_prefix("a=ssrc:")?.split_once(" msid:")?;
+        rest.split_whitespace().next().map(String::from)
+    })
+}
+
+/// Which stream an incoming pad belongs to (its transceiver's mid, looked up in their SDP).
+fn incoming_stream(webrtc: &gst::Element, pad: &gst::Pad) -> Option<String> {
+    pad.find_property("transceiver")?;
+    let transceiver = pad.property::<Option<WebRTCRTPTransceiver>>("transceiver")?;
+    let mid = transceiver.property::<Option<String>>("mid")?;
+    let remote = webrtc.property::<Option<WebRTCSessionDescription>>("remote-description")?;
+    msid_for_mid(&remote.sdp().as_text().ok()?, &mid)
 }
 
 // ---- files (PROTOCOL.md: Files) ----------------------------------------------------------
@@ -1931,6 +2161,19 @@ mod tests {
 
     fn msg(id: &str, ts: i64) -> ChatMsg {
         ChatMsg { id: id.into(), ts, name: "x".into(), text: "hi".into(), file: None }
+    }
+
+    #[test]
+    fn finds_the_stream_of_a_media_section() {
+        let sdp = "v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=mid:0\r\n\
+                   m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:1\r\na=msid:hotaru-voice-{abc} {t1}\r\n\
+                   m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:2\r\na=ssrc:5 msid:screen-x t2\r\n\
+                   m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:10\r\na=msid:screen-x t3\r\n";
+        assert_eq!(msid_for_mid(sdp, "1").as_deref(), Some("hotaru-voice-{abc}"));
+        assert_eq!(msid_for_mid(sdp, "2").as_deref(), Some("screen-x"), "from an ssrc line");
+        assert_eq!(msid_for_mid(sdp, "10").as_deref(), Some("screen-x"), "mid 1 isn't mid 10");
+        assert_eq!(msid_for_mid(sdp, "0"), None);
+        assert_eq!(msid_for_mid(sdp, "7"), None);
     }
 
     #[test]

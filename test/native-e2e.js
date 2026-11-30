@@ -52,7 +52,7 @@ function startGameWindow() {
 function startNative(link, name) {
   // HOTARU_FAKE_SCREEN: /share sends a moving test picture instead of opening the screen picker
   // ('2': every other /share or /switch gets another picture and size, to see a switch happen)
-  const env = { ...process.env, HOTARU_FAKE_SCREEN: '2', XDG_DOWNLOAD_DIR: NATIVE_DOWNLOADS };
+  const env = { ...process.env, HOTARU_FAKE_SCREEN: '2', XDG_DOWNLOAD_DIR: NATIVE_DOWNLOADS, HOTARU_FAKE_MIC: '1', HOTARU_SHOW_SPEAKING: '1' };
   if (AUDIO) env.HOTARU_FAKE_AUDIO_PID = String(gameWindow.pid);
   const proc = spawn(BIN, ['join', link, '--name', name], { stdio: ['pipe', 'pipe', 'pipe'], env });
   const lines = [];
@@ -86,7 +86,7 @@ function startNative(link, name) {
   const browser = await puppeteer.launch({
     executablePath: CHROME, headless: 'new',
     args: ['--no-sandbox', '--no-proxy-server', '--disable-background-networking', '--disable-sync', '--no-first-run',
-      '--disable-component-update', '--autoplay-policy=no-user-gesture-required'],
+      '--disable-component-update', '--autoplay-policy=no-user-gesture-required', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'],
   });
   const open = async (url, name, room) => {
     const ctx = await browser.createBrowserContext();
@@ -274,6 +274,46 @@ function startNative(link, name) {
     check('browser Lucas: still plays after Kailan left', !!(await until(() => playing(a))));
     const errs2 = native.lines.filter((l) => !l.startsWith('[debug]') && /failed decryption|could not|\[webrtc\]/i.test(l));
     check('native: no errors while sharing', errs2.length === 0, errs2.join('\n'));
+
+    // voice between the app and a browser (fake microphones: the app a steady tone, Chrome beeps),
+    // while the app shares its screen
+    {
+      const nativeVoice = (p) => p.evaluate(async () => {
+        const peer = [...peers.values()].find((x) => x.name === 'Nativo');
+        const id = peer?.voiceIn?.stream.getAudioTracks()[0]?.id;
+        let level = 0, bytes = 0;
+        if (id) (await peer.pc.getStats()).forEach((r) => { if (r.type === 'inbound-rtp' && r.kind === 'audio' && r.trackIdentifier === id) { level = r.audioLevel ?? 0; bytes = r.bytesReceived; } });
+        return { playing: !!peer?.voiceIn && !peer.voiceIn.el.paused, state: peer?.voiceState, speaking: !!peer?.speaking, level, bytes,
+          tiles: [...document.querySelectorAll('.tile .label')].filter((l) => l.textContent === 'Nativo').length };
+      });
+      native.say('/voice');
+      check('native: /voice joins voice', await until(() => native.has(/^\[voice\] you: in voice$/)), native.lines.slice(-8).join('\n'));
+      const heard = await until(async () => { const v = await nativeVoice(a); return v.playing && v.level > 0.01 ? v : null; });
+      check('browser: plays the app\'s voice, with sound', !!heard, JSON.stringify(await nativeVoice(a)));
+      check('browser: the app\'s voice is no extra tile (just its screen)', heard?.tiles === 1, JSON.stringify(heard));
+      check('browser: shows the app in voice, speaking', !!(await until(async () => { const v = await nativeVoice(a); return v.state?.on && v.speaking; })));
+      await a.bringToFront();
+      await a.$eval('#voiceBtn', (e) => e.click());
+      check('native: hears Lucas\'s voice', await until(() => native.has(/^\[voice\] hearing Lucas$/)), native.lines.slice(-8).join('\n'));
+      check('native: sees Lucas in voice', await until(() => native.has(/^\[voice\] Lucas: in voice$/)));
+      check('native: Lucas is speaking (measured from his sound)', await until(() => native.has(/^\[voice\] \S+ speaking$/) && native.lines.some((l) => /^\[voice\] \d+-\d+ speaking$/.test(l))), native.lines.filter((l) => l.startsWith('[voice]')).join('\n'));
+      native.say('/mute');
+      check('browser: sees the app muted', !!(await until(async () => (await nativeVoice(a)).state?.muted)));
+      check('browser: the app\'s muted voice is silent', !!(await until(async () => (await nativeVoice(a)).level < 0.001, 8000)), JSON.stringify(await nativeVoice(a)));
+      native.say('/unmute');
+      check('browser: unmuted, sound again', !!(await until(async () => { const v = await nativeVoice(a); return !v.state?.muted && v.level > 0.01; })), JSON.stringify(await nativeVoice(a)) + '\n' + native.lines.filter((l) => l.startsWith('[voice]')).join('\n'));
+      native.say('/deaf');
+      check('browser: sees the app deafened', !!(await until(async () => (await nativeVoice(a)).state?.deaf)));
+      native.say('/undeaf');
+      await a.$eval('#micBtn', (e) => e.click());
+      check('native: sees Lucas muted', await until(() => native.has(/^\[voice\] Lucas: in voice, muted$/)));
+      await a.$eval('#leaveVoiceBtn', (e) => e.click());
+      check('native: sees Lucas leave voice', await until(() => native.has(/^\[voice\] Lucas: not in voice$/)));
+      native.say('/leavevoice');
+      check('browser: stops playing the app\'s voice after it leaves', !!(await until(async () => !(await nativeVoice(a)).playing)), JSON.stringify(await nativeVoice(a)));
+      check('browser: "Nativo left voice"', !!(await until(async () => (await sys(a)).some((t) => t.includes('Nativo left voice')), 5000)), JSON.stringify((await sys(a)).slice(-6)) + JSON.stringify(await nativeVoice(a)));
+      check('browser: the app\'s screen still plays after voice', !!(await until(() => playing(a))));
+    }
 
     // files between the app and a browser, both ways, byte for byte (while the app shares its screen)
     {

@@ -67,6 +67,14 @@
   .member .tag { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; color: var(--dim); font-size: 11px; }
   .member .tag .ic { width: 13px; height: 13px; }
   #controls { padding: 8px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 5px; }
+  #voiceOn { display: flex; gap: 5px; }
+  #voiceOn .vbtn { flex: none; width: 34px; display: inline-flex; align-items: center; justify-content: center; padding: 4px 0; }
+  #voiceOn .vbtn .ic { width: 15px; height: 15px; }
+  #voiceOn .vbtn.off { color: var(--danger); border-color: var(--danger); background: transparent; }
+  #leaveVoiceBtn { flex: 1; }
+  .member .dot { transition: box-shadow .1s; }
+  .member.speaking .dot { box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 50%, transparent); }
+  .member .tag .ic.off { color: var(--danger); }
 
   #center { display: flex; flex-direction: column; min-height: 0; }
   #tabs { display: flex; flex: none; height: 25px; background: var(--panel); border-bottom: 1px solid var(--line); overflow-x: auto; }
@@ -157,6 +165,10 @@
   <symbol id="i-minimize" viewBox="0 0 24 24"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></symbol>
   <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
   <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4"/></symbol>
+  <symbol id="i-mic-off" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4M3 3l18 18"/></symbol>
+  <symbol id="i-headphones" viewBox="0 0 24 24"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1v-6h3zM3 19a2 2 0 0 0 2 2h1v-6H3z"/></symbol>
+  <symbol id="i-headphones-off" viewBox="0 0 24 24"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1v-6h3zM3 19a2 2 0 0 0 2 2h1v-6H3zM3 3l18 18"/></symbol>
   <symbol id="i-attach" viewBox="0 0 24 24"><path d="M21 11.5l-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2L9.8 17.5a1.8 1.8 0 0 1-2.6-2.6l7.9-7.9"/></symbol>
 </svg>
 
@@ -179,6 +191,12 @@
     <div class="section">In this room</div>
     <div id="members"></div>
     <div id="controls">
+      <button id="voiceBtn">Join voice</button>
+      <div id="voiceOn" style="display:none">
+        <button id="micBtn" class="vbtn" title="Mute (Ctrl+Shift+M)"></button>
+        <button id="deafBtn" class="vbtn" title="Deafen (Ctrl+Shift+D)"></button>
+        <button id="leaveVoiceBtn" class="danger">Leave voice</button>
+      </div>
       <button id="shareBtn" class="primary">Share screen</button>
       <button id="stopBtn" class="danger" style="display:none">Stop sharing</button>
       <button id="copyBtn">Copy room link</button>
@@ -309,6 +327,12 @@ function memberRow(name, cls, tag) {
   const n = document.createElement('span'); n.className = 'name'; n.textContent = name;
   const t = document.createElement('span'); t.className = 'tag';
   if (tag.sharing) t.append(icon('screen', 'Sharing their screen'));
+  const v = tag.voice;
+  if (v?.on) {
+    const ic = icon(v.deaf ? 'headphones-off' : v.muted ? 'mic-off' : 'headphones', v.deaf ? 'Deafened' : v.muted ? 'Muted' : 'In voice');
+    if (v.deaf || v.muted) ic.classList.add('off');
+    t.append(ic);
+  }
   if (tag.text) t.append(tag.text);
   el.append(dot, n, t);
   return el;
@@ -316,7 +340,7 @@ function memberRow(name, cls, tag) {
 
 function renderMembers() {
   const box = $('members');
-  box.replaceChildren(memberRow(`${myName} (you)`, 'self connected', { sharing: !!localStream }));
+  box.replaceChildren(memberRow(`${myName} (you)`, 'self connected' + (me.speaking ? ' speaking' : ''), { sharing: !!localStream, voice: me.voice }));
   let ok = 0, relayed = 0;
   for (const p of peers.values()) {
     const st = p.pc.connectionState;
@@ -324,7 +348,8 @@ function renderMembers() {
     if (p.relay) relayed++;
     const cls = st === 'connected' ? 'connected' : st === 'failed' ? 'failed' : 'connecting';
     const text = [p.relay && 'relay', st === 'failed' && 'failed'].filter(Boolean).join(' · ');
-    box.append(memberRow(p.name, cls, { sharing: p.streams.size > 0, text }));
+    const talking = p.speaking && p.voiceState?.on && !p.voiceState.muted;
+    box.append(memberRow(p.name, cls + (talking ? ' speaking' : ''), { sharing: p.streams.size > 0, text, voice: p.voiceState }));
   }
   $('stConn').textContent = `${peers.size + 1} in room · ${ok}/${peers.size} connected` + (relayed ? ` · ${relayed} via relay` : '');
   $('stShare').replaceChildren(...(localStream ? [icon('screen'), 'Sharing your screen'] : []));
@@ -620,7 +645,7 @@ function createPeer(id, initiator) {
     try {
       peer.makingOffer = true;
       await pc.setLocalDescription();
-      send({ description: pc.localDescription });
+      send({ description: outgoing(pc.localDescription) });
     } catch (e) { console.error(e); } finally { peer.makingOffer = false; }
   };
   pc.onicecandidate = ({ candidate }) => candidate && send({ candidate });
@@ -630,6 +655,7 @@ function createPeer(id, initiator) {
   };
   pc.ontrack = ({ streams: [stream] }) => {
     if (!stream) return;
+    if (stream.id.startsWith(VOICE)) return attachVoice(peer, stream); // their microphone
     if (!peer.streams.has(stream.id)) addSystem(`${peer.name} started sharing`);
     peer.streams.add(stream.id);
     showTile(stream.id, stream, peer.name, false, key);
@@ -647,6 +673,7 @@ function createPeer(id, initiator) {
   peer.deferTracks = !initiator;
 
   if (localStream && !peer.deferTracks) addLocalTracks(peer);
+  if (!peer.deferTracks) addVoiceTrack(peer);
   renderMembers();
   return peer;
 }
@@ -654,7 +681,10 @@ function createPeer(id, initiator) {
 function setupChannel(peer, dc) {
   peer.dc = dc;
   dc.binaryType = 'arraybuffer'; // file data (Firefox and Chrome default differently)
-  const syncHistory = () => { for (const m of chatLog) if (!m.sys) dcSend(peer, { type: 'chat', ...m }); };
+  const syncHistory = () => {
+    for (const m of chatLog) if (!m.sys) dcSend(peer, { type: 'chat', ...m });
+    dcSend(peer, { type: 'voice', ...me.voice });
+  };
   if (dc.readyState === 'open') syncHistory(); else dc.onopen = syncHistory;
   // no server is left to say an old connection's person left: its chat channel closing does
   dc.onclose = () => { if (peer.orphan) dropOrphan(peer); };
@@ -664,6 +694,7 @@ function setupChannel(peer, dc) {
     try { m = JSON.parse(data); } catch { return; }
     if (m.type === 'chat') addChat(m);
     else if (m.type === 'sync') syncHistory(); // they missed it (the native app asks once open)
+    else if (m.type === 'voice') onVoiceState(peer, m);
     else if (m.type === 'file-get') serveFile(peer, m.id, m.tid);
     else if (m.type === 'file-cancel') { const job = sending.get(m.tid); if (job) job.stop = true; }
     else if (m.type === 'file-error') failDownload(m.tid, String(m.reason || "they couldn't send it").slice(0, 200));
@@ -673,6 +704,7 @@ function setupChannel(peer, dc) {
 function closePeer(key) {
   const p = peers.get(key);
   if (!p) return;
+  detachVoice(p);
   p.streams.forEach(removeTile);
   p.pc.close();
   peers.delete(key);
@@ -729,10 +761,11 @@ async function onSignal(from, data) {
       await pc.setRemoteDescription({ type: data.description.type, sdp });
       if (data.description.type === 'offer') {
         await pc.setLocalDescription();
-        signal(from, { description: pc.localDescription });
+        signal(from, { description: outgoing(pc.localDescription) });
         if (peer.deferTracks) { // first offer handled, now it's safe to add our stream
           peer.deferTracks = false;
           if (localStream) addLocalTracks(peer);
+          addVoiceTrack(peer);
         }
       }
     } else if (data.candidate) {
@@ -796,6 +829,162 @@ function stopShare() {
   renderMembers();
 }
 $('stopBtn').onclick = stopShare;
+
+// ---------- voice (PROTOCOL.md: Voice) ----------
+// Our microphone goes as one more audio track to everyone; theirs play through hidden <audio>
+// elements. A voice stream's id starts with "hotaru-voice-": browsers pick their own stream ids,
+// so we rename ours in the SDP we send (only the other side's label changes).
+const VOICE = 'hotaru-voice-';
+const me = { voice: { on: false, muted: false, deaf: false }, speaking: false, meter: null };
+let voiceStream = null;         // our microphone while in voice
+const voiceIds = new Set();     // every id our microphone streams had
+const voiceSeen = new Map();    // cid → were they in voice (to say "joined voice" / "left voice")
+let audioCtx = null;
+
+function outgoing(desc) {
+  let sdp = desc.sdp;
+  for (const id of voiceIds) sdp = sdp.split(id).join(VOICE + id);
+  return { type: desc.type, sdp };
+}
+
+function addVoiceTrack(peer) {
+  if (!voiceStream || peer.voiceSender || peer.orphan) return;
+  const [track] = voiceStream.getAudioTracks();
+  peer.voiceSender = peer.pc.addTransceiver(track, { direction: 'sendonly', streams: [voiceStream], sendEncodings: [{ maxBitrate: 64_000 }] }).sender;
+}
+
+// how loud a stream is, ten times a second: speaking (with a short hold, so words don't flicker)
+function meter(stream, onChange) {
+  audioCtx ??= new AudioContext();
+  audioCtx.resume().catch(() => {});
+  const src = audioCtx.createMediaStreamSource(stream);
+  const analyser = audioCtx.createAnalyser();
+  analyser.fftSize = 512;
+  src.connect(analyser);
+  const buf = new Float32Array(analyser.fftSize);
+  let speaking = false, loudAt = 0;
+  const timer = setInterval(() => {
+    analyser.getFloatTimeDomainData(buf);
+    let sum = 0;
+    for (const x of buf) sum += x * x;
+    if (Math.sqrt(sum / buf.length) > 0.015) loudAt = Date.now();
+    const now = Date.now() - loudAt < 300;
+    if (now !== speaking) { speaking = now; onChange(now); }
+  }, 100);
+  return { stop() { clearInterval(timer); src.disconnect(); } };
+}
+
+function attachVoice(peer, stream) {
+  if (peer.voiceIn?.stream === stream) return;
+  detachVoice(peer);
+  const el = new Audio();
+  el.autoplay = true;
+  el.srcObject = stream;
+  el.muted = me.voice.deaf;
+  el.play().catch(() => {});
+  peer.voiceIn = { stream, el, meter: meter(stream, (on) => { peer.speaking = on; renderMembers(); }) };
+  // only this stream emptying ends their voice (a renegotiation can hand us the track in a new one)
+  stream.onremovetrack = () => { if (!stream.getTracks().length && peer.voiceIn?.stream === stream) detachVoice(peer); };
+}
+
+function detachVoice(peer) {
+  if (!peer.voiceIn) return;
+  peer.voiceIn.meter.stop();
+  peer.voiceIn.el.pause();
+  peer.voiceIn.el.srcObject = null;
+  peer.voiceIn = null;
+  peer.speaking = false;
+  renderMembers();
+}
+
+function onVoiceState(peer, m) {
+  const st = { on: !!m.on, muted: !!m.muted, deaf: !!m.deaf };
+  const key = peer.cid || peer.key;
+  const was = voiceSeen.get(key);
+  // the first state we hear is how things are; after that, changes are news
+  if (was !== undefined && was !== st.on) addSystem(`${peer.name} ${st.on ? 'joined' : 'left'} voice`);
+  voiceSeen.set(key, st.on);
+  peer.voiceState = st;
+  renderMembers();
+}
+
+function announceVoice() {
+  for (const p of peers.values()) dcSend(p, { type: 'voice', ...me.voice });
+}
+
+// the mic sends sound only while we're neither muted nor deafened
+function applyVoice() {
+  voiceStream?.getAudioTracks().forEach((t) => { t.enabled = !(me.voice.muted || me.voice.deaf); });
+  for (const p of peers.values()) if (p.voiceIn) p.voiceIn.el.muted = me.voice.deaf;
+  const { on, muted, deaf } = me.voice;
+  $('voiceBtn').style.display = on ? 'none' : '';
+  $('voiceOn').style.display = on ? '' : 'none';
+  $('micBtn').replaceChildren(icon(muted || deaf ? 'mic-off' : 'mic'));
+  $('micBtn').classList.toggle('off', muted || deaf);
+  $('micBtn').title = (muted || deaf ? 'Unmute' : 'Mute') + ' (Ctrl+Shift+M)';
+  $('deafBtn').replaceChildren(icon(deaf ? 'headphones-off' : 'headphones'));
+  $('deafBtn').classList.toggle('off', deaf);
+  $('deafBtn').title = (deaf ? 'Undeafen' : 'Deafen') + ' (Ctrl+Shift+D)';
+  renderMembers();
+}
+
+async function joinVoice() {
+  if (voiceStream || !joined) return;
+  try {
+    voiceStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  } catch (e) {
+    addSystem(`Couldn't use your microphone (${e.name === 'NotAllowedError' ? 'permission denied' : e.message || e.name}).`);
+    return;
+  }
+  voiceIds.add(voiceStream.id);
+  me.voice = { on: true, muted: false, deaf: false };
+  me.meter = meter(voiceStream, (on) => { me.speaking = on; renderMembers(); });
+  for (const p of peers.values()) if (!p.deferTracks) addVoiceTrack(p);
+  applyVoice();
+  announceVoice();
+  addSystem('You joined voice.');
+}
+
+function leaveVoice() {
+  if (!voiceStream) return;
+  for (const p of peers.values()) {
+    if (p.voiceSender) { try { p.pc.removeTrack(p.voiceSender); } catch {} }
+    p.voiceSender = null;
+  }
+  voiceStream.getTracks().forEach((t) => t.stop());
+  voiceStream = null;
+  me.meter?.stop();
+  me.speaking = false;
+  me.voice = { on: false, muted: false, deaf: false };
+  applyVoice();
+  announceVoice();
+  addSystem('You left voice.');
+}
+
+function setMuted(muted) {
+  me.voice.muted = muted;
+  if (!muted) me.voice.deaf = false; // unmuting also undeafens (as in Discord)
+  applyVoice();
+  announceVoice();
+}
+
+function setDeaf(deaf) {
+  me.voice.deaf = deaf;
+  applyVoice();
+  announceVoice();
+}
+
+$('voiceBtn').onclick = joinVoice;
+$('leaveVoiceBtn').onclick = leaveVoice;
+$('micBtn').onclick = () => setMuted(!(me.voice.muted || me.voice.deaf));
+$('deafBtn').onclick = () => setDeaf(!me.voice.deaf);
+document.addEventListener('keydown', (e) => {
+  if (!me.voice.on || !e.ctrlKey || !e.shiftKey) return;
+  const k = e.key.toLowerCase();
+  if (k === 'm') { e.preventDefault(); setMuted(!(me.voice.muted || me.voice.deaf)); }
+  else if (k === 'd') { e.preventDefault(); setDeaf(!me.voice.deaf); }
+});
+applyVoice();
 
 // ---------- chat ----------
 // Messages go peer-to-peer over the data channels (DTLS, end-to-end). Nothing is stored on a server:

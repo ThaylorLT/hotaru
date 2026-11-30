@@ -25,6 +25,8 @@ or one at a time, with a chat on the side.
   Hyprland); share a whole screen and the sound of your apps goes with it.
 - **App or browser.** The desktop app (Windows, Linux) encodes with your GPU and shares app sound;
   anyone can also just open the link in a browser to watch or share.
+- **Voice.** Join voice to talk, with or without anyone sharing a screen. Mute (Ctrl+Shift+M),
+  deafen (Ctrl+Shift+D), and a green ring shows who's talking.
 - **Files.** Drop a file in the chat (📎) and anyone in the room can download it, straight from
   your computer to theirs, end-to-end encrypted. Nothing is uploaded anywhere, so you have to stay
   in the room while they download.

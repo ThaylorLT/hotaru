@@ -35,6 +35,11 @@ export struct Member {
     me: bool,
     state: int, // 0 connecting, 1 connected, 2 failed
     sharing: bool,
+    // voice: in it, mic off, hearing nobody, talking right now
+    voice: bool,
+    muted: bool,
+    deaf: bool,
+    speaking: bool,
 }
 
 export struct Tile {
@@ -372,11 +377,20 @@ component MemberRow inherits Rectangle {
         spacing: 7px;
         VerticalLayout {
             alignment: center;
+            // the dot, with a green ring while they talk
             Rectangle {
                 width: 8px;
                 height: 8px;
-                border-radius: 4px;
-                background: member.state == 1 ? Theme.ok : member.state == 2 ? Theme.bad : Theme.warn;
+                Rectangle {
+                    width: 14px;
+                    height: 14px;
+                    border-radius: 7px;
+                    background: member.speaking && member.voice && !member.muted ? Theme.ok.with-alpha(0.45) : transparent;
+                }
+                Rectangle {
+                    border-radius: 4px;
+                    background: member.state == 1 ? Theme.ok : member.state == 2 ? Theme.bad : Theme.warn;
+                }
             }
         }
         Text {
@@ -388,6 +402,35 @@ component MemberRow inherits Rectangle {
             horizontal-stretch: 1;
         }
         if member.sharing: RowIcon { source: @image-url("icons/screen.svg"); size: 13px; }
+        if member.voice: RowIcon {
+            source: member.deaf ? @image-url("icons/headphones-off.svg") : member.muted ? @image-url("icons/mic-off.svg") : @image-url("icons/headphones.svg");
+            tint: member.deaf || member.muted ? Theme.danger : Theme.dim;
+            size: 13px;
+        }
+    }
+}
+
+// mute / deafen: an icon in a button, red while it's on
+component VoiceToggle inherits Rectangle {
+    in property <image> icon;
+    in property <bool> off;
+    in property <string> tip;
+    callback clicked();
+    width: 34px;
+    height: 26px;
+    border-width: 1px;
+    border-radius: 2px;
+    border-color: off ? Theme.danger : Theme.line;
+    background: ta.has-hover ? (off ? Theme.danger-hover : Theme.hover) : (off ? transparent : Theme.panel2);
+    Icon {
+        source: root.icon;
+        width: 15px;
+        height: 15px;
+        tint: root.off ? Theme.danger : Theme.text;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
     }
 }
 
@@ -737,6 +780,14 @@ export component MainWindow inherits Window {
     callback stop();
     callback copy-link();
     callback leave();
+    // voice
+    in property <bool> in-voice;
+    in property <bool> voice-muted;
+    in property <bool> voice-deaf;
+    callback join-voice();
+    callback leave-voice();
+    callback toggle-mute();
+    callback toggle-deaf();
     callback focus-changed();
     callback set-volume(string, float, bool); // someone's sound: volume, muted
 
@@ -823,227 +874,265 @@ export component MainWindow inherits Window {
         }
     }
 
-    VerticalLayout {
+    // Ctrl+Shift+M mutes, Ctrl+Shift+D deafens, wherever the focus is in the room
+    FocusScope {
         visible: root.in-room;
-        HorizontalLayout {
-            vertical-stretch: 1;
-            // sidebar
-            Rectangle {
-                width: 220px;
-                background: Theme.panel;
-                VerticalLayout {
-                    Rectangle {
-                        height: 31px;
+        key-pressed(event) => {
+            if root.in-voice && event.modifiers.control && event.modifiers.shift {
+                if event.text == "m" || event.text == "M" {
+                    root.toggle-mute();
+                    return accept;
+                }
+                if event.text == "d" || event.text == "D" {
+                    root.toggle-deaf();
+                    return accept;
+                }
+            }
+            reject
+        }
+        VerticalLayout {
+            HorizontalLayout {
+                vertical-stretch: 1;
+                // sidebar
+                Rectangle {
+                    width: 220px;
+                    background: Theme.panel;
+                    VerticalLayout {
+                        Rectangle {
+                            height: 31px;
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 4px;
+                                RowIcon { source: @image-url("icons/lock.svg"); }
+                                Text {
+                                    text: root.room-label;
+                                    font-weight: 600;
+                                    color: Theme.text;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                }
+                            }
+                            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+                        }
                         HorizontalLayout {
                             padding-left: 10px;
-                            padding-right: 10px;
-                            spacing: 4px;
-                            RowIcon { source: @image-url("icons/lock.svg"); }
                             Text {
-                                text: root.room-label;
+                                text: "IN THIS ROOM";
+                                color: Theme.dim;
+                                font-size: 11px;
                                 font-weight: 600;
-                                color: Theme.text;
-                                vertical-alignment: center;
-                                overflow: elide;
-                                horizontal-stretch: 1;
+                                letter-spacing: 0.5px;
+                                height: 24px;
+                                vertical-alignment: bottom;
+                            }
+                        }
+                        Rectangle { height: 3px; }
+                        ScrollView {
+                            vertical-stretch: 1;
+                            VerticalLayout {
+                                alignment: start;
+                                for m in root.members: MemberRow { member: m; }
+                            }
+                        }
+                        Rectangle { height: 1px; background: Theme.line; }
+                        VerticalLayout {
+                            padding: 8px;
+                            spacing: 5px;
+                            if !root.in-voice: Btn {
+                                text: "Join voice";
+                                clicked => { root.join-voice(); }
+                            }
+                            if root.in-voice: HorizontalLayout {
+                                spacing: 5px;
+                                VoiceToggle {
+                                    icon: root.voice-muted || root.voice-deaf ? @image-url("icons/mic-off.svg") : @image-url("icons/mic.svg");
+                                    off: root.voice-muted || root.voice-deaf;
+                                    clicked => { root.toggle-mute(); }
+                                }
+                                VoiceToggle {
+                                    icon: root.voice-deaf ? @image-url("icons/headphones-off.svg") : @image-url("icons/headphones.svg");
+                                    off: root.voice-deaf;
+                                    clicked => { root.toggle-deaf(); }
+                                }
+                                Btn {
+                                    text: "Leave voice";
+                                    danger: true;
+                                    clicked => { root.leave-voice(); }
+                                }
+                            }
+                            if !root.sharing: Btn {
+                                text: root.share-busy ? "Pick a screen…" : "Share screen";
+                                primary: true;
+                                enabled: !root.share-busy;
+                                clicked => { root.share(); }
+                            }
+                            if root.sharing: Btn {
+                                text: "Switch screen or window";
+                                clicked => { root.switch-share(); }
+                            }
+                            if root.sharing: Btn {
+                                text: "Stop sharing";
+                                danger: true;
+                                clicked => { root.stop(); }
+                            }
+                            Btn {
+                                text: root.copied ? "Copied!" : "Copy room link";
+                                clicked => { root.copy-link(); }
+                            }
+                            Btn {
+                                text: "Leave room";
+                                clicked => { root.leave(); }
+                            }
+                        }
+                    }
+                    Rectangle { x: parent.width - 1px; width: 1px; background: Theme.line; }
+                }
+
+                // center: tabs, screens, chat
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    Rectangle {
+                        height: 25px;
+                        background: Theme.panel;
+                        HorizontalLayout {
+                            alignment: start;
+                            for tab in root.tabs: TabButton {
+                                label: tab.label;
+                                active: tab.id == root.focused-id;
+                                clicked => {
+                                    root.focused-id = tab.id;
+                                    root.focus-changed();
+                                }
                             }
                         }
                         Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
                     }
-                    HorizontalLayout {
-                        padding-left: 10px;
-                        Text {
-                            text: "IN THIS ROOM";
-                            color: Theme.dim;
-                            font-size: 11px;
-                            font-weight: 600;
-                            letter-spacing: 0.5px;
-                            height: 24px;
-                            vertical-alignment: bottom;
-                        }
-                    }
-                    Rectangle { height: 3px; }
-                    ScrollView {
+                    stage := Rectangle {
                         vertical-stretch: 1;
-                        VerticalLayout {
-                            alignment: start;
-                            for m in root.members: MemberRow { member: m; }
+                        min-height: 60px;
+                        background: Theme.stage;
+                        property <int> count: root.focused-id == "" ? root.tiles.length : 1;
+                        property <int> cols: count <= 1 ? 1 : count <= 4 ? 2 : 3;
+                        property <int> rows: ceil(count / cols);
+                        property <length> gap: 6px;
+                        property <length> cell-w: (self.width - gap * (cols + 1)) / cols;
+                        property <length> cell-h: (self.height - gap * (rows + 1)) / max(1, rows);
+                        if root.tiles.length == 0: Text {
+                            text: "Nobody is sharing yet.";
+                            color: Theme.dim;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        for tile[i] in root.tiles: TileView {
+                            property <int> slot: root.focused-id == "" ? i : 0;
+                            visible: root.focused-id == "" || tile.id == root.focused-id;
+                            tile: tile;
+                            focused: root.focused-id != "";
+                            x: stage.gap + mod(slot, stage.cols) * (stage.cell-w + stage.gap);
+                            y: stage.gap + floor(slot / stage.cols) * (stage.cell-h + stage.gap);
+                            width: stage.cell-w;
+                            height: stage.cell-h;
+                            toggle-focus => {
+                                root.focused-id = root.focused-id == "" ? tile.id : "";
+                                root.focus-changed();
+                            }
+                            toggle-fullscreen => { root.enter-fullscreen(tile.id); }
+                            volume-changed(v) => { root.set-volume(tile.id, v, false); }
+                            // unmuting from 0 brings it back to half, like the website
+                            toggle-mute => { root.set-volume(tile.id, tile.volume == 0 ? 0.5 : tile.volume, !(tile.muted || tile.volume == 0)); }
                         }
                     }
                     Rectangle { height: 1px; background: Theme.line; }
+                    // chat
                     VerticalLayout {
-                        padding: 8px;
-                        spacing: 5px;
-                        if !root.sharing: Btn {
-                            text: root.share-busy ? "Pick a screen…" : "Share screen";
-                            primary: true;
-                            enabled: !root.share-busy;
-                            clicked => { root.share(); }
-                        }
-                        if root.sharing: Btn {
-                            text: "Switch screen or window";
-                            clicked => { root.switch-share(); }
-                        }
-                        if root.sharing: Btn {
-                            text: "Stop sharing";
-                            danger: true;
-                            clicked => { root.stop(); }
-                        }
-                        Btn {
-                            text: root.copied ? "Copied!" : "Copy room link";
-                            clicked => { root.copy-link(); }
-                        }
-                        Btn {
-                            text: "Leave room";
-                            clicked => { root.leave(); }
-                        }
-                    }
-                }
-                Rectangle { x: parent.width - 1px; width: 1px; background: Theme.line; }
-            }
-
-            // center: tabs, screens, chat
-            VerticalLayout {
-                horizontal-stretch: 1;
-                Rectangle {
-                    height: 25px;
-                    background: Theme.panel;
-                    HorizontalLayout {
-                        alignment: start;
-                        for tab in root.tabs: TabButton {
-                            label: tab.label;
-                            active: tab.id == root.focused-id;
-                            clicked => {
-                                root.focused-id = tab.id;
-                                root.focus-changed();
+                        height: 240px;
+                        chat-scroll := ScrollView {
+                            vertical-stretch: 1;
+                            VerticalLayout {
+                                padding-top: 3px;
+                                padding-bottom: 6px;
+                                alignment: start;
+                                for line in root.lines: ChatRow {
+                                    line: line;
+                                    file-action(action) => { root.file-action(line.id, action); }
+                                }
                             }
                         }
-                    }
-                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
-                }
-                stage := Rectangle {
-                    vertical-stretch: 1;
-                    min-height: 60px;
-                    background: Theme.stage;
-                    property <int> count: root.focused-id == "" ? root.tiles.length : 1;
-                    property <int> cols: count <= 1 ? 1 : count <= 4 ? 2 : 3;
-                    property <int> rows: ceil(count / cols);
-                    property <length> gap: 6px;
-                    property <length> cell-w: (self.width - gap * (cols + 1)) / cols;
-                    property <length> cell-h: (self.height - gap * (rows + 1)) / max(1, rows);
-                    if root.tiles.length == 0: Text {
-                        text: "Nobody is sharing yet.";
-                        color: Theme.dim;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                    for tile[i] in root.tiles: TileView {
-                        property <int> slot: root.focused-id == "" ? i : 0;
-                        visible: root.focused-id == "" || tile.id == root.focused-id;
-                        tile: tile;
-                        focused: root.focused-id != "";
-                        x: stage.gap + mod(slot, stage.cols) * (stage.cell-w + stage.gap);
-                        y: stage.gap + floor(slot / stage.cols) * (stage.cell-h + stage.gap);
-                        width: stage.cell-w;
-                        height: stage.cell-h;
-                        toggle-focus => {
-                            root.focused-id = root.focused-id == "" ? tile.id : "";
-                            root.focus-changed();
-                        }
-                        toggle-fullscreen => { root.enter-fullscreen(tile.id); }
-                        volume-changed(v) => { root.set-volume(tile.id, v, false); }
-                        // unmuting from 0 brings it back to half, like the website
-                        toggle-mute => { root.set-volume(tile.id, tile.volume == 0 ? 0.5 : tile.volume, !(tile.muted || tile.volume == 0)); }
-                    }
-                }
-                Rectangle { height: 1px; background: Theme.line; }
-                // chat
-                VerticalLayout {
-                    height: 240px;
-                    chat-scroll := ScrollView {
-                        vertical-stretch: 1;
-                        VerticalLayout {
-                            padding-top: 3px;
-                            padding-bottom: 6px;
-                            alignment: start;
-                            for line in root.lines: ChatRow {
-                                line: line;
-                                file-action(action) => { root.file-action(line.id, action); }
+                        Rectangle {
+                            height: 37px;
+                            background: Theme.panel;
+                            Rectangle { y: 0; height: 1px; background: Theme.line; }
+                            IconBtn {
+                                x: 8px;
+                                y: (parent.height - self.height) / 2;
+                                size: 16px;
+                                icon: @image-url("icons/attach.svg");
+                                clicked => { root.attach-file(); }
                             }
-                        }
-                    }
-                    Rectangle {
-                        height: 37px;
-                        background: Theme.panel;
-                        Rectangle { y: 0; height: 1px; background: Theme.line; }
-                        IconBtn {
-                            x: 8px;
-                            y: (parent.height - self.height) / 2;
-                            size: 16px;
-                            icon: @image-url("icons/attach.svg");
-                            clicked => { root.attach-file(); }
-                        }
-                        chat-field := Field {
-                            x: 34px;
-                            y: (parent.height - self.height) / 2;
-                            width: parent.width - 40px;
-                            placeholder: "Message";
-                            accepted(text) => {
-                                if text != "" {
-                                    root.send-chat(text);
-                                    self.text = "";
+                            chat-field := Field {
+                                x: 34px;
+                                y: (parent.height - self.height) / 2;
+                                width: parent.width - 40px;
+                                placeholder: "Message";
+                                accepted(text) => {
+                                    if text != "" {
+                                        root.send-chat(text);
+                                        self.text = "";
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-        }
-        // status bar
-        Rectangle {
-            height: 22px;
-            background: Theme.panel;
-            Rectangle { y: 0; height: 1px; background: Theme.line; }
-            HorizontalLayout {
-                padding-left: 10px;
-                padding-right: 4px;
-                spacing: 16px;
+            // status bar
+            Rectangle {
+                height: 22px;
+                background: Theme.panel;
+                Rectangle { y: 0; height: 1px; background: Theme.line; }
                 HorizontalLayout {
-                    spacing: 5px;
-                    RowIcon { source: @image-url("icons/lock.svg"); size: 13px; }
-                    Text { text: "End-to-end encrypted"; color: Theme.dim; font-size: 12px; vertical-alignment: center; }
-                }
-                Text { text: root.conn-status; color: Theme.dim; font-size: 12px; vertical-alignment: center; }
-                Text {
-                    text: root.notice;
-                    color: Theme.dim;
-                    font-size: 12px;
-                    vertical-alignment: center;
-                    overflow: elide;
-                    horizontal-stretch: 1;
-                }
-                if root.share-status != "": HorizontalLayout {
-                    height: 22px;
-                    spacing: 5px;
-                    RowIcon { source: @image-url("icons/screen.svg"); size: 13px; tint: Theme.ok; }
-                    VerticalLayout {
-                        alignment: center;
-                        Text {
-                            text: root.share-status;
-                            color: Theme.dim;
-                            font-size: 12px;
-                            overflow: elide;
-                            max-width: 560px;
+                    padding-left: 10px;
+                    padding-right: 4px;
+                    spacing: 16px;
+                    HorizontalLayout {
+                        spacing: 5px;
+                        RowIcon { source: @image-url("icons/lock.svg"); size: 13px; }
+                        Text { text: "End-to-end encrypted"; color: Theme.dim; font-size: 12px; vertical-alignment: center; }
+                    }
+                    Text { text: root.conn-status; color: Theme.dim; font-size: 12px; vertical-alignment: center; }
+                    Text {
+                        text: root.notice;
+                        color: Theme.dim;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    if root.share-status != "": HorizontalLayout {
+                        height: 22px;
+                        spacing: 5px;
+                        RowIcon { source: @image-url("icons/screen.svg"); size: 13px; tint: Theme.ok; }
+                        VerticalLayout {
+                            alignment: center;
+                            Text {
+                                text: root.share-status;
+                                color: Theme.dim;
+                                font-size: 12px;
+                                overflow: elide;
+                                max-width: 560px;
+                            }
                         }
                     }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    IconBtn {
-                        icon: Theme.dark ? @image-url("icons/sun.svg") : @image-url("icons/moon.svg");
-                        clicked => {
-                            root.toggle-theme();
-                            Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light;
+                    VerticalLayout {
+                        alignment: center;
+                        IconBtn {
+                            icon: Theme.dark ? @image-url("icons/sun.svg") : @image-url("icons/moon.svg");
+                            clicked => {
+                                root.toggle-theme();
+                                Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light;
+                            }
                         }
                     }
                 }
