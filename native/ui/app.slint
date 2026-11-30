@@ -855,6 +855,9 @@ export component MainWindow inherits Window {
     in property <bool> voice-deaf;
     callback join-voice();
     callback voice-volume(string, int);
+    // files: Ctrl+V (true: there were files or a picture, shared), and files being dragged over us
+    callback paste-files() -> bool;
+    in property <bool> dropping;
     callback leave-voice();
     callback toggle-mute();
     callback toggle-deaf();
@@ -944,9 +947,18 @@ export component MainWindow inherits Window {
         }
     }
 
-    // Ctrl+Shift+M mutes, Ctrl+Shift+D deafens, wherever the focus is in the room
+    // Ctrl+Shift+M mutes, Ctrl+Shift+D deafens, wherever the focus is in the room; Ctrl+V with
+    // files or a picture on the clipboard shares them (before the chat box would paste text)
     FocusScope {
         visible: root.in-room;
+        capture-key-pressed(event) => {
+            if event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt && (event.text == "v" || event.text == "V") {
+                if root.paste-files() {
+                    return accept;
+                }
+            }
+            reject
+        }
         key-pressed(event) => {
             if root.in-voice && event.modifiers.control && event.modifiers.shift {
                 if event.text == "m" || event.text == "M" {
@@ -1313,6 +1325,18 @@ export component MainWindow inherits Window {
             }
         }
     }
+        // files dragged over the room
+        if root.in-room && root.dropping: Rectangle {
+            background: Theme.bg.with-alpha(0.85);
+            border-width: 2px;
+            border-color: Theme.accent;
+            Text {
+                text: "Drop to share with the room";
+                color: Theme.text;
+                font-size: 16px;
+                font-weight: 600;
+            }
+        }
     }
 
     if root.bar > 0: TitleBar {

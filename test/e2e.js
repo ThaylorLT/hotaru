@@ -197,6 +197,32 @@ const tiles = (p) => p.$$eval('.tile', (els) => els.map((t) => {
         return fileStates.get('gone-1');
       });
       check('files: a file the sharer no longer has fails with a reason', refused?.kind === 'failed' && /isn't shared anymore/.test(refused.why), JSON.stringify(refused));
+      // pasting a picture (a screenshot) and dropping a file on the chat box share them too
+      const pastedAndDropped = await a.evaluate(async () => {
+        const dt = new DataTransfer();
+        dt.items.add(new File([new Uint8Array([137, 80, 78, 71])], 'image.png', { type: 'image/png' }));
+        $('chatInput').focus();
+        const paste = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
+        $('chatInput').dispatchEvent(paste);
+        const drop = new DataTransfer();
+        drop.items.add(new File(['oi'], 'dropped.txt', { type: 'text/plain' }));
+        $('chatInput').dispatchEvent(new DragEvent('drop', { dataTransfer: drop, bubbles: true, cancelable: true }));
+        return { pasteHandled: paste.defaultPrevented, chatBox: $('chatInput').value };
+      });
+      const names = await until(async () => {
+        const n = await b.evaluate(() => [...document.querySelectorAll('.filecard .fname')].map((e) => e.textContent));
+        return n.some((x) => /^pasted \d\d-\d\d-\d\d\.png$/.test(x)) && n.includes('dropped.txt') ? n : null;
+      });
+      check('files: a pasted picture and a file dropped on the chat box are shared', !!names && pastedAndDropped.pasteHandled && pastedAndDropped.chatBox === '',
+        JSON.stringify({ pastedAndDropped, names: await b.evaluate(() => [...document.querySelectorAll('.filecard .fname')].map((e) => e.textContent)) }));
+      const textPaste = await a.evaluate(() => {
+        const dt = new DataTransfer();
+        dt.setData('text/plain', 'só texto');
+        const ev = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
+        $('chatInput').dispatchEvent(ev);
+        return ev.defaultPrevented;
+      });
+      check('files: pasting text is left to the chat box', textPaste === false);
       fs.rmSync(dir, { recursive: true, force: true });
     }
 

@@ -210,6 +210,11 @@ pub fn run_window() -> Result<()> {
         let view = view.clone();
         move || view.borrow().command(Command::Leave)
     });
+    window_events(&ui, &view);
+    ui.on_paste_files({
+        let view = view.clone();
+        move || view.borrow_mut().paste_files()
+    });
 
     ui.run()?;
     // the room gets a moment to say goodbye (close connections, stop sharing)
@@ -827,12 +832,56 @@ impl View {
 }
 
 /// Same rule as the website: same person, within 5 minutes, no system line in between.
+/// The window's winit events we need (a window has one hook for all of them): files dragged in
+/// and dropped (shared in the room; winit reports these on Windows and X11, not Wayland), and
+/// (Windows, our own title bar) being maximized some other way, like Win+Up.
+fn window_events(ui: &MainWindow, view: &Rc<RefCell<View>>) {
+    use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
+    let (weak, view) = (ui.as_weak(), view.clone());
+    ui.window().on_winit_window_event(move |_window, event| {
+        let Some(ui) = weak.upgrade() else { return EventResult::Propagate };
+        match event {
+            WindowEvent::HoveredFile(_) => ui.set_dropping(ui.get_in_room()),
+            WindowEvent::HoveredFileCancelled => ui.set_dropping(false),
+            WindowEvent::DroppedFile(path) => {
+                ui.set_dropping(false);
+                if ui.get_in_room() {
+                    view.borrow().command(Command::SendFile(path.clone()));
+                }
+            }
+            #[cfg(target_os = "windows")]
+            WindowEvent::Resized(_) => ui.set_is_maximized(_window.is_maximized()),
+            _ => {}
+        }
+        EventResult::Propagate
+    });
+}
+
 /// A voice volume change in percent (-100 to +200) as the factor its volume element plays at.
 fn voice_gain(percent: i32) -> f64 {
     (1.0 + percent.clamp(-100, 200) as f64 / 100.0).max(0.0)
 }
 
 impl View {
+    /// Ctrl+V in the room: files copied in a file manager, or a copied picture (a screenshot), are
+    /// shared like files. Anything else (text) is left to the chat box: returns false.
+    fn paste_files(&mut self) -> bool {
+        let Ok(mut clipboard) = arboard::Clipboard::new() else { return false };
+        let files: Vec<_> = clipboard.get().file_list().unwrap_or_default().into_iter().filter(|p| p.is_file()).collect();
+        if !files.is_empty() {
+            for path in files {
+                self.command(Command::SendFile(path));
+            }
+            return true;
+        }
+        let Ok(image) = clipboard.get().image() else { return false };
+        match save_pasted_image(&image) {
+            Ok(path) => self.command(Command::SendFile(path)),
+            Err(e) => self.system(&format!("Couldn't share the pasted picture: {e:#}")),
+        }
+        true
+    }
+
     /// How loud someone's voice plays (remembered by their name).
     fn set_voice_volume(&mut self, id: &str, percent: i32) {
         let percent = percent.clamp(-100, 200);
@@ -1104,4 +1153,25 @@ fn updater(ui: &MainWindow) {
             });
         }
     });
+}
+
+/// A pasted picture, as a PNG file to share: "pasted 20-42-11.png" in a temporary folder (it's
+/// read again each time someone downloads it, so it stays until the system clears it).
+fn save_pasted_image(image: &arboard::ImageData) -> anyhow::Result<std::path::PathBuf> {
+    let dir = std::env::temp_dir().join("hotaru-pasted");
+    std::fs::create_dir_all(&dir)?;
+    let name = format!("pasted {}.png", hhmm(now_ms()).replace(':', "-") + &chrono_seconds());
+    let path = crate::files::free_path(&dir, &name);
+    let file = std::io::BufWriter::new(std::fs::File::create(&path)?);
+    let mut encoder = png::Encoder::new(file, image.width as u32, image.height as u32);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.write_header()?.write_image_data(&image.bytes)?;
+    Ok(path)
+}
+
+/// "-SS": seconds, for pasted pictures' names.
+fn chrono_seconds() -> String {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    format!("-{:02}", secs % 60)
 }

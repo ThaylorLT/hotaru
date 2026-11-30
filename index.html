@@ -1343,6 +1343,16 @@ $('filePick').onchange = () => { shareFiles($('filePick').files); $('filePick').
 const dragsFiles = (e) => joined && e.dataTransfer?.types.includes('Files');
 document.addEventListener('dragover', (e) => { if (dragsFiles(e)) { e.preventDefault(); $('chat').classList.add('dropping'); } });
 document.addEventListener('dragleave', (e) => { if (!e.relatedTarget) $('chat').classList.remove('dropping'); });
+// Ctrl+V with files or a picture (a screenshot) on the clipboard shares them; text pastes as usual
+document.addEventListener('paste', (e) => {
+  if (!joined) return;
+  const files = [...(e.clipboardData?.files || [])];
+  if (!files.length) return;
+  e.preventDefault();
+  const at = new Date().toTimeString().slice(0, 8).replaceAll(':', '-');
+  // a pasted picture arrives as "image.png": give it a name that says what it is
+  shareFiles(files.map((f) => (!f.name || /^image\.\w+$/.test(f.name) ? new File([f], `pasted ${at}.${(f.type.split('/')[1] || 'png').replace('jpeg', 'jpg')}`, { type: f.type }) : f)));
+});
 document.addEventListener('drop', (e) => {
   $('chat').classList.remove('dropping');
   if (!dragsFiles(e)) return;

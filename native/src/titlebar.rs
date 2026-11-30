@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use slint::ComponentHandle;
 use slint::winit_030::winit::window::ResizeDirection;
-use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
+use slint::winit_030::WinitWindowAccessor;
 
 use crate::ui::MainWindow;
 
@@ -19,7 +19,7 @@ pub fn select_backend() -> anyhow::Result<()> {
         .with_winit_window_attributes_hook(|attrs| {
             #[cfg(target_os = "windows")]
             let attrs = {
-                use winit::platform::windows::WindowAttributesExtWindows;
+                use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
                 attrs.with_undecorated_shadow(true)
             };
             attrs.with_decorations(false)
@@ -95,18 +95,8 @@ pub fn attach(ui: &MainWindow, close: impl Fn() + 'static) {
             }
         }
     });
-    // keep the maximize/restore button right, also when Windows maximizes (Win+Up, snapping)
-    ui.window().on_winit_window_event({
-        let ui = ui.as_weak();
-        move |window, event| {
-            if let winit::event::WindowEvent::Resized(_) = event
-                && let Some(ui) = ui.upgrade()
-            {
-                ui.set_is_maximized(window.is_maximized());
-            }
-            EventResult::Propagate
-        }
-    });
+    // the maximize/restore button follows Windows maximizing too (Win+Up, snapping): ui.rs's
+    // window_events, since a window has one winit event hook
 }
 
 fn toggle_maximized(ui: &MainWindow) {
