@@ -21,7 +21,7 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::crypto::Room;
-use crate::events::{ChatMsg, Command, Event, Frame, Frontend, PeerChange, SHARE_CANCELLED, hhmm};
+use crate::events::{ChatMsg, Command, Event, FileInfo, FileState, Frame, Frontend, PeerChange, SHARE_CANCELLED, hhmm};
 use crate::room::{DEFAULT_BITRATE_KBPS, Options, run, truncate};
 
 slint::include_modules!();
@@ -91,6 +91,22 @@ pub fn run_window() -> Result<()> {
     ui.on_send_chat({
         let view = view.clone();
         move |text| view.borrow().command(Command::Chat(truncate(text.trim(), 2000)))
+    });
+    ui.on_attach_file({
+        let view = view.clone();
+        move || {
+            let Some(commands) = view.borrow().commands.clone() else { return };
+            // the system's file dialog, off the window's thread so the window keeps drawing
+            std::thread::spawn(move || {
+                for path in rfd::FileDialog::new().set_title("Share files").pick_files().unwrap_or_default() {
+                    let _ = commands.send(Command::SendFile(path));
+                }
+            });
+        }
+    });
+    ui.on_file_action({
+        let view = view.clone();
+        move |id, action| view.borrow().file_action(&id, &action)
     });
     ui.on_share({
         let (view, ui) = (view.clone(), ui.as_weak());
@@ -269,6 +285,11 @@ struct ChatEntry {
     text: String,
     me: bool,
     sys: bool,
+    /// the message's id (files need it)
+    id: String,
+    /// a shared file, and whether we shared it
+    file: Option<FileInfo>,
+    own_file: bool,
 }
 
 /// What the window shows, kept on the main thread.
@@ -284,6 +305,8 @@ struct View {
     tabs: Rc<VecModel<Tab>>,
     chat: Vec<ChatEntry>,
     lines: Rc<VecModel<Line>>,
+    /// how downloads of shared files are going, by message id
+    files: HashMap<String, FileState>,
     sharing: bool,
     share_description: String,
     audio_status: String,
@@ -310,6 +333,7 @@ impl View {
             tabs: Rc::new(VecModel::default()),
             chat: Vec::new(),
             lines: Rc::new(VecModel::default()),
+            files: HashMap::new(),
             sharing: false,
             share_description: String::new(),
             audio_status: String::new(),
@@ -394,6 +418,7 @@ impl View {
                 self.refresh();
             }
             Event::Chat { msg, mine } => self.add_chat(msg, mine),
+            Event::File { id, state } => self.file_state(id, state),
             Event::RemoteMedia { id, name, kind } => {
                 if kind != "video" && kind != "audio" {
                     return;
@@ -622,12 +647,22 @@ impl View {
     // --- chat
 
     fn system(&mut self, text: &str) {
-        self.insert_chat(ChatEntry { ts: now_ms(), name: String::new(), text: text.to_string(), me: false, sys: true });
+        self.insert_chat(ChatEntry {
+            ts: now_ms(),
+            name: String::new(),
+            text: text.to_string(),
+            me: false,
+            sys: true,
+            id: String::new(),
+            file: None,
+            own_file: false,
+        });
     }
 
     fn add_chat(&mut self, msg: ChatMsg, mine: bool) {
         let me = mine || msg.name == self.my_name;
-        self.insert_chat(ChatEntry { ts: msg.ts, name: msg.name, text: msg.text, me, sys: false });
+        let own_file = mine && msg.file.is_some();
+        self.insert_chat(ChatEntry { ts: msg.ts, name: msg.name, text: msg.text, me, sys: false, id: msg.id, file: msg.file, own_file });
     }
 
     /// Keep the log sorted by time (history arrives out of order) and the grouping right.
@@ -639,15 +674,7 @@ impl View {
         if self.chat.len() > 400 {
             self.chat.remove(0);
         }
-        let lines: Vec<Line> = self
-            .chat
-            .iter()
-            .enumerate()
-            .map(|(j, e)| {
-                let cont = j > 0 && same_run(&self.chat[j - 1], e);
-                Line { time: hhmm(e.ts).into(), name: e.name.clone().into(), text: e.text.clone().into(), me: e.me, sys: e.sys, cont }
-            })
-            .collect();
+        let lines: Vec<Line> = (0..self.chat.len()).map(|j| self.line(j)).collect();
         self.lines.set_vec(lines);
         if at_bottom {
             // after the new line has been laid out
@@ -692,6 +719,62 @@ impl View {
 }
 
 /// Same rule as the website: same person, within 5 minutes, no system line in between.
+impl View {
+    /// Chat entry `j` as the window shows it.
+    fn line(&self, j: usize) -> Line {
+        let e = &self.chat[j];
+        let cont = j > 0 && same_run(&self.chat[j - 1], e);
+        let mut line = Line {
+            time: hhmm(e.ts).into(),
+            name: e.name.clone().into(),
+            text: e.text.clone().into(),
+            me: e.me,
+            sys: e.sys,
+            cont,
+            id: e.id.clone().into(),
+            ..Default::default()
+        };
+        if let Some(f) = &e.file {
+            line.file = true;
+            line.file_name = f.name.clone().into();
+            line.file_size = crate::files::human_size(f.size).into();
+            let (state, action, failed) = match (e.own_file, self.files.get(&e.id)) {
+                (true, _) => ("you shared this".to_string(), "", false),
+                (false, None | Some(FileState::Cancelled)) => (String::new(), "Download", false),
+                (false, Some(FileState::Downloading(p))) => (format!("downloading… {p}%"), "Cancel", false),
+                (false, Some(FileState::Done(_))) => ("saved to Downloads".to_string(), "Show", false),
+                (false, Some(FileState::Failed(why))) => (format!("failed: {why}"), "Retry", true),
+            };
+            line.file_state = state.into();
+            line.file_action = action.into();
+            line.file_failed = failed;
+        }
+        line
+    }
+
+    /// A download moved on: update its line.
+    fn file_state(&mut self, id: String, state: FileState) {
+        self.files.insert(id.clone(), state);
+        if let Some(j) = self.chat.iter().position(|e| e.id == id) {
+            self.lines.set_row_data(j, self.line(j));
+        }
+    }
+
+    /// A file line's button.
+    fn file_action(&self, id: &str, action: &str) {
+        match action {
+            "Download" | "Retry" => self.command(Command::GetFile(id.to_string())),
+            "Cancel" => self.command(Command::CancelFile(id.to_string())),
+            "Show" => {
+                if let Some(FileState::Done(path)) = self.files.get(id) {
+                    crate::files::show(path);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn same_run(prev: &ChatEntry, e: &ChatEntry) -> bool {
     !prev.sys && !e.sys && prev.name == e.name && e.ts - prev.ts < 5 * 60_000
 }
@@ -798,7 +881,16 @@ mod tests {
 
     #[test]
     fn chat_runs() {
-        let e = |name: &str, ts: i64, sys: bool| ChatEntry { ts, name: name.into(), text: "x".into(), me: false, sys };
+        let e = |name: &str, ts: i64, sys: bool| ChatEntry {
+            ts,
+            name: name.into(),
+            text: "x".into(),
+            me: false,
+            sys,
+            id: String::new(),
+            file: None,
+            own_file: false,
+        };
         assert!(same_run(&e("a", 0, false), &e("a", 60_000, false)));
         assert!(!same_run(&e("a", 0, false), &e("a", 6 * 60_000, false)));
         assert!(!same_run(&e("a", 0, false), &e("b", 1, false)));

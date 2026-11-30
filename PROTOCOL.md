@@ -79,6 +79,25 @@ Text frames, JSON: `{"type":"chat","id":"<uuid>","ts":<ms epoch>,"name":"Lucas",
 - No server storage: history lives only in the clients that are in the room.
 - Receivers add `stereo=1;sprop-stereo=1;maxaveragebitrate=256000` to Opus `fmtp` lines of incoming SDP.
 
+## Files (on the same `chat` channel)
+
+Files go straight from the person who shares them to each person who downloads them, over the
+`chat` channel, so they're end-to-end encrypted like everything else and nothing is stored anywhere.
+The sharer has to still be in the room.
+
+- **Offer:** a normal `chat` frame with a `file` field:
+  `{"type":"chat","id":"<uuid>","ts":…,"name":"Lucas","text":"📎 song.mp3 (4.2 MB)","file":{"name":"song.mp3","size":4404019,"from":"<sharer's cid>"}}`.
+  `text` is for clients that don't know files. `from` is the sharer's `hello.cid`: history reaches
+  people through others, so this says whom to ask. `name` ≤ 200 chars, no path.
+- **Request:** the downloader sends the sharer `{"type":"file-get","id":"<offer id>","tid":"<32 hex chars>"}`.
+  `tid` is a new random transfer id per download.
+- **Data:** the sharer answers with binary frames: the 16 bytes of `tid`, then up to 16 KiB of the
+  file, in order, until `size` bytes have been sent. Chat frames can come in between. The sharer keeps
+  the channel's `bufferedAmount` under 1 MiB, so chat stays quick during big transfers.
+- **Refused:** `{"type":"file-error","tid":"…","reason":"…"}` (no such file anymore, can't read it).
+- **Cancel:** the downloader sends `{"type":"file-cancel","tid":"…"}`; the sharer stops sending.
+- A download fails when the sharer's connection closes before all bytes arrive.
+
 ## Security notes
 
 - The server sees only `roomId`, peer ids, timing, sizes and IPs. It cannot read names, SDP or candidates, and it can't forge them, so it can't swap DTLS fingerprints to man-in-the-middle the media. Media and data channels are therefore end-to-end encrypted (DTLS-SRTP) between peers.

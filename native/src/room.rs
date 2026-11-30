@@ -13,7 +13,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use futures_util::{SinkExt, StreamExt};
@@ -32,7 +32,7 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::crypto::Room;
-use crate::events::{ChatMsg, Command, Event, Frontend, PeerChange, Terminal};
+use crate::events::{ChatMsg, Command, Event, FileState, Frontend, PeerChange, Terminal};
 use crate::picker;
 use crate::share::{Inputs, Share};
 
@@ -116,6 +116,8 @@ struct App {
     out: mpsc::UnboundedSender<String>,
     peers: Mutex<HashMap<String, Arc<Peer>>>,
     chat: Mutex<Chat>,
+    /// files we share and download (files.rs)
+    files: crate::files::Files,
     ice: Ice,
     /// our screen, while we're sharing it
     share: Mutex<Option<Share>>,
@@ -290,8 +292,10 @@ pub async fn join(args: impl Iterator<Item = String>) -> Result<()> {
                 "/switch" => Command::Switch,
                 "/stop" => Command::Stop,
                 "" => continue,
+                cmd if cmd.starts_with("/send ") => Command::SendFile(cmd[6..].trim().into()),
+                cmd if cmd.starts_with("/get ") => Command::GetFile(cmd[5..].trim().into()),
                 cmd if cmd.starts_with('/') && !cmd.contains(' ') => {
-                    println!("[room] commands: /share, /switch, /stop, /quit");
+                    println!("[room] commands: /share, /switch, /stop, /send FILE, /get ID, /quit");
                     continue;
                 }
                 text => Command::Chat(text.to_string()),
@@ -334,6 +338,7 @@ pub async fn run(opts: Options, ui: Arc<dyn Frontend>, mut commands: mpsc::Unbou
         share: Mutex::default(),
         bitrate_kbps: opts.bitrate_kbps,
         msid: format!("hotaru-{}", uuid::Uuid::new_v4()),
+        files: Default::default(),
         runtime: tokio::runtime::Handle::current(),
         ui,
     });
@@ -345,6 +350,9 @@ pub async fn run(opts: Options, ui: Arc<dyn Frontend>, mut commands: mpsc::Unbou
         while let Some(command) = commands.recv().await {
             match command {
                 Command::Chat(text) => send_chat(&worker, &text),
+                Command::SendFile(path) => send_file(&worker, &path),
+                Command::GetFile(id) => get_file(&worker, &id),
+                Command::CancelFile(id) => cancel_file(&worker, &id),
                 Command::Share => start_share(&worker).await,
                 Command::Switch => switch_share(&worker).await,
                 Command::Stop => stop_share(&worker, "stopped sharing"),
@@ -1572,7 +1580,14 @@ fn parse_chat(v: &Value) -> Option<ChatMsg> {
     }
     let id = v["id"].as_str()?;
     let text = truncate(v["text"].as_str().unwrap_or(""), 2000);
-    if text.trim().is_empty() {
+    let file = v.get("file").and_then(|f| {
+        Some(crate::events::FileInfo {
+            name: crate::files::safe_name(f["name"].as_str()?),
+            size: f["size"].as_u64()?,
+            from: truncate(f["from"].as_str()?, 64),
+        })
+    });
+    if text.trim().is_empty() && file.is_none() {
         return None;
     }
     Some(ChatMsg {
@@ -1580,11 +1595,16 @@ fn parse_chat(v: &Value) -> Option<ChatMsg> {
         ts: v["ts"].as_f64().map(|t| t as i64).unwrap_or_else(now_ms),
         name: truncate(v["name"].as_str().unwrap_or("anon"), 32),
         text,
+        file,
     })
 }
 
 fn chat_json(m: &ChatMsg) -> String {
-    json!({ "type": "chat", "id": m.id, "ts": m.ts, "name": m.name, "text": m.text }).to_string()
+    let mut frame = json!({ "type": "chat", "id": m.id, "ts": m.ts, "name": m.name, "text": m.text });
+    if let Some(f) = &m.file {
+        frame["file"] = json!({ "name": f.name, "size": f.size, "from": f.from });
+    }
+    frame.to_string()
 }
 
 fn now_ms() -> i64 {
@@ -1634,12 +1654,33 @@ fn setup_chat_channel(app: &Arc<App>, peer: &Arc<Peer>, dc: WebRTCDataChannel) {
     if dc.property::<gst_webrtc::WebRTCDataChannelState>("ready-state") == gst_webrtc::WebRTCDataChannelState::Open {
         on_open(&dc);
     }
+    let weak_for_data = weak_app.clone();
+    dc.connect_on_message_data(move |_, data| {
+        if let (Some(app), Some(data)) = (weak_for_data.upgrade(), data) {
+            receive_file_data(&app, &data);
+        }
+    });
     dc.connect_on_message_string(move |dc, text| {
         let (Some(app), Some(text)) = (weak_app.upgrade(), text) else { return };
         let Ok(frame) = serde_json::from_str::<Value>(text) else { return };
         if frame["type"] == "sync" {
             sync_history(dc);
             return;
+        }
+        let tid = frame["tid"].as_str().and_then(crate::files::parse_tid);
+        match (frame["type"].as_str(), tid) {
+            (Some("file-get"), Some(tid)) => return serve_file(&app, dc, frame["id"].as_str().unwrap_or(""), tid),
+            (Some("file-cancel"), Some(tid)) => {
+                if let Some(stop) = app.files.sending.lock().unwrap().get(&tid) {
+                    stop.store(true, Ordering::SeqCst);
+                }
+                return;
+            }
+            (Some("file-error"), Some(tid)) => {
+                let why = truncate(frame["reason"].as_str().unwrap_or("they couldn't send it"), 200);
+                return fail_download(&app, &tid, why);
+            }
+            _ => {}
         }
         let Some(m) = parse_chat(&frame) else { return };
         if app.chat.lock().unwrap().add(m.clone()) {
@@ -1649,7 +1690,17 @@ fn setup_chat_channel(app: &Arc<App>, peer: &Arc<Peer>, dc: WebRTCDataChannel) {
 }
 
 fn send_chat(app: &Arc<App>, text: &str) {
-    let m = ChatMsg { id: uuid::Uuid::new_v4().to_string(), ts: now_ms(), name: app.name.clone(), text: truncate(text, 2000) };
+    let m = ChatMsg {
+        id: uuid::Uuid::new_v4().to_string(),
+        ts: now_ms(),
+        name: app.name.clone(),
+        text: truncate(text, 2000),
+        file: None,
+    };
+    post_chat(app, m);
+}
+
+fn post_chat(app: &Arc<App>, m: ChatMsg) {
     app.chat.lock().unwrap().add(m.clone());
     let frame = chat_json(&m);
     app.ui.event(Event::Chat { msg: m, mine: true });
@@ -1663,12 +1714,223 @@ fn send_chat(app: &Arc<App>, text: &str) {
     }
 }
 
+// ---- files (PROTOCOL.md: Files) ----------------------------------------------------------
+
+/// Offer a file to the room: a chat message others can download it from.
+fn send_file(app: &Arc<App>, path: &std::path::Path) {
+    let size = match std::fs::metadata(path) {
+        Ok(meta) if meta.is_file() => meta.len(),
+        _ => return app.ui.event(Event::Problem("room", format!("can't share {}: not a file", path.display()))),
+    };
+    let name = crate::files::safe_name(&path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+    let m = ChatMsg {
+        id: uuid::Uuid::new_v4().to_string(),
+        ts: now_ms(),
+        name: app.name.clone(),
+        text: format!("📎 {name} ({})", crate::files::human_size(size)),
+        file: Some(crate::events::FileInfo { name, size, from: app.cid.clone() }),
+    };
+    app.files.offered.lock().unwrap().insert(m.id.clone(), path.to_path_buf());
+    post_chat(app, m);
+}
+
+/// Download the file offered in chat message `id`, from whoever shared it, into Downloads.
+fn get_file(app: &Arc<App>, id: &str) {
+    let fail = |why: String| app.ui.event(Event::File { id: id.to_string(), state: FileState::Failed(why) });
+    let offer = app.chat.lock().unwrap().log.iter().find(|m| m.id == id).cloned();
+    let Some((m, f)) = offer.and_then(|m| Some((m.clone(), m.file?))) else { return fail("no such file".into()) };
+    if app.files.incoming.lock().unwrap().values().any(|d| d.offer == id) {
+        return; // already coming
+    }
+    let open = |p: &Arc<Peer>| {
+        p.dc.lock().unwrap().as_ref().is_some_and(|dc| {
+            dc.property::<gst_webrtc::WebRTCDataChannelState>("ready-state") == gst_webrtc::WebRTCDataChannelState::Open
+        })
+    };
+    let Some(peer) = app.all_peers().into_iter().find(|p| *p.cid.lock().unwrap() == f.from && open(p)) else {
+        return fail(format!("{} isn't in the room anymore", m.name));
+    };
+    let dir = crate::files::downloads_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let dest = crate::files::free_path(&dir, &f.name);
+    let part = crate::files::part_of(&dest);
+    let file = match std::fs::File::create(&part) {
+        Ok(file) => file,
+        Err(e) => return fail(format!("can't save to {}: {e}", dir.display())),
+    };
+    let tid = crate::files::new_tid();
+    app.files.incoming.lock().unwrap().insert(
+        tid,
+        crate::files::Incoming {
+            offer: id.to_string(),
+            from: f.from.clone(),
+            size: f.size,
+            got: 0,
+            shown: 0,
+            last: Instant::now(),
+            file,
+            part,
+            dest,
+        },
+    );
+    app.ui.event(Event::File { id: id.to_string(), state: FileState::Downloading(0) });
+    if f.size == 0 {
+        return finish_download(app, &tid);
+    }
+    if let Some(dc) = peer.dc.lock().unwrap().as_ref() {
+        dc.send_string(Some(&json!({ "type": "file-get", "id": id, "tid": crate::files::hex(&tid) }).to_string()));
+    }
+    // a transfer that stops coming (they left, their app closed) fails instead of hanging
+    let app = app.clone();
+    app.runtime.clone().spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let stalled = match app.files.incoming.lock().unwrap().get(&tid) {
+                None => return, // done, failed or cancelled
+                Some(d) => {
+                    let here = app.all_peers().iter().any(|p| *p.cid.lock().unwrap() == d.from);
+                    if !here { Some("they left before it finished") } else if d.last.elapsed() > Duration::from_secs(30) { Some("it stopped coming") } else { None }
+                }
+            };
+            if let Some(why) = stalled {
+                return fail_download(&app, &tid, why.to_string());
+            }
+        }
+    });
+}
+
+/// Stop downloading the file in chat message `id`.
+fn cancel_file(app: &Arc<App>, id: &str) {
+    let found = {
+        let mut incoming = app.files.incoming.lock().unwrap();
+        let tid = incoming.iter().find(|(_, d)| d.offer == id).map(|(tid, _)| *tid);
+        tid.and_then(|tid| incoming.remove(&tid).map(|d| (tid, d)))
+    };
+    let Some((tid, d)) = found else { return };
+    drop(d.file);
+    let _ = std::fs::remove_file(&d.part);
+    for peer in app.all_peers().iter().filter(|p| *p.cid.lock().unwrap() == d.from) {
+        if let Some(dc) = peer.dc.lock().unwrap().as_ref() {
+            dc.send_string(Some(&json!({ "type": "file-cancel", "tid": crate::files::hex(&tid) }).to_string()));
+        }
+    }
+    app.ui.event(Event::File { id: id.to_string(), state: FileState::Cancelled });
+}
+
+fn fail_download(app: &Arc<App>, tid: &crate::files::Tid, why: String) {
+    let Some(d) = app.files.incoming.lock().unwrap().remove(tid) else { return };
+    drop(d.file);
+    let _ = std::fs::remove_file(&d.part);
+    app.ui.event(Event::File { id: d.offer, state: FileState::Failed(why) });
+}
+
+fn finish_download(app: &Arc<App>, tid: &crate::files::Tid) {
+    let Some(d) = app.files.incoming.lock().unwrap().remove(tid) else { return };
+    let crate::files::Incoming { offer, mut file, part, dest, .. } = d;
+    let saved = std::io::Write::flush(&mut file).and_then(|_| {
+        drop(file);
+        std::fs::rename(&part, &dest)
+    });
+    let state = match saved {
+        Ok(()) => FileState::Done(dest),
+        Err(e) => {
+            let _ = std::fs::remove_file(&part);
+            FileState::Failed(format!("couldn't save it: {e}"))
+        }
+    };
+    app.ui.event(Event::File { id: offer, state });
+}
+
+/// A piece of a file we're downloading (binary frame: transfer id, then the bytes).
+fn receive_file_data(app: &Arc<App>, data: &[u8]) {
+    if data.len() < 16 {
+        return;
+    }
+    let tid: crate::files::Tid = data[..16].try_into().unwrap();
+    let (progress, finished, broken) = {
+        let mut incoming = app.files.incoming.lock().unwrap();
+        let Some(d) = incoming.get_mut(&tid) else { return }; // cancelled, or not ours
+        let bytes = &data[16..];
+        let room = d.size.saturating_sub(d.got) as usize;
+        match std::io::Write::write_all(&mut d.file, &bytes[..bytes.len().min(room)]) {
+            Err(e) => (None, false, Some(format!("couldn't write it: {e}"))),
+            Ok(()) => {
+                d.got += bytes.len().min(room) as u64;
+                d.last = Instant::now();
+                let percent = (d.got * 100 / d.size.max(1)) as u8;
+                let progress = (percent != d.shown).then(|| {
+                    d.shown = percent;
+                    (d.offer.clone(), percent)
+                });
+                (progress, d.got >= d.size, None)
+            }
+        }
+    };
+    if let Some(why) = broken {
+        return fail_download(app, &tid, why);
+    }
+    if finished {
+        return finish_download(app, &tid);
+    }
+    if let Some((id, percent)) = progress {
+        app.ui.event(Event::File { id, state: FileState::Downloading(percent) });
+    }
+}
+
+/// Someone asked for a file we shared: send it to them, paced so chat stays quick.
+fn serve_file(app: &Arc<App>, dc: &WebRTCDataChannel, id: &str, tid: crate::files::Tid) {
+    let refuse = |why: &str| {
+        dc.send_string(Some(&json!({ "type": "file-error", "tid": crate::files::hex(&tid), "reason": why }).to_string()))
+    };
+    let Some(path) = app.files.offered.lock().unwrap().get(id).cloned() else {
+        return refuse("that file isn't shared anymore (the app was restarted)");
+    };
+    let mut file = match std::fs::File::open(&path) {
+        Ok(file) => file,
+        Err(_) => return refuse("the file isn't there anymore"),
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    app.files.sending.lock().unwrap().insert(tid, stop.clone());
+    let (app, dc) = (app.clone(), dc.clone());
+    std::thread::spawn(move || {
+        use std::io::Read;
+        let open = |dc: &WebRTCDataChannel| {
+            dc.property::<gst_webrtc::WebRTCDataChannelState>("ready-state") == gst_webrtc::WebRTCDataChannelState::Open
+        };
+        let mut buf = vec![0u8; 16 + crate::files::CHUNK];
+        buf[..16].copy_from_slice(&tid);
+        'send: loop {
+            while dc.buffered_amount() > crate::files::MAX_BUFFERED {
+                if stop.load(Ordering::SeqCst) || !open(&dc) {
+                    break 'send;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if stop.load(Ordering::SeqCst) || !open(&dc) {
+                break;
+            }
+            match file.read(&mut buf[16..]) {
+                Ok(0) => break,
+                Ok(n) => dc.send_data(Some(&gst::glib::Bytes::from(&buf[..16 + n]))),
+                Err(_) => {
+                    let _ = dc.send_string(Some(
+                        &json!({ "type": "file-error", "tid": crate::files::hex(&tid), "reason": "couldn't read the file" })
+                            .to_string(),
+                    ));
+                    break;
+                }
+            }
+        }
+        app.files.sending.lock().unwrap().remove(&tid);
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn msg(id: &str, ts: i64) -> ChatMsg {
-        ChatMsg { id: id.into(), ts, name: "x".into(), text: "hi".into() }
+        ChatMsg { id: id.into(), ts, name: "x".into(), text: "hi".into(), file: None }
     }
 
     #[test]

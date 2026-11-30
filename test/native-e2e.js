@@ -34,6 +34,11 @@ const fakeDisplay = () => {
 // With HOTARU_TEST_AUDIO=1 (needs PipeWire + pipewire-pulse running), a fake game plays a
 // tone once /share has started, from a child of a "window" process; Nativo shares that window.
 const AUDIO = !!process.env.HOTARU_TEST_AUDIO;
+const FILES = fs.mkdtempSync('/tmp/hotaru-e2e-files-');
+const NATIVE_DOWNLOADS = path.join(FILES, 'native-downloads');
+const BROWSER_DOWNLOADS = path.join(FILES, 'browser-downloads');
+fs.mkdirSync(NATIVE_DOWNLOADS);
+fs.mkdirSync(BROWSER_DOWNLOADS);
 const GO = `/tmp/hotaru-e2e-game-${process.pid}`;
 let gameWindow = null, voiceChat = null;
 function startGameWindow() {
@@ -47,7 +52,7 @@ function startGameWindow() {
 function startNative(link, name) {
   // HOTARU_FAKE_SCREEN: /share sends a moving test picture instead of opening the screen picker
   // ('2': every other /share or /switch gets another picture and size, to see a switch happen)
-  const env = { ...process.env, HOTARU_FAKE_SCREEN: '2' };
+  const env = { ...process.env, HOTARU_FAKE_SCREEN: '2', XDG_DOWNLOAD_DIR: NATIVE_DOWNLOADS };
   if (AUDIO) env.HOTARU_FAKE_AUDIO_PID = String(gameWindow.pid);
   const proc = spawn(BIN, ['join', link, '--name', name], { stdio: ['pipe', 'pipe', 'pipe'], env });
   const lines = [];
@@ -270,6 +275,46 @@ function startNative(link, name) {
     const errs2 = native.lines.filter((l) => !l.startsWith('[debug]') && /failed decryption|could not|\[webrtc\]/i.test(l));
     check('native: no errors while sharing', errs2.length === 0, errs2.join('\n'));
 
+    // files between the app and a browser, both ways, byte for byte (while the app shares its screen)
+    {
+      const crypto = require('crypto');
+      const cdp = await browser.target().createCDPSession();
+      // each person has their own browser profile here: allow downloads in Lucas's
+      await cdp.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: BROWSER_DOWNLOADS, browserContextId: a.browserContext().id });
+      // the app shares, Lucas's browser downloads
+      const fromApp = path.join(FILES, 'do app.bin');
+      const appData = crypto.randomBytes(2 * 1024 * 1024 + 7);
+      fs.writeFileSync(fromApp, appData);
+      native.say(`/send ${fromApp}`);
+      const card = await until(() => a.evaluate(() => {
+        const c = [...document.querySelectorAll('.filecard')].find((x) => x.querySelector('.fname').textContent === 'do app.bin');
+        return c && c.querySelector('button')?.textContent;
+      }));
+      check('browser: sees the app\'s file with a Download button', card === 'Download', String(card));
+      await a.evaluate(() => [...document.querySelectorAll('.filecard')].find((x) => x.querySelector('.fname').textContent === 'do app.bin').querySelector('button').click());
+      const got = path.join(BROWSER_DOWNLOADS, 'do app.bin');
+      const arrived = await until(() => fs.existsSync(got) && fs.statSync(got).size === appData.length && !fs.readdirSync(BROWSER_DOWNLOADS).some((f) => f.endsWith('.crdownload')), 30000);
+      check('browser: the app\'s file arrives identical', arrived && fs.readFileSync(got).equals(appData),
+        arrived ? '' : JSON.stringify({ files: fs.readdirSync(BROWSER_DOWNLOADS), state: await a.evaluate(() => [...fileStates.values()]) }));
+      // Lucas's browser shares, the app downloads
+      const fromBrowser = path.join(FILES, 'do navegador.bin');
+      const browserData = crypto.randomBytes(3 * 1024 * 1024 + 99);
+      fs.writeFileSync(fromBrowser, browserData);
+      await (await a.$('#filePick')).uploadFile(fromBrowser);
+      const offer = await until(() => native.lines.map((l) => l.match(/^\[file\] \d\d:\d\d Lucas: do navegador\.bin \(3\.1 MB\) — \/get (\S+)$/)).find(Boolean));
+      check('native: sees Lucas\'s file offer', !!offer, native.lines.slice(-10).join('\n'));
+      native.say(`/get ${offer?.[1]}`);
+      const savedLine = await until(() => native.lines.map((l) => l.match(/^\[file\] \S+: saved to (.+)$/)).find(Boolean), 30000);
+      const savedPath = savedLine?.[1];
+      check('native: Lucas\'s file arrives identical, in Downloads', savedPath === path.join(NATIVE_DOWNLOADS, 'do navegador.bin') && fs.readFileSync(savedPath).equals(browserData),
+        native.lines.filter((l) => l.startsWith('[file]')).join('\n'));
+      check('native: no half-written files left', !fs.readdirSync(NATIVE_DOWNLOADS).some((f) => f.endsWith('.part')), fs.readdirSync(NATIVE_DOWNLOADS).join());
+      // the same file again: a second copy, not over the first
+      native.say(`/get ${offer?.[1]}`);
+      const second = await until(() => native.lines.filter((l) => /^\[file\] \S+: saved to /.test(l)).length >= 2, 30000);
+      check('native: downloading again saves "name (1)"', second && fs.existsSync(path.join(NATIVE_DOWNLOADS, 'do navegador (1).bin')), fs.readdirSync(NATIVE_DOWNLOADS).join());
+    }
+
     // 11. the native client leaves
     native.quit();
     await native.exited;
@@ -279,6 +324,7 @@ function startNative(link, name) {
     check('server never saw names, room label or chat', !/Lucas|Suélen|Kailan|Nativo|game|oi |cheguei/i.test(serverLog.replace('Hotaru on', '')), serverLog);
   } catch (e) {
     check('test crashed', false, e.stack);
+    fs.rmSync(FILES, { recursive: true, force: true });
   } finally {
     if (AUDIO) { try { fs.unlinkSync(GO); } catch {} if (gameWindow) spawn('pkill', ['-P', String(gameWindow.pid)]); gameWindow?.kill(); voiceChat?.kill(); }
     native?.kill();

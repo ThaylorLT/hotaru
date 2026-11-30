@@ -161,6 +161,45 @@ const tiles = (p) => p.$$eval('.tile', (els) => els.map((t) => {
     await sleep(1000);
     check('chat: system message when someone leaves', (await a.$$eval('#messages .sys', (els) => els.map((e) => e.textContent))).some((t) => t.includes('Pedro left')));
 
+    // Files: Lucas shares a file, Suélen downloads it straight from him, byte for byte
+    {
+      const crypto = require('crypto');
+      const dir = fs.mkdtempSync('/tmp/hotaru-files-');
+      const src = path.join(dir, 'fotos da viagem.bin');
+      const data = crypto.randomBytes(3 * 1024 * 1024 + 123);
+      fs.writeFileSync(src, data);
+      const saved = path.join(dir, 'saved');
+      fs.mkdirSync(saved);
+      const cdp = await browser.target().createCDPSession();
+      await cdp.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: saved });
+      await (await a.$('#filePick')).uploadFile(src);
+      const card = await until(() => b.evaluate(() => {
+        const c = [...document.querySelectorAll('.filecard')].pop();
+        return c && { name: c.querySelector('.fname').textContent, sub: c.querySelector('.fsub').textContent, button: c.querySelector('button')?.textContent };
+      }));
+      check('files: the offer shows up for Suélen with a Download button', card?.name === 'fotos da viagem.bin' && card.button === 'Download' && card.sub === '3.1 MB', JSON.stringify(card));
+      const own = await a.evaluate(() => [...document.querySelectorAll('.filecard .fsub')].pop()?.textContent);
+      check('files: Lucas sees it as his own', own?.includes('you shared this'), own);
+      await b.evaluate(() => [...document.querySelectorAll('.filecard button')].pop().click());
+      await say(b, 'baixando'); // chat goes on during the transfer
+      const done = await until(() => fs.existsSync(path.join(saved, 'fotos da viagem.bin')) && !fs.readdirSync(saved).some((f) => f.endsWith('.crdownload'))
+        && fs.statSync(path.join(saved, 'fotos da viagem.bin')).size === data.length, 20000);
+      check('files: download arrives complete and identical', done && fs.readFileSync(path.join(saved, 'fotos da viagem.bin')).equals(data),
+        done ? '' : JSON.stringify({ files: fs.readdirSync(saved), state: await b.evaluate(() => [...fileStates.values()]) }));
+      check('files: chat kept working during the transfer', (await msgs(a)).some((m) => m.text?.includes('baixando')));
+      const after = await b.evaluate(() => [...document.querySelectorAll('.filecard')].pop().querySelector('.fsub').textContent);
+      check('files: card says downloaded', after.includes('downloaded'), after);
+      const refused = await b.evaluate(async () => {
+        const m = { id: 'gone-1', ts: Date.now(), name: 'Lucas', text: 'x', file: { name: 'old.txt', size: 5, from: [...peers.values()][0].cid } };
+        addChat(m);
+        getFile('gone-1');
+        await new Promise((r) => setTimeout(r, 1500));
+        return fileStates.get('gone-1');
+      });
+      check('files: a file the sharer no longer has fails with a reason', refused?.kind === 'failed' && /isn't shared anymore/.test(refused.why), JSON.stringify(refused));
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+
     // Theme toggle
     const theme = await a.evaluate(() => {
       const before = document.documentElement.dataset.theme;

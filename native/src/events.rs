@@ -13,6 +13,28 @@ pub struct ChatMsg {
     pub ts: i64, // ms since 1970
     pub name: String,
     pub text: String,
+    /// a file someone shared (PROTOCOL.md: Files); `text` then just describes it
+    pub file: Option<FileInfo>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileInfo {
+    pub name: String,
+    pub size: u64,
+    /// the sharer's cid: whom to ask for it
+    pub from: String,
+}
+
+/// How a download of a shared file is going (by the file's message id).
+#[derive(Clone, Debug, PartialEq)]
+pub enum FileState {
+    /// 0–100
+    Downloading(u8),
+    /// saved here
+    Done(std::path::PathBuf),
+    Failed(String),
+    /// stopped by us: can be downloaded again
+    Cancelled,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -69,6 +91,8 @@ pub enum Event {
     Joined { label: String, name: String },
     Peer { id: String, name: String, change: PeerChange },
     Chat { msg: ChatMsg, mine: bool },
+    /// a download of a shared file (`id`: its chat message) moved on
+    File { id: String, state: FileState },
     /// someone's screen (or its audio) started arriving
     RemoteMedia { id: String, name: String, kind: String },
     RemoteStopped { id: String, name: String },
@@ -103,6 +127,11 @@ pub trait Frontend: Send + Sync + 'static {
 #[derive(Debug)]
 pub enum Command {
     Chat(String),
+    /// share a file with the room (it's offered in the chat)
+    SendFile(std::path::PathBuf),
+    /// download the file in this chat message / stop downloading it
+    GetFile(String),
+    CancelFile(String),
     Share,
     /// share something else, without stopping
     Switch,
@@ -181,11 +210,24 @@ impl Frontend for Terminal {
                 PeerChange::Replaced => println!("[peer] {name}: reconnected"),
                 PeerChange::Gone => {}
             },
-            Event::Chat { msg, mine } => {
-                if !mine {
-                    println!("[chat] {} {}: {}", hhmm(msg.ts), msg.name, msg.text);
-                }
-            }
+            Event::Chat { msg, mine } => match &msg.file {
+                Some(f) => println!(
+                    "[file] {} {}: {} ({}) — /get {}",
+                    hhmm(msg.ts),
+                    msg.name,
+                    f.name,
+                    crate::files::human_size(f.size),
+                    msg.id
+                ),
+                None if !mine => println!("[chat] {} {}: {}", hhmm(msg.ts), msg.name, msg.text),
+                None => {}
+            },
+            Event::File { id, state } => match state {
+                FileState::Downloading(_) => {}
+                FileState::Done(path) => println!("[file] {id}: saved to {}", path.display()),
+                FileState::Failed(why) => println!("[file] {id}: failed: {why}"),
+                FileState::Cancelled => println!("[file] {id}: cancelled"),
+            },
             Event::RemoteMedia { name, kind, .. } => println!("[media] receiving {kind} from {name}"),
             Event::RemoteStopped { name, .. } => println!("[media] {name} stopped sharing"),
             Event::Frame { .. } => {}

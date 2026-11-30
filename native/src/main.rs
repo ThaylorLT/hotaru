@@ -15,6 +15,7 @@
 mod audio;
 mod crypto;
 mod events;
+mod files;
 mod incoming;
 mod picker;
 mod titlebar;

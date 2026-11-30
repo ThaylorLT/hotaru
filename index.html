@@ -115,8 +115,17 @@
   .msg .text { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
   .msg.sys .text { color: var(--dim); font-style: italic; }
   .msg a { color: var(--name); }
-  #chatForm { padding: 5px 6px; border-top: 1px solid var(--line); background: var(--panel); }
-  #chatInput { width: 100%; }
+  #chatForm { display: flex; align-items: center; gap: 6px; padding: 5px 6px; border-top: 1px solid var(--line); background: var(--panel); }
+  #chatInput { flex: 1; min-width: 0; }
+  #attach .ic { width: 16px; height: 16px; }
+  #chat.dropping { outline: 2px dashed var(--accent); outline-offset: -4px; }
+  .filecard { display: flex; align-items: center; gap: 8px; min-width: 200px; max-width: 320px; padding: 6px 7px; background: var(--panel2); border: 1px solid var(--line); border-radius: 3px; }
+  .filecard .ic { flex: none; width: 14px; height: 14px; color: var(--accent); }
+  .filecard .info { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .filecard .fname { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .filecard .fsub { color: var(--dim); font-size: 11px; }
+  .filecard .fsub.bad { color: var(--bad); }
+  .filecard button { flex: none; width: 76px; padding: 3px 0; }
 
   #status { grid-column: 1 / -1; display: flex; gap: 16px; align-items: center; padding: 0 4px 0 10px; background: var(--panel); border-top: 1px solid var(--line); color: var(--dim); font-size: 12px; white-space: nowrap; overflow: hidden; }
   #status span { display: inline-flex; align-items: center; gap: 5px; }
@@ -148,6 +157,7 @@
   <symbol id="i-minimize" viewBox="0 0 24 24"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></symbol>
   <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
   <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></symbol>
+  <symbol id="i-attach" viewBox="0 0 24 24"><path d="M21 11.5l-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2L9.8 17.5a1.8 1.8 0 0 1-2.6-2.6l7.9-7.9"/></symbol>
 </svg>
 
 <div id="join">
@@ -180,7 +190,7 @@
     <div id="splitter" title="Drag to resize"></div>
     <section id="chat">
       <div id="messages"></div>
-      <form id="chatForm"><input id="chatInput" placeholder="Message" maxlength="2000" autocomplete="off"></form>
+      <form id="chatForm"><button type="button" id="attach" class="icon-btn" title="Share files"></button><input id="chatInput" placeholder="Message" maxlength="2000" autocomplete="off"><input type="file" id="filePick" multiple hidden></form>
     </section>
   </main>
   <footer id="status">
@@ -643,15 +653,20 @@ function createPeer(id, initiator) {
 
 function setupChannel(peer, dc) {
   peer.dc = dc;
+  dc.binaryType = 'arraybuffer'; // file data (Firefox and Chrome default differently)
   const syncHistory = () => { for (const m of chatLog) if (!m.sys) dcSend(peer, { type: 'chat', ...m }); };
   if (dc.readyState === 'open') syncHistory(); else dc.onopen = syncHistory;
   // no server is left to say an old connection's person left: its chat channel closing does
   dc.onclose = () => { if (peer.orphan) dropOrphan(peer); };
   dc.onmessage = ({ data }) => {
+    if (data instanceof ArrayBuffer) return onFileData(data);
     let m;
     try { m = JSON.parse(data); } catch { return; }
     if (m.type === 'chat') addChat(m);
     else if (m.type === 'sync') syncHistory(); // they missed it (the native app asks once open)
+    else if (m.type === 'file-get') serveFile(peer, m.id, m.tid);
+    else if (m.type === 'file-cancel') { const job = sending.get(m.tid); if (job) job.stop = true; }
+    else if (m.type === 'file-error') failDownload(m.tid, String(m.reason || "they couldn't send it").slice(0, 200));
   };
 }
 
@@ -817,6 +832,12 @@ function messageEl(m) {
   const b = document.createElement('b');
   b.textContent = m.name;
   who.append(b);
+  if (m.file) {
+    el.dataset.id = m.id;
+    text.append(fileCard(m));
+    el.append(stamp('lead'), who, text);
+    return el;
+  }
   for (const part of m.text.split(/(https?:\/\/\S+)/g)) { // text nodes only, links built safely
     if (/^https?:\/\//.test(part)) {
       const a = document.createElement('a');
@@ -854,8 +875,12 @@ function insertMessage(msg) {
 function addChat(m) {
   if (!m || typeof m.id !== 'string' || seenIds.has(m.id)) return;
   const text = String(m.text ?? '').slice(0, 2000);
-  if (!text.trim()) return;
+  const f = m.file;
+  const file = f && typeof f.name === 'string' && Number.isSafeInteger(f.size) && f.size >= 0 && typeof f.from === 'string'
+    ? { name: safeName(f.name), size: f.size, from: f.from.slice(0, 64) } : null;
+  if (!text.trim() && !file) return;
   const msg = { id: m.id.slice(0, 64), ts: Number(m.ts) || Date.now(), name: String(m.name || 'anon').slice(0, 32), text };
+  if (file) msg.file = file;
   seenIds.add(msg.id);
   insertMessage(msg);
   if (document.hidden && !myIds.has(msg.id)) { unread++; document.title = `(${unread}) hotaru`; }
@@ -866,6 +891,187 @@ function addSystem(text) {
   seenIds.add(msg.id);
   insertMessage(msg);
 }
+
+// ---------- files (PROTOCOL.md: Files) ----------
+// Files go straight from whoever shares them to each person who downloads them, over the same
+// encrypted channel as chat: 16-byte transfer id + up to 16 KiB per binary frame, paced so chat
+// stays quick. The sharer has to still be here.
+const CHUNK = 16 * 1024, MAX_BUFFERED = 1024 * 1024;
+const offered = new Map();    // our shared files: message id → File (gone when the page reloads)
+const downloads = new Map();  // transfer id (hex) → { id, from, size, got, parts, name, pct, last }
+const fileStates = new Map(); // message id → { kind: 'downloading'|'done'|'failed', pct, why, url }
+const sending = new Map();    // transfer id → { stop }
+const hex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+const unhex = (s) => Uint8Array.from(s.match(/../g), (h) => parseInt(h, 16));
+
+function humanSize(n) {
+  if (n < 1e3) return `${n} B`;
+  if (n < 1e6) return `${Math.round(n / 1e3)} KB`;
+  if (n < 1e9) return `${(n / 1e6).toFixed(1)} MB`;
+  return `${(n / 1e9).toFixed(2)} GB`;
+}
+
+// a name someone sent, safe to save: no folders, no characters Windows refuses
+function safeName(name) {
+  let n = String(name).split(/[\\/]/).pop().replace(/[\u0000-\u001f<>:"|?*]/g, '_').trim().replace(/^\.+|\.+$/g, '');
+  if (/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(n)) n = '_' + n;
+  return n.slice(0, 200) || 'file';
+}
+
+function fileCard(m) {
+  const card = document.createElement('div');
+  card.className = 'filecard';
+  const info = document.createElement('div'); info.className = 'info';
+  const name = document.createElement('span'); name.className = 'fname'; name.textContent = m.file.name; name.title = m.file.name;
+  const sub = document.createElement('span'); sub.className = 'fsub';
+  info.append(name, sub);
+  card.append(icon('attach'), info);
+  const st = fileStates.get(m.id);
+  const size = humanSize(m.file.size);
+  const action = (label, primary, onclick) => {
+    const b = document.createElement('button');
+    b.textContent = label;
+    if (primary) b.className = 'primary';
+    b.onclick = onclick;
+    card.append(b);
+  };
+  if (m.file.from === cid) sub.textContent = `${size} · you shared this`;
+  else if (!st) { sub.textContent = size; action('Download', true, () => getFile(m.id)); }
+  else if (st.kind === 'downloading') { sub.textContent = `${size} · downloading… ${st.pct}%`; action('Cancel', false, () => cancelFile(m.id)); }
+  else if (st.kind === 'done') { sub.textContent = `${size} · downloaded`; action('Save again', false, () => saveUrl(st.url, m.file.name)); }
+  else { sub.textContent = `${size} · failed: ${st.why}`; sub.classList.add('bad'); action('Retry', false, () => getFile(m.id)); }
+  return card;
+}
+
+function setFileState(id, st) {
+  if (st) fileStates.set(id, st); else fileStates.delete(id);
+  const m = chatLog.find((x) => x.id === id);
+  const el = m && $('messages').querySelector(`[data-id="${CSS.escape(id)}"] .filecard`);
+  if (el) el.replaceWith(fileCard(m));
+}
+
+function shareFiles(list) {
+  if (!joined) return;
+  for (const f of list) {
+    const name = safeName(f.name);
+    const m = { id: crypto.randomUUID(), ts: Date.now(), name: myName, text: `📎 ${name} (${humanSize(f.size)})`, file: { name, size: f.size, from: cid } };
+    offered.set(m.id, f);
+    myIds.add(m.id);
+    addChat(m);
+    for (const p of peers.values()) dcSend(p, { type: 'chat', ...m });
+  }
+}
+
+function getFile(id) {
+  const m = chatLog.find((x) => x.id === id);
+  if (!m?.file || [...downloads.values()].some((d) => d.id === id)) return;
+  const peer = [...peers.values()].find((p) => p.cid === m.file.from && p.dc?.readyState === 'open');
+  if (!peer) return setFileState(id, { kind: 'failed', why: `${m.name} isn't in the room anymore` });
+  const tid = hex(crypto.getRandomValues(new Uint8Array(16)));
+  downloads.set(tid, { id, from: m.file.from, size: m.file.size, got: 0, parts: [], name: m.file.name, pct: 0, last: Date.now() });
+  setFileState(id, { kind: 'downloading', pct: 0 });
+  if (m.file.size === 0) return finishDownload(tid);
+  dcSend(peer, { type: 'file-get', id, tid });
+}
+
+function cancelFile(id) {
+  for (const [tid, d] of downloads) {
+    if (d.id !== id) continue;
+    downloads.delete(tid);
+    for (const p of peers.values()) if (p.cid === d.from) dcSend(p, { type: 'file-cancel', tid });
+  }
+  setFileState(id, null);
+}
+
+function failDownload(tid, why) {
+  const d = downloads.get(tid);
+  if (!d) return;
+  downloads.delete(tid);
+  setFileState(d.id, { kind: 'failed', why });
+}
+
+function finishDownload(tid) {
+  const d = downloads.get(tid);
+  downloads.delete(tid);
+  const url = URL.createObjectURL(new Blob(d.parts));
+  saveUrl(url, d.name);
+  setFileState(d.id, { kind: 'done', url });
+}
+
+function saveUrl(url, name) {
+  const a = Object.assign(document.createElement('a'), { href: url, download: name });
+  document.body.append(a);
+  a.click();
+  a.remove();
+}
+
+function onFileData(buf) {
+  if (buf.byteLength < 16) return;
+  const tid = hex(new Uint8Array(buf, 0, 16));
+  const d = downloads.get(tid);
+  if (!d) return; // cancelled
+  const piece = buf.slice(16, 16 + Math.min(buf.byteLength - 16, d.size - d.got));
+  d.parts.push(piece);
+  d.got += piece.byteLength;
+  d.last = Date.now();
+  if (d.got >= d.size) return finishDownload(tid);
+  const pct = Math.floor((d.got * 100) / d.size);
+  if (pct !== d.pct) { d.pct = pct; setFileState(d.id, { kind: 'downloading', pct }); }
+}
+
+// a download whose sharer left, or that stopped coming, fails instead of hanging
+setInterval(() => {
+  for (const [tid, d] of downloads) {
+    if (![...peers.values()].some((p) => p.cid === d.from)) failDownload(tid, 'they left before it finished');
+    else if (Date.now() - d.last > 30_000) failDownload(tid, 'it stopped coming');
+  }
+}, 2000);
+
+// someone asked for a file we shared: send it, keeping at most MAX_BUFFERED waiting in the channel
+async function serveFile(peer, id, tid) {
+  const refuse = (reason) => dcSend(peer, { type: 'file-error', tid, reason });
+  if (typeof tid !== 'string' || !/^[0-9a-f]{32}$/.test(tid)) return;
+  const f = offered.get(id);
+  if (!f) return refuse("that file isn't shared anymore (the page was reloaded)");
+  const job = { stop: false };
+  sending.set(tid, job);
+  const dc = peer.dc, head = unhex(tid);
+  dc.bufferedAmountLowThreshold = 256 * 1024;
+  const drained = () => new Promise((resolve) => {
+    const done = () => { dc.removeEventListener('bufferedamountlow', done); dc.removeEventListener('close', done); resolve(); };
+    dc.addEventListener('bufferedamountlow', done);
+    dc.addEventListener('close', done);
+  });
+  try {
+    for (let at = 0; at < f.size; at += CHUNK) {
+      if (dc.bufferedAmount > MAX_BUFFERED) await drained();
+      if (job.stop || dc.readyState !== 'open') break;
+      const body = new Uint8Array(await f.slice(at, at + CHUNK).arrayBuffer());
+      const frame = new Uint8Array(16 + body.byteLength);
+      frame.set(head);
+      frame.set(body, 16);
+      dc.send(frame);
+    }
+  } catch (e) {
+    console.error(e);
+    refuse("couldn't read the file");
+  }
+  sending.delete(tid);
+}
+
+$('attach').append(icon('attach'));
+$('attach').onclick = () => $('filePick').click();
+$('filePick').onchange = () => { shareFiles($('filePick').files); $('filePick').value = ''; };
+// drop files anywhere in the room to share them
+const dragsFiles = (e) => joined && e.dataTransfer?.types.includes('Files');
+document.addEventListener('dragover', (e) => { if (dragsFiles(e)) { e.preventDefault(); $('chat').classList.add('dropping'); } });
+document.addEventListener('dragleave', (e) => { if (!e.relatedTarget) $('chat').classList.remove('dropping'); });
+document.addEventListener('drop', (e) => {
+  $('chat').classList.remove('dropping');
+  if (!dragsFiles(e)) return;
+  e.preventDefault();
+  shareFiles(e.dataTransfer.files);
+});
 
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) { unread = 0; document.title = 'hotaru'; }
