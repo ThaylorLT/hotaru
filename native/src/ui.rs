@@ -162,6 +162,7 @@ pub fn run_window() -> Result<()> {
             slint::CloseRequestResponse::HideWindow
         }
     });
+    updater(&ui);
     #[cfg(target_os = "windows")]
     crate::titlebar::attach(&ui, {
         let view = view.clone();
@@ -803,4 +804,61 @@ mod tests {
         assert!(!same_run(&e("a", 0, false), &e("b", 1, false)));
         assert!(!same_run(&e("", 0, true), &e("a", 1, false)));
     }
+}
+
+/// The updater (update.rs): ask GitHub in the background; a newer release shows on the start
+/// screen. "Update" installs it (installed on Windows) or opens its download page.
+fn updater(ui: &MainWindow) {
+    if !crate::update::enabled() {
+        return;
+    }
+    let found: Arc<Mutex<Option<crate::update::Release>>> = Arc::default();
+    std::thread::spawn({
+        let ui = ui.as_weak();
+        let found = found.clone();
+        move || match crate::update::check() {
+            Ok(Some(release)) => {
+                let version = release.version.clone();
+                *found.lock().unwrap() = Some(release);
+                let _ = ui.upgrade_in_event_loop(move |ui| ui.set_update_version(version.into()));
+            }
+            Ok(None) => {}
+            Err(e) => eprintln!("update check: {e:#}"),
+        }
+    });
+    ui.on_update_now({
+        let ui = ui.as_weak();
+        move || {
+            let (Some(release), Some(window)) = (found.lock().unwrap().clone(), ui.upgrade()) else { return };
+            if !crate::update::installs_itself(&release) {
+                crate::update::open_page(&release);
+                window.set_update_status(format!("Opened hotaru {}'s download page in your browser.", release.version).into());
+                return;
+            }
+            window.set_update_busy(true);
+            window.set_update_status("Downloading the update…".into());
+            let ui = ui.clone();
+            std::thread::spawn(move || {
+                let progress = {
+                    let ui = ui.clone();
+                    move |p: u8| {
+                        let _ = ui.upgrade_in_event_loop(move |ui| {
+                            ui.set_update_status(format!("Downloading the update… {p}%").into())
+                        });
+                    }
+                };
+                match crate::update::install(&release, progress) {
+                    // the installer takes it from here, and opens hotaru again when it's done
+                    Ok(()) => std::process::exit(0),
+                    Err(e) => {
+                        let text = format!("Update failed: {e:#}");
+                        let _ = ui.upgrade_in_event_loop(move |ui| {
+                            ui.set_update_busy(false);
+                            ui.set_update_status(text.into());
+                        });
+                    }
+                }
+            });
+        }
+    });
 }

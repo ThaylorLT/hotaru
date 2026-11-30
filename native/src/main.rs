@@ -18,6 +18,7 @@ mod events;
 mod incoming;
 mod picker;
 mod titlebar;
+mod update;
 mod pwcapture;
 mod room;
 mod share;

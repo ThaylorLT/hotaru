@@ -5,7 +5,7 @@
 set -e
 cd "$(dirname "$0")/../.."
 version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)
-cargo build --release
+cargo build --release --features packaged   # packaged: checks for updates
 dir="dist/hotaru-linux-x86_64-$version"
 rm -rf "$dir" && mkdir -p "$dir"
 cp target/release/hotaru packaging/linux/hotaru.desktop packaging/linux/install.sh "$dir/"

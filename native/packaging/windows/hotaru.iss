@@ -63,6 +63,8 @@ Name: "{userdesktop}\hotaru"; Filename: "{app}\hotaru.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\hotaru.exe"; Description: "Open hotaru now"; Flags: nowait postinstall skipifsilent
+; an update from inside hotaru runs this quietly: open hotaru again when it's done
+Filename: "{app}\hotaru.exe"; Flags: nowait; Check: WizardSilent
 
 [UninstallDelete]
 ; GStreamer's plugin list, rebuilt on the next start anyway (your settings in %APPDATA% stay)

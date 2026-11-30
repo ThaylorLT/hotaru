@@ -228,9 +228,16 @@ component JoinView inherits Rectangle {
     in property <string> error;
     in property <bool> busy;
     in property <bool> is-link;
+    // a newer release: its version ("" = none), what's happening ("" = just found), and whether
+    // the button works right now (not while downloading)
+    in property <string> update-version;
+    in property <string> update-status;
+    in property <bool> update-busy;
     callback join();
     callback toggle-theme();
     callback room-edited(string);
+    callback update-now();
+    callback update-later();
     background: Theme.bg;
 
     panel := Rectangle {
@@ -305,6 +312,41 @@ component JoinView inherits Rectangle {
                     }
                 }
             }
+
+    // a newer hotaru is out: a small card under the main one
+    if root.update-version != "": Rectangle {
+        x: panel.x;
+        y: panel.y + panel.height + 10px;
+        width: panel.width;
+        height: update-box.preferred-height;
+        background: Theme.panel;
+        border-width: 1px;
+        border-color: Theme.accent;
+        update-box := HorizontalLayout {
+            padding: 10px;
+            spacing: 8px;
+            Text {
+                text: root.update-status != "" ? root.update-status : "hotaru " + root.update-version + " is out.";
+                color: Theme.text;
+                font-size: 12px;
+                vertical-alignment: center;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+            }
+            if !root.update-busy: Btn {
+                width: 60px;
+                text: "Later";
+                clicked => { root.update-later(); }
+            }
+            Btn {
+                width: 70px;
+                text: "Update";
+                primary: true;
+                enabled: !root.update-busy;
+                clicked => { root.update-now(); }
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -678,6 +720,12 @@ export component MainWindow inherits Window {
         Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light;
     }
 
+    // a newer release (update.rs): shown on the start screen
+    in-out property <string> update-version;
+    in property <string> update-status;
+    in property <bool> update-busy;
+    callback update-now();
+
     // Windows: no system frame; our own title bar (like Discord's) and resize edges
     in property <bool> custom-frame;
     in property <bool> is-maximized;
@@ -701,6 +749,11 @@ export component MainWindow inherits Window {
         error: root.join-error;
         busy: root.joining;
         is-link: root.room-is-link;
+        update-version: root.update-version;
+        update-status: root.update-status;
+        update-busy: root.update-busy;
+        update-now => { root.update-now(); }
+        update-later => { root.update-version = ""; }
         room-edited(text) => { root.room-edited(text); }
         join => { root.join(root.name-input, root.room-input); }
         toggle-theme => {
