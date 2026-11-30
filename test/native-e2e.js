@@ -282,7 +282,22 @@ function startNative(link, name) {
         const peer = [...peers.values()].find((x) => x.name === 'Nativo');
         const id = peer?.voiceIn?.stream.getAudioTracks()[0]?.id;
         let level = 0, bytes = 0;
-        if (id) (await peer.pc.getStats()).forEach((r) => { if (r.type === 'inbound-rtp' && r.kind === 'audio' && r.trackIdentifier === id) { level = r.audioLevel ?? 0; bytes = r.bytesReceived; } });
+        if (id) (await peer.pc.getStats()).forEach((r) => { if (r.type === 'inbound-rtp' && r.kind === 'audio' && r.trackIdentifier === id) bytes = r.bytesReceived; });
+        // how loud it arrives (before our volume), from the stream itself
+        if (peer?.voiceIn && audioCtx.state === 'running') {
+          const an = audioCtx.createAnalyser();
+          an.fftSize = 2048;
+          peer.voiceIn.src.connect(an);
+          const buf = new Float32Array(an.fftSize);
+          for (let i = 0; i < 6; i++) {
+            await new Promise((r) => setTimeout(r, 50));
+            an.getFloatTimeDomainData(buf);
+            let sum = 0;
+            for (const x of buf) sum += x * x;
+            level = Math.max(level, Math.sqrt(sum / buf.length));
+          }
+          peer.voiceIn.src.disconnect(an);
+        }
         return { playing: !!peer?.voiceIn && !peer.voiceIn.el.paused, state: peer?.voiceState, speaking: !!peer?.speaking, level, bytes,
           tiles: [...document.querySelectorAll('.tile .label')].filter((l) => l.textContent === 'Nativo').length };
       });

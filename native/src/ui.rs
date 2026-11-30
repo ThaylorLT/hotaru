@@ -129,6 +129,10 @@ pub fn run_window() -> Result<()> {
         let view = view.clone();
         move || view.borrow().command(Command::Leave)
     });
+    ui.on_voice_volume({
+        let view = view.clone();
+        move |id, percent| view.borrow_mut().set_voice_volume(&id, percent)
+    });
     ui.on_join_voice({
         let view = view.clone();
         move || view.borrow().command(Command::JoinVoice)
@@ -423,6 +427,9 @@ impl View {
                     PeerChange::Joined | PeerChange::Here => {
                         if !self.peers.iter().any(|(p, _)| *p == id) {
                             self.peers.push((id.clone(), PeerView { name: name.clone(), state: 0, sharing: false, voice: None, speaking: false }));
+                            if let Some(&percent) = self.settings.voice_volumes.get(&name).filter(|p| **p != 0) {
+                                self.command(Command::VoiceVolume { id: id.clone(), gain: voice_gain(percent) });
+                            }
                         }
                         if change == PeerChange::Joined {
                             self.system(&format!("{name} joined"));
@@ -764,8 +771,10 @@ impl View {
             muted: v.muted,
             deaf: v.deaf,
             speaking: self.speaking,
+            id: ME.into(),
+            voice_gain: 0,
         }];
-        members.extend(self.peers.iter().map(|(_, p)| {
+        members.extend(self.peers.iter().map(|(id, p)| {
             let v = p.voice.unwrap_or_default();
             Member {
                 name: p.name.clone().into(),
@@ -776,9 +785,20 @@ impl View {
                 muted: v.muted,
                 deaf: v.deaf,
                 speaking: p.speaking,
+                id: id.clone().into(),
+                voice_gain: self.settings.voice_volumes.get(&p.name).copied().unwrap_or(0),
             }
         }));
-        self.members.set_vec(members);
+        // rows that only changed are updated in place: rebuilding them would close an open popup
+        if self.members.row_count() == members.len() {
+            for (i, m) in members.into_iter().enumerate() {
+                if self.members.row_data(i).as_ref() != Some(&m) {
+                    self.members.set_row_data(i, m);
+                }
+            }
+        } else {
+            self.members.set_vec(members);
+        }
         ui.set_in_voice(v.on);
         ui.set_voice_muted(v.muted);
         ui.set_voice_deaf(v.deaf);
@@ -807,7 +827,26 @@ impl View {
 }
 
 /// Same rule as the website: same person, within 5 minutes, no system line in between.
+/// A voice volume change in percent (-100 to +200) as the factor its volume element plays at.
+fn voice_gain(percent: i32) -> f64 {
+    (1.0 + percent.clamp(-100, 200) as f64 / 100.0).max(0.0)
+}
+
 impl View {
+    /// How loud someone's voice plays (remembered by their name).
+    fn set_voice_volume(&mut self, id: &str, percent: i32) {
+        let percent = percent.clamp(-100, 200);
+        let Some(name) = self.peers.iter().find(|(p, _)| p == id).map(|(_, p)| p.name.clone()) else { return };
+        if percent == 0 {
+            self.settings.voice_volumes.remove(&name);
+        } else {
+            self.settings.voice_volumes.insert(name, percent);
+        }
+        self.settings.save();
+        self.command(Command::VoiceVolume { id: id.to_string(), gain: voice_gain(percent) });
+        self.refresh();
+    }
+
     /// Chat entry `j` as the window shows it.
     fn line(&self, j: usize) -> Line {
         let e = &self.chat[j];
@@ -886,6 +925,8 @@ struct Settings {
     last_link: String,
     /// someone's sound, by their name: (volume 0–1, muted)
     volumes: HashMap<String, (f64, bool)>,
+    /// how loud someone's voice plays, by their name: percent change (-100 to +200)
+    voice_volumes: HashMap<String, i32>,
 }
 
 impl Settings {
@@ -934,6 +975,10 @@ impl Settings {
                         .collect()
                 })
                 .unwrap_or_default(),
+            voice_volumes: saved["voiceVolumes"]
+                .as_object()
+                .map(|m| m.iter().filter_map(|(name, v)| Some((name.clone(), (v.as_i64()? as i32).clamp(-100, 200)))).collect())
+                .unwrap_or_default(),
         }
     }
 
@@ -942,7 +987,13 @@ impl Settings {
         let _ = std::fs::create_dir_all(path.parent().unwrap());
         let volumes: serde_json::Map<String, Value> =
             self.volumes.iter().map(|(name, (v, m))| (name.clone(), json!({ "volume": v, "muted": m }))).collect();
-        let body = json!({ "name": self.name, "theme": if self.dark { "dark" } else { "light" }, "lastRoom": self.last_link, "volumes": volumes });
+        let body = json!({
+            "name": self.name,
+            "theme": if self.dark { "dark" } else { "light" },
+            "lastRoom": self.last_link,
+            "volumes": volumes,
+            "voiceVolumes": self.voice_volumes,
+        });
         let _ = std::fs::write(path, serde_json::to_string_pretty(&body).unwrap_or_default());
     }
 }
@@ -950,6 +1001,17 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn voice_volume_percent_to_factor() {
+        assert_eq!(voice_gain(0), 1.0);
+        assert_eq!(voice_gain(40), 1.4);
+        assert_eq!(voice_gain(-10), 0.9);
+        assert_eq!(voice_gain(-100), 0.0);
+        assert_eq!(voice_gain(200), 3.0);
+        assert_eq!(voice_gain(900), 3.0, "capped");
+        assert_eq!(voice_gain(-500), 0.0, "never below silent");
+    }
 
     #[test]
     fn new_links_work_like_the_website() {

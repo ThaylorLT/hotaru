@@ -204,7 +204,7 @@ const tiles = (p) => p.$$eval('.tile', (els) => els.map((t) => {
     {
       const voiceOf = (p) => p.evaluate(() => {
         const peer = [...peers.values()][0];
-        return { inVoice: !!peer?.voiceIn, playing: !!peer?.voiceIn && !peer.voiceIn.el.paused, muted: peer?.voiceIn?.el.muted,
+        return { inVoice: !!peer?.voiceIn, playing: !!peer?.voiceIn && !peer.voiceIn.el.paused, heard: peer ? heardGain(peer) : 0,
           speaking: !!peer?.speaking, state: peer?.voiceState, tiles: [...document.querySelectorAll('.tile .label')].filter((l) => l.textContent === 'Lucas').length,
           icon: document.querySelector('#members .member:not(.self) .tag use[href*="mic"], #members .member:not(.self) .tag use[href*="headphones"]')?.getAttribute('href') };
       });
@@ -217,12 +217,24 @@ const tiles = (p) => p.$$eval('.tile', (els) => els.map((t) => {
         (await peer.pc.getStats()).forEach((r) => { if (r.type === 'inbound-rtp' && r.kind === 'audio' && r.trackIdentifier === id) n = r.bytesReceived; });
         return n;
       });
+      // how loud their voice arrives (before our volume), measured from the stream itself
       const level = (p) => p.evaluate(async () => {
-        const peer = [...peers.values()][0];
-        const id = peer?.voiceIn?.stream.getAudioTracks()[0]?.id;
-        let lvl = 0;
-        (await peer.pc.getStats()).forEach((r) => { if (r.type === 'inbound-rtp' && r.kind === 'audio' && r.trackIdentifier === id) lvl = r.audioLevel ?? 0; });
-        return lvl;
+        const v = [...peers.values()][0]?.voiceIn;
+        if (!v) return 0;
+        const an = audioCtx.createAnalyser();
+        an.fftSize = 2048;
+        v.src.connect(an);
+        const buf = new Float32Array(an.fftSize);
+        let peak = 0;
+        for (let i = 0; i < 6; i++) {
+          await new Promise((r) => setTimeout(r, 50));
+          an.getFloatTimeDomainData(buf);
+          let sum = 0;
+          for (const x of buf) sum += x * x;
+          peak = Math.max(peak, Math.sqrt(sum / buf.length));
+        }
+        v.src.disconnect(an);
+        return peak;
       });
       await click(a, '#voiceBtn');
       const heard = await until(async () => { const v = await voiceOf(b); return v.playing && v.state?.on ? v : null; });
@@ -247,11 +259,46 @@ const tiles = (p) => p.$$eval('.tile', (els) => els.map((t) => {
       await click(b, '#voiceBtn');
       check('voice: Lucas plays Suélen\'s voice too', !!(await until(async () => (await voiceOf(a)).playing)));
       await click(b, '#deafBtn');
-      check('voice: deafened plays nothing', (await voiceOf(b)).muted === true);
+      check('voice: deafened plays nothing', (await voiceOf(b)).heard === 0, JSON.stringify(await voiceOf(b)));
       check('voice: Lucas sees Suélen deafened', (await until(async () => (await voiceOf(a)).icon === '#i-headphones-off')), JSON.stringify(await voiceOf(a)));
       check('voice: deafened is also muted', (await until(async () => (await level(a)) < 0.001, 8000)));
       await click(b, '#deafBtn');
-      check('voice: undeafen plays again', (await voiceOf(b)).muted === false);
+      check('voice: undeafen plays again', (await voiceOf(b)).heard === 1, JSON.stringify(await voiceOf(b)));
+      // per-person volume: Suélen makes Lucas +100% from the member list; what comes out of the
+      // gain node gets about twice as loud
+      const outLevel = () => b.evaluate(async () => {
+        const v = [...peers.values()][0].voiceIn;
+        const an = audioCtx.createAnalyser();
+        an.fftSize = 2048;
+        v.gain.connect(an);
+        const buf = new Float32Array(an.fftSize);
+        let peak = 0;
+        for (let i = 0; i < 20; i++) {
+          await new Promise((r) => setTimeout(r, 50));
+          an.getFloatTimeDomainData(buf);
+          let sum = 0;
+          for (const x of buf) sum += x * x;
+          peak = Math.max(peak, Math.sqrt(sum / buf.length));
+        }
+        v.gain.disconnect(an);
+        return { peak, running: audioCtx.state };
+      });
+      const before = await outLevel();
+      check('voice: their voice flows through Web Audio', before.running === 'running' && before.peak > 0.005, JSON.stringify(before));
+      await b.evaluate(() => [...document.querySelectorAll('#members .member.peer')].find((r) => r.textContent.includes('Lucas')).click());
+      check('voice volume: clicking someone opens the popup', await b.evaluate(() => !$('volPop').hidden && $('vpVal').textContent === '0%'));
+      for (let i = 0; i < 10; i++) await click(b, '#vpUp');
+      const set = await b.evaluate(() => ({ shown: $('vpVal').textContent, saved: JSON.parse(localStorage.getItem('hotaru-voice-volumes'))['Lucas'],
+        heard: heardGain([...peers.values()][0]), tag: document.querySelector('#members .member.peer .gain')?.textContent }));
+      check('voice volume: +100% shown, saved by name, applied, and tagged in the list', set.shown === '+100%' && set.saved === 100 && set.heard === 2 && set.tag === '+100%', JSON.stringify(set));
+      const after = await outLevel();
+      check('voice volume: +100% plays about twice as loud', after.peak > before.peak * 1.6, `${before.peak.toFixed(4)} → ${after.peak.toFixed(4)}`);
+      for (let i = 0; i < 25; i++) await click(b, '#vpUp');
+      check('voice volume: tops out at +200%', (await b.evaluate(() => $('vpVal').textContent)) === '+200%');
+      await click(b, '#vpReset');
+      check('voice volume: reset is 0% and forgets it', await b.evaluate(() => $('vpVal').textContent === '0%' && !('Lucas' in JSON.parse(localStorage.getItem('hotaru-voice-volumes'))) && heardGain([...peers.values()][0]) === 1));
+      await b.evaluate(() => document.body.click());
+      check('voice volume: clicking elsewhere closes the popup', await b.evaluate(() => $('volPop').hidden));
       // a screen share on top of voice: one tile, voice goes on
       await click(a, '#shareBtn');
       const both = await until(async () => { const v = await voiceOf(b); return v.tiles === 1 && v.playing ? v : null; });

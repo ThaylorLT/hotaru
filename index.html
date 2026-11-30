@@ -75,6 +75,16 @@
   .member .dot { transition: box-shadow .1s; }
   .member.speaking .dot { box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 50%, transparent); }
   .member .tag .ic.off { color: var(--danger); }
+  .member.peer { cursor: pointer; }
+  .member.peer:hover { background: var(--panel2); }
+  .member .gain { font-size: 10px; color: var(--dim); }
+  #volPop { position: fixed; z-index: 50; width: 210px; padding: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 3px; box-shadow: 0 4px 14px #0006; }
+  #volPop .vp-title { color: var(--dim); font-size: 11px; margin-bottom: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #volPop .vp-row { display: flex; gap: 4px; align-items: center; }
+  #volPop .vp-row button { padding: 3px 0; width: 30px; }
+  #volPop #vpReset { width: 50px; }
+  #volPop #vpVal { flex: 1; text-align: center; font-weight: 600; font-size: 14px; }
+  #volPop #vpVal.changed { color: var(--accent); }
 
   #center { display: flex; flex-direction: column; min-height: 0; }
   #tabs { display: flex; flex: none; height: 25px; background: var(--panel); border-bottom: 1px solid var(--line); overflow-x: auto; }
@@ -208,6 +218,7 @@
     <div id="splitter" title="Drag to resize"></div>
     <section id="chat">
       <div id="messages"></div>
+      <div id="volPop" hidden><div class="vp-title"></div><div class="vp-row"><button id="vpDown">−</button><span id="vpVal">0%</span><button id="vpUp">+</button><button id="vpReset">Reset</button></div></div>
       <form id="chatForm"><button type="button" id="attach" class="icon-btn" title="Share files"></button><input id="chatInput" placeholder="Message" maxlength="2000" autocomplete="off"><input type="file" id="filePick" multiple hidden></form>
     </section>
   </main>
@@ -326,6 +337,12 @@ function memberRow(name, cls, tag) {
   const dot = document.createElement('span'); dot.className = 'dot';
   const n = document.createElement('span'); n.className = 'name'; n.textContent = name;
   const t = document.createElement('span'); t.className = 'tag';
+  if (tag.gain) {
+    const g = document.createElement('span');
+    g.className = 'gain';
+    g.textContent = pct(tag.gain);
+    t.append(g);
+  }
   if (tag.sharing) t.append(icon('screen', 'Sharing their screen'));
   const v = tag.voice;
   if (v?.on) {
@@ -349,7 +366,10 @@ function renderMembers() {
     const cls = st === 'connected' ? 'connected' : st === 'failed' ? 'failed' : 'connecting';
     const text = [p.relay && 'relay', st === 'failed' && 'failed'].filter(Boolean).join(' · ');
     const talking = p.speaking && p.voiceState?.on && !p.voiceState.muted;
-    box.append(memberRow(p.name, cls + (talking ? ' speaking' : ''), { sharing: p.streams.size > 0, text, voice: p.voiceState }));
+    const row = memberRow(p.name, cls + ' peer' + (talking ? ' speaking' : ''), { sharing: p.streams.size > 0, text, voice: p.voiceState, gain: voiceVolumes[p.name] || 0 });
+    row.title = 'Voice volume';
+    row.onclick = (e) => { e.stopPropagation(); openVolume(p, row); };
+    box.append(row);
   }
   $('stConn').textContent = `${peers.size + 1} in room · ${ok}/${peers.size} connected` + (relayed ? ` · ${relayed} via relay` : '');
   $('stShare').replaceChildren(...(localStream ? [icon('screen'), 'Sharing your screen'] : []));
@@ -839,7 +859,10 @@ const me = { voice: { on: false, muted: false, deaf: false }, speaking: false, m
 let voiceStream = null;         // our microphone while in voice
 const voiceIds = new Set();     // every id our microphone streams had
 const voiceSeen = new Map();    // cid → were they in voice (to say "joined voice" / "left voice")
-let audioCtx = null;
+// one Web Audio context for metering and playing voices; browsers start it paused until a click
+const audioCtx = new AudioContext();
+audioCtx.onstatechange = () => { for (const p of peers.values()) applyVoiceVolume(p); };
+document.addEventListener('pointerdown', () => { if (audioCtx.state !== 'running') audioCtx.resume().catch(() => {}); }, true);
 
 function outgoing(desc) {
   let sdp = desc.sdp;
@@ -855,7 +878,6 @@ function addVoiceTrack(peer) {
 
 // how loud a stream is, ten times a second: speaking (with a short hold, so words don't flicker)
 function meter(stream, onChange) {
-  audioCtx ??= new AudioContext();
   audioCtx.resume().catch(() => {});
   const src = audioCtx.createMediaStreamSource(stream);
   const analyser = audioCtx.createAnalyser();
@@ -877,12 +899,18 @@ function meter(stream, onChange) {
 function attachVoice(peer, stream) {
   if (peer.voiceIn?.stream === stream) return;
   detachVoice(peer);
+  // an <audio> element (Chrome only feeds a remote stream to Web Audio while one plays it), and a
+  // gain node after it: elements can't go above 100%, a per-person boost can
   const el = new Audio();
   el.autoplay = true;
   el.srcObject = stream;
-  el.muted = me.voice.deaf;
   el.play().catch(() => {});
-  peer.voiceIn = { stream, el, meter: meter(stream, (on) => { peer.speaking = on; renderMembers(); }) };
+  const m = meter(stream, (on) => { peer.speaking = on; renderMembers(); });
+  const gain = audioCtx.createGain();
+  const src = audioCtx.createMediaStreamSource(stream);
+  src.connect(gain).connect(audioCtx.destination);
+  peer.voiceIn = { stream, el, gain, src, meter: m };
+  applyVoiceVolume(peer);
   // only this stream emptying ends their voice (a renegotiation can hand us the track in a new one)
   stream.onremovetrack = () => { if (!stream.getTracks().length && peer.voiceIn?.stream === stream) detachVoice(peer); };
 }
@@ -890,12 +918,72 @@ function attachVoice(peer, stream) {
 function detachVoice(peer) {
   if (!peer.voiceIn) return;
   peer.voiceIn.meter.stop();
+  peer.voiceIn.src.disconnect();
+  peer.voiceIn.gain.disconnect();
   peer.voiceIn.el.pause();
   peer.voiceIn.el.srcObject = null;
   peer.voiceIn = null;
   peer.speaking = false;
   renderMembers();
 }
+
+// how loud each person's voice plays, by name: percent change (-100 to +200)
+let voiceVolumes = {};
+try { voiceVolumes = JSON.parse(localStorage.getItem('hotaru-voice-volumes') || '{}') || {}; } catch {}
+const pct = (n) => (n > 0 ? `+${n}%` : `${n}%`);
+
+// their voice through the gain node while Web Audio runs; until the browser allows that, the
+// element plays it (up to 100%)
+function applyVoiceVolume(peer) {
+  const v = peer.voiceIn;
+  if (!v) return;
+  const g = me.voice.deaf ? 0 : Math.max(0, 1 + (voiceVolumes[peer.name] || 0) / 100);
+  if (audioCtx.state === 'running') {
+    v.el.muted = true;
+    v.gain.gain.value = g;
+  } else {
+    v.gain.gain.value = 0;
+    v.el.muted = g === 0;
+    v.el.volume = Math.min(1, g);
+  }
+}
+// what we actually hear of them (tests)
+function heardGain(peer) {
+  const v = peer.voiceIn;
+  if (!v) return 0;
+  return audioCtx.state === 'running' ? v.gain.gain.value : v.el.muted ? 0 : v.el.volume;
+}
+
+let volPeer = null;
+function openVolume(peer, row) {
+  volPeer = peer;
+  const r = row.getBoundingClientRect();
+  Object.assign($('volPop').style, { left: `${r.left + 10}px`, top: `${r.bottom + 2}px` });
+  $('volPop').hidden = false;
+  showVolume();
+}
+function showVolume() {
+  if (!volPeer) return;
+  const n = voiceVolumes[volPeer.name] || 0;
+  $('volPop').querySelector('.vp-title').textContent = `Voice volume: ${volPeer.name}`;
+  $('vpVal').textContent = pct(n);
+  $('vpVal').classList.toggle('changed', n !== 0);
+  $('vpReset').disabled = n === 0;
+}
+function setVoiceVolume(name, n) {
+  n = Math.max(-100, Math.min(200, Math.round(n)));
+  if (n) voiceVolumes[name] = n; else delete voiceVolumes[name];
+  localStorage.setItem('hotaru-voice-volumes', JSON.stringify(voiceVolumes));
+  for (const p of peers.values()) if (p.name === name) applyVoiceVolume(p);
+  showVolume();
+  renderMembers();
+}
+$('vpDown').onclick = () => volPeer && setVoiceVolume(volPeer.name, (voiceVolumes[volPeer.name] || 0) - 10);
+$('vpUp').onclick = () => volPeer && setVoiceVolume(volPeer.name, (voiceVolumes[volPeer.name] || 0) + 10);
+$('vpReset').onclick = () => volPeer && setVoiceVolume(volPeer.name, 0);
+$('volPop').onclick = (e) => e.stopPropagation();
+document.addEventListener('click', () => { $('volPop').hidden = true; volPeer = null; });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { $('volPop').hidden = true; volPeer = null; } });
 
 function onVoiceState(peer, m) {
   const st = { on: !!m.on, muted: !!m.muted, deaf: !!m.deaf };
@@ -915,7 +1003,7 @@ function announceVoice() {
 // the mic sends sound only while we're neither muted nor deafened
 function applyVoice() {
   voiceStream?.getAudioTracks().forEach((t) => { t.enabled = !(me.voice.muted || me.voice.deaf); });
-  for (const p of peers.values()) if (p.voiceIn) p.voiceIn.el.muted = me.voice.deaf;
+  for (const p of peers.values()) applyVoiceVolume(p);
   const { on, muted, deaf } = me.voice;
   $('voiceBtn').style.display = on ? 'none' : '';
   $('voiceOn').style.display = on ? '' : 'none';

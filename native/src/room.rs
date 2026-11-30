@@ -243,6 +243,8 @@ struct Peer {
     /// their voice: its volume element (muted while we're deafened), and their voice state
     voice_in: Mutex<Option<gst::Element>>,
     voice_state: Mutex<Option<VoiceState>>,
+    /// how loud we play their voice (Command::VoiceVolume)
+    voice_gain: Mutex<f64>,
 }
 
 struct MediaOut {
@@ -373,6 +375,15 @@ pub async fn run(opts: Options, ui: Arc<dyn Frontend>, mut commands: mpsc::Unbou
                 Command::GetFile(id) => get_file(&worker, &id),
                 Command::CancelFile(id) => cancel_file(&worker, &id),
                 Command::JoinVoice => join_voice(&worker),
+                Command::VoiceVolume { id, gain } => {
+                    if let Some(peer) = worker.peer_by_key(&id) {
+                        let gain = gain.clamp(0.0, 3.0);
+                        *peer.voice_gain.lock().unwrap() = gain;
+                        if let Some(volume) = peer.voice_in.lock().unwrap().as_ref() {
+                            volume.set_property("volume", gain);
+                        }
+                    }
+                }
                 Command::LeaveVoice => leave_voice(&worker),
                 Command::Mute(muted) => set_voice(&worker, |v| {
                     v.muted = muted;
@@ -995,6 +1006,7 @@ fn create_peer(app: &Arc<App>, id: &str, initiator: bool) -> Result<Arc<Peer>> {
         voice_out: Mutex::new(None),
         voice_in: Mutex::new(None),
         voice_state: Mutex::new(None),
+        voice_gain: Mutex::new(1.0),
     });
 
     // callbacks hold weak references: when someone leaves, their connection can be freed
@@ -1060,7 +1072,8 @@ fn create_peer(app: &Arc<App>, id: &str, initiator: bool) -> Result<Arc<Peer>> {
         let stream = incoming_stream(&peer.webrtc, pad).unwrap_or_default();
         if kind == "audio" && stream.starts_with("hotaru-voice-") {
             let deaf = app.voice_state.lock().unwrap().deaf;
-            match crate::incoming::play_voice(&pipeline, pad, app.ui.wants_media(), deaf) {
+            let voice_gain = *peer.voice_gain.lock().unwrap();
+            match crate::incoming::play_voice(&pipeline, pad, app.ui.wants_media(), deaf, voice_gain) {
                 Ok((branch, volume)) => {
                     *peer.voice_in.lock().unwrap() = Some(volume);
                     if let Some(old) = peer.branches.lock().unwrap().insert("voice".into(), branch) {

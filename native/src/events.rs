@@ -151,6 +151,8 @@ pub enum Command {
     CancelFile(String),
     /// voice: talk with the room / stop; mic off; hear nobody
     JoinVoice,
+    /// how loud someone's voice plays: a factor, 1 = as it comes, up to 3
+    VoiceVolume { id: String, gain: f64 },
     LeaveVoice,
     Mute(bool),
     Deafen(bool),

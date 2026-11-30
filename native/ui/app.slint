@@ -40,6 +40,9 @@ export struct Member {
     muted: bool,
     deaf: bool,
     speaking: bool,
+    // their key, and how much louder or quieter we play their voice, in percent (0 = as it comes)
+    id: string,
+    voice-gain: int,
 }
 
 export struct Tile {
@@ -368,9 +371,69 @@ component JoinView inherits Rectangle {
 
 component MemberRow inherits Rectangle {
     in property <Member> member;
+    // set how loud their voice plays (percent change, -100 to +200)
+    callback voice-volume(int);
     height: 22px;
-    background: ta.has-hover ? Theme.panel2 : transparent;
-    ta := TouchArea { }
+    background: ta.has-hover && !member.me ? Theme.panel2 : transparent;
+    ta := TouchArea {
+        mouse-cursor: root.member.me ? default : pointer;
+        clicked => {
+            if !root.member.me { volume-popup.show(); }
+        }
+    }
+    // click someone: how loud their voice plays
+    volume-popup := PopupWindow {
+        x: 8px;
+        y: root.height + 2px;
+        width: 196px;
+        close-policy: close-on-click-outside;
+        Rectangle {
+            background: Theme.panel;
+            border-width: 1px;
+            border-color: Theme.line;
+            border-radius: 3px;
+            drop-shadow-blur: 8px;
+            drop-shadow-color: #00000060;
+            VerticalLayout {
+                padding: 8px;
+                spacing: 6px;
+                Text {
+                    text: "Voice volume: " + root.member.name;
+                    color: Theme.dim;
+                    font-size: 11px;
+                    overflow: elide;
+                }
+                HorizontalLayout {
+                    spacing: 4px;
+                    Btn {
+                        width: 30px;
+                        text: "−";
+                        clicked => { root.voice-volume(max(-100, root.member.voice-gain - 10)); }
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.member.voice-gain > 0 ? "+" + root.member.voice-gain + "%" : root.member.voice-gain + "%";
+                        color: root.member.voice-gain == 0 ? Theme.text : Theme.accent;
+                        font-size: 14px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    Btn {
+                        width: 30px;
+                        text: "+";
+                        clicked => { root.voice-volume(min(200, root.member.voice-gain + 10)); }
+                    }
+                    Btn {
+                        width: 50px;
+                        text: "Reset";
+                        enabled: root.member.voice-gain != 0;
+                        clicked => { root.voice-volume(0); }
+                    }
+                }
+            }
+        }
+    }
     HorizontalLayout {
         padding-left: 14px;
         padding-right: 10px;
@@ -400,6 +463,12 @@ component MemberRow inherits Rectangle {
             vertical-alignment: center;
             overflow: elide;
             horizontal-stretch: 1;
+        }
+        if member.voice-gain != 0: Text {
+            text: member.voice-gain > 0 ? "+" + member.voice-gain + "%" : member.voice-gain + "%";
+            color: Theme.dim;
+            font-size: 10px;
+            vertical-alignment: center;
         }
         if member.sharing: RowIcon { source: @image-url("icons/screen.svg"); size: 13px; }
         if member.voice: RowIcon {
@@ -785,6 +854,7 @@ export component MainWindow inherits Window {
     in property <bool> voice-muted;
     in property <bool> voice-deaf;
     callback join-voice();
+    callback voice-volume(string, int);
     callback leave-voice();
     callback toggle-mute();
     callback toggle-deaf();
@@ -933,7 +1003,10 @@ export component MainWindow inherits Window {
                             vertical-stretch: 1;
                             VerticalLayout {
                                 alignment: start;
-                                for m in root.members: MemberRow { member: m; }
+                                for m in root.members: MemberRow {
+                                    member: m;
+                                    voice-volume(percent) => { root.voice-volume(m.id, percent); }
+                                }
                             }
                         }
                         Rectangle { height: 1px; background: Theme.line; }
