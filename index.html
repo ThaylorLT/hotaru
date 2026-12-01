@@ -317,7 +317,14 @@ const keyOf = (id) => `${session}-${id}`;
 const peers = new Map(); // key -> { id, key, cid, orphan, pc, dc, name, polite, makingOffer, ignoreOffer, senders, streams:Set, relay }
 const cid = crypto.randomUUID(); // who we are across reconnects (hello.cid, see PROTOCOL.md)
 const knownCids = new Set();     // everyone we've been connected to: a hello from one of them means they're back
-const hello = () => ({ hello: { name: myName, cid } });
+// keep: everyone we still have a working connection to (see PROTOCOL.md, "Server restarts")
+const alive = (p) => !['failed', 'closed'].includes(p.pc.connectionState);
+const hello = () => ({ hello: { name: myName, cid, keep: [...peers.values()].filter((p) => p.cid && alive(p)).map((p) => p.cid) } });
+// people the server told us about whose hello hasn't come yet: id -> { initiator, isNew }.
+// Their connection is made once it does: it may be one we keep (adopt).
+const pending = new Map();
+// by server id, in the current server session (a kept connection keeps its key, but gets a new id)
+const byId = (id) => [...peers.values()].find((p) => !p.orphan && p.id === id);
 
 // ---------- sidebar & status bar ----------
 function icon(name, title) {
@@ -622,16 +629,19 @@ async function onServerMessage(msg) {
       addSystem('Reconnected to the server.');
     }
     $('roomName').textContent = roomLabel;
-    for (const id of msg.peers) { createPeer(id, true); signal(id, hello()); }
+    pending.clear(); // ids from an earlier server session
+    for (const id of msg.peers) { pending.set(id, { initiator: true, isNew: false }); signal(id, hello()); }
   }
   if (msg.type === 'peer-joined') {
-    createPeer(msg.id, false).isNew = true; // announce in chat once we learn the name
+    pending.set(msg.id, { initiator: false, isNew: true }); // announce in chat once we learn the name
     signal(msg.id, hello());
   }
   if (msg.type === 'peer-left') {
-    const p = peers.get(keyOf(msg.id));
-    if (p && p.name !== '…') addSystem(`${p.name} left`);
-    closePeer(keyOf(msg.id));
+    pending.delete(msg.id);
+    const p = byId(msg.id);
+    if (!p) return;
+    if (p.name !== '…') addSystem(`${p.name} left`);
+    closePeer(p.key);
   }
   if (msg.type === 'signal') {
     let data;
@@ -658,10 +668,10 @@ function createPeer(id, initiator) {
   const peer = { id, key, cid: null, orphan: false, pc, name: '…', polite: Number(myId) > Number(id), makingOffer: false, ignoreOffer: false, senders: [], streams: new Set() };
   peers.set(key, peer);
   // a connection from before a server restart can't be renegotiated: its id means someone else now
-  const send = (data) => { if (!peer.orphan) signal(id, data); };
+  const send = (data) => { if (!peer.orphan) signal(peer.id, data); };
 
   pc.onnegotiationneeded = async () => {
-    if (peer.orphan) return;
+    if (peer.orphan) { peer.missedOffer = true; return; } // made once it's kept on a new id (adopt)
     try {
       peer.makingOffer = true;
       await pc.setLocalDescription();
@@ -744,8 +754,41 @@ function dropOrphan(peer, replaced = false) {
   }, 5000);
 }
 
+// Their hello, on a server id we have no connection for yet: keep the connection we already have
+// to them, if both sides still have it (each side's hello lists who it keeps), or make a new one.
+function connectionFor(from, h) {
+  const p = pending.get(from);
+  if (!p) return null;
+  pending.delete(from);
+  if (typeof h.cid === 'string' && Array.isArray(h.keep) && h.keep.includes(cid)) {
+    const kept = adopt(from, h.cid);
+    if (kept) return kept;
+  }
+  const peer = createPeer(from, p.initiator);
+  peer.isNew = p.isNew;
+  return peer;
+}
+
+// Keep a working connection (from before a server reconnect, ours or theirs) on their new server id:
+// nothing is torn down, their screen and voice play on.
+function adopt(id, theirCid) {
+  const peer = [...peers.values()].find((p) => p.cid === theirCid && alive(p));
+  if (!peer) return null;
+  peer.id = id;
+  peer.orphan = false;
+  peer.polite = Number(myId) > Number(id); // the native app: see the hello below
+  peer.isNew = false;
+  // whatever changed while it couldn't be renegotiated
+  addVoiceTrack(peer);
+  if (peer.missedOffer) {
+    peer.missedOffer = false;
+    setTimeout(() => { if (!peer.makingOffer && peer.pc.signalingState === 'stable') peer.pc.onnegotiationneeded(); });
+  }
+  return peer;
+}
+
 async function onSignal(from, data) {
-  const peer = peers.get(keyOf(from));
+  const peer = byId(from) || (data.hello ? connectionFor(from, data.hello) : null);
   if (!peer) return;
   const { pc } = peer;
   try {

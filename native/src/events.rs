@@ -59,6 +59,8 @@ pub enum PeerChange {
     Left,
     /// an old connection to them (from before a server reconnect) was replaced by a new one
     Replaced,
+    /// back on a new server id, on the same connection (nothing restarts)
+    Kept,
     /// an old connection ended: removed without a word for now ("left" follows if they don't
     /// show up again on a new connection within a few seconds)
     Gone,
@@ -232,6 +234,7 @@ impl Frontend for Terminal {
                 PeerChange::Failed => println!("[peer] connection to {name} failed"),
                 PeerChange::Left => println!("[peer] {name} left"),
                 PeerChange::Replaced => println!("[peer] {name}: reconnected"),
+                PeerChange::Kept => println!("[peer] {name}: still connected"),
                 PeerChange::Gone => {}
             },
             Event::Chat { msg, mine } => match &msg.file {

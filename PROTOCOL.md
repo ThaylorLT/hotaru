@@ -55,7 +55,7 @@ Messages must be sent and processed **in order** per connection (encryption is a
 
 | Payload | Meaning |
 |---|---|
-| `{"hello":{"name":"Lucas","cid":"…"}}` | Sent to every peer on `welcome` (to existing peers) and on `peer-joined` (to the newcomer). `cid`: see "Server restarts". The native app adds `"rollback":false` (see below). |
+| `{"hello":{"name":"Lucas","cid":"…"}}` | Sent to every peer on `welcome` (to existing peers) and on `peer-joined` (to the newcomer). `cid` and `keep` (a list of cids): see "Server restarts". The native app adds `"rollback":false` (see below). |
 | `{"description":{"type":"offer"\|"answer","sdp":"..."}}` | WebRTC SDP. |
 | `{"candidate":{...RTCIceCandidateInit}}` | Trickle ICE candidate. |
 | `{"stopped":true}` | Sender stopped sharing; remove its tiles. |
@@ -127,6 +127,8 @@ The sharer has to still be in the room.
 The server only introduces people; once connected, video, sound and chat go directly between them. Free hosts restart servers now and then, so the website and the native app keep every connection when the server goes away, and reconnect in the background (backoff 2, 4, 8, 15, 30 s; new id, as a newcomer):
 
 - Connections made before the drop keep working, but can't be renegotiated (the server no longer knows their ids, and ids start over after a restart). Peers are kept by `"<session>-<id>"`, so a newcomer whose id happens to match an old connection's is never mistaken for it.
-- `hello.cid` is a random id per page load / app run, the same across reconnects. When a new connection's hello carries the cid of an old connection, the new one replaces the old one: no "left" or "joined" in the chat.
+- `hello.cid` is a random id per page load / app run, the same across reconnects. `hello.keep` lists the cids of everyone the sender still has a working connection to (old connections included).
+- The connection for a server id is only made once that id's hello arrives (hellos go out first, so it's always ahead of their offers). If the hello's cid is someone we still have a working connection to, and its `keep` has our cid, **that connection is kept**: it just goes on with their new id (and the politeness rule recomputed from the new ids), nothing is renegotiated or restarted. Whatever couldn't be negotiated meanwhile is offered then. Both sides decide the same way, from each other's hellos.
+- Otherwise (a peer that doesn't send `keep`, or the old connection died) a new connection is made, and it replaces the old one: no "left" or "joined" in the chat.
 - An old connection is dropped when it closes (its chat channel ends, or the connection fails): no server is left to say `peer-left` for it. Both sides drop theirs once the other's hello arrives, so one side's old connection can close a moment before the new hello reaches it: "X left" is only said if no new connection with X's cid shows up within 5 s.
 - Keepalive: every 4 minutes a `ping` message and an HTTP request to `/ice`, since free hosts count both as activity.

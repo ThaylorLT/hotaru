@@ -115,6 +115,9 @@ struct App {
     /// JSON text frames for the server, written in order by one task
     out: mpsc::UnboundedSender<String>,
     peers: Mutex<HashMap<String, Arc<Peer>>>,
+    /// people the server told us about whose hello hasn't come yet: (we're the newcomer, they're
+    /// new). Their connection is made once it does: it may be one we keep (see `adopt`).
+    pending: Mutex<HashMap<String, (bool, bool)>>,
     chat: Mutex<Chat>,
     /// files we share and download (files.rs)
     files: crate::files::Files,
@@ -151,8 +154,12 @@ impl App {
         if to.orphan.load(Ordering::SeqCst) {
             return; // the server doesn't know that id any more (ids start over after a restart)
         }
-        let sealed = self.room.seal(payload.to_string().as_bytes(), &self.my_id(), &to.id);
-        let _ = self.out.send(json!({ "type": "signal", "to": to.id, "data": sealed }).to_string());
+        self.signal_id(&to.id(), payload);
+    }
+
+    fn signal_id(&self, to: &str, payload: Value) {
+        let sealed = self.room.seal(payload.to_string().as_bytes(), &self.my_id(), to);
+        let _ = self.out.send(json!({ "type": "signal", "to": to, "data": sealed }).to_string());
     }
 
     /// By server id, in the current server session.
@@ -196,8 +203,9 @@ struct Nego {
 
 /// One person in the room and our WebRTC connection to them.
 struct Peer {
-    /// the server's id for them (only meaningful in the session they were made in)
-    id: String,
+    /// the server's id for them (only meaningful in the session they were made in; a kept
+    /// connection gets their new one, see `adopt`)
+    id: Mutex<String>,
     /// "<session>-<id>": unique for the whole run, what the window and the share use
     key: String,
     /// from before a server reconnect (see `App::orphans`)
@@ -253,6 +261,10 @@ struct MediaOut {
 }
 
 impl Peer {
+    fn id(&self) -> String {
+        self.id.lock().unwrap().clone()
+    }
+
     fn name(&self) -> String {
         self.name.lock().unwrap().clone()
     }
@@ -348,6 +360,7 @@ pub async fn run(opts: Options, ui: Arc<dyn Frontend>, mut commands: mpsc::Unbou
         session: AtomicU32::new(0),
         cid: uuid::Uuid::new_v4().simple().to_string(),
         orphans: Mutex::default(),
+        pending: Mutex::default(),
         gone: Mutex::default(),
         out: out_tx.clone(),
         peers: Mutex::default(),
@@ -627,17 +640,18 @@ fn on_server_message(app: &Arc<App>, v: Value) -> Result<()> {
     match v["type"].as_str() {
         Some("welcome") => {
             *app.my_id.lock().unwrap() = id("id"); // run() announces it once this returns
+            app.pending.lock().unwrap().clear(); // ids from an earlier server session
             for peer_id in v["peers"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-                let peer = create_peer(app, peer_id, true)?;
-                app.signal(&peer, hello(app));
+                app.pending.lock().unwrap().insert(peer_id.to_string(), (true, false));
+                app.signal_id(peer_id, hello(app));
             }
         }
         Some("peer-joined") => {
-            let peer = create_peer(app, &id("id"), false)?;
-            peer.is_new.store(true, Ordering::SeqCst);
-            app.signal(&peer, hello(app));
+            app.pending.lock().unwrap().insert(id("id"), (false, true));
+            app.signal_id(&id("id"), hello(app));
         }
         Some("peer-left") => {
+            app.pending.lock().unwrap().remove(&id("id"));
             let peer = app.peers.lock().unwrap().remove(&id("id"));
             if let Some(peer) = peer {
                 close_peer(app, &peer, PeerChange::Left);
@@ -659,12 +673,84 @@ fn on_server_message(app: &Arc<App>, v: Value) -> Result<()> {
     Ok(())
 }
 
+/// "keep": everyone we still have a working connection to (PROTOCOL.md: Server restarts)
 fn hello(app: &App) -> Value {
-    json!({ "hello": { "name": app.name, "rollback": false, "cid": app.cid } })
+    let keep: Vec<String> = app.all_peers().iter().map(|p| p.cid.lock().unwrap().clone()).filter(|c| !c.is_empty()).collect();
+    json!({ "hello": { "name": app.name, "rollback": false, "cid": app.cid, "keep": keep } })
+}
+
+/// Their hello, on a server id we have no connection for yet: keep the connection we already have
+/// to them, if both sides still have it (each side's hello lists who it keeps), or make a new one.
+fn connection_for(app: &Arc<App>, from: &str, hello: &Value) -> Option<Arc<Peer>> {
+    let (initiator, is_new) = app.pending.lock().unwrap().remove(from)?;
+    let cid = hello["cid"].as_str().unwrap_or("");
+    let they_keep = hello["keep"].as_array().is_some_and(|k| k.iter().any(|c| c.as_str() == Some(app.cid.as_str())));
+    if !cid.is_empty() && they_keep {
+        if let Some(peer) = adopt(app, from, cid) {
+            return Some(peer);
+        }
+    }
+    match create_peer(app, from, initiator) {
+        Ok(peer) => {
+            peer.is_new.store(is_new, Ordering::SeqCst);
+            Some(peer)
+        }
+        Err(e) => {
+            app.problem("webrtc", format!("{e:#}"));
+            None
+        }
+    }
+}
+
+/// Keep a working connection to this person (from before a server reconnect, ours or theirs) on
+/// their new server id: nothing is torn down, their screen and voice play on.
+fn adopt(app: &Arc<App>, id: &str, cid: &str) -> Option<Arc<Peer>> {
+    let same = |p: &Arc<Peer>| *p.cid.lock().unwrap() == cid && !peer_dead(p);
+    let peer = {
+        let mut orphans = app.orphans.lock().unwrap();
+        match orphans.iter().position(same) {
+            Some(i) => Some(orphans.remove(i)),
+            None => {
+                let mut peers = app.peers.lock().unwrap();
+                let old = peers.iter().find(|(_, p)| same(p)).map(|(k, _)| k.clone());
+                old.and_then(|k| peers.remove(&k))
+            }
+        }
+    }?;
+    debug(format!("peer {}: kept as peer {id} (same connection, new server id)", peer.id()));
+    *peer.id.lock().unwrap() = id.to_string();
+    let number = |s: &str| s.parse::<u64>().unwrap_or(0);
+    peer.polite.store(number(&app.my_id()) > number(id), Ordering::SeqCst); // a browser: see on_signal
+    peer.is_new.store(false, Ordering::SeqCst);
+    app.peers.lock().unwrap().insert(id.to_string(), peer.clone());
+    peer.orphan.store(false, Ordering::SeqCst);
+    app.ui.event(Event::Peer { id: peer.key.clone(), name: peer.name(), change: PeerChange::Kept });
+    // whatever changed while it couldn't be renegotiated (voice started, an offer that waited)
+    let app2 = app.clone();
+    let peer2 = peer.clone();
+    app.runtime.spawn_blocking(move || {
+        attach_voice(&app2, &peer2);
+        negotiate_if_wanted(&app2, &peer2);
+    });
+    Some(peer)
+}
+
+fn peer_dead(peer: &Peer) -> bool {
+    matches!(
+        peer.webrtc.property::<WebRTCPeerConnectionState>("connection-state"),
+        WebRTCPeerConnectionState::Failed | WebRTCPeerConnectionState::Closed
+    )
 }
 
 fn on_signal(app: &Arc<App>, from: &str, data: Value) {
-    let Some(peer) = app.peer(from) else { return };
+    let peer = match (app.peer(from), data.get("hello")) {
+        (Some(peer), _) => peer,
+        (None, Some(hello)) => match connection_for(app, from, hello) {
+            Some(peer) => peer,
+            None => return,
+        },
+        (None, None) => return,
+    };
     if let Some(hello) = data.get("hello") {
         let name = truncate(hello["name"].as_str().unwrap_or("anon"), 32);
         *peer.name.lock().unwrap() = name.clone();
@@ -729,9 +815,9 @@ fn send_description(app: &App, peer: &Peer, desc: &WebRTCSessionDescription) {
             let sdp = for_browsers(&sdp);
             let summary: Vec<&str> = sdp.lines().filter(|l| l.starts_with("m=") || matches!(*l, "a=sendrecv" | "a=sendonly" | "a=recvonly" | "a=inactive") || l.starts_with("a=rtpmap")).collect();
             if debug_sdp() {
-                debug(format!("peer {}: our {kind}:\n{sdp}", peer.id));
+                debug(format!("peer {}: our {kind}:\n{sdp}", peer.id()));
             } else {
-                debug(format!("peer {}: our {kind}:\n    {}", peer.id, summary.join("\n    ")));
+                debug(format!("peer {}: our {kind}:\n    {}", peer.id(), summary.join("\n    ")));
             }
             app.signal(peer, json!({ "description": { "type": kind, "sdp": sdp } }))
         }
@@ -751,13 +837,13 @@ fn on_description(app: &Arc<App>, peer: &Arc<Peer>, desc: &Value) {
         return;
     };
     if debug_sdp() {
-        debug(format!("peer {}: their {}:\n{}", peer.id, desc["type"].as_str().unwrap_or("?"), desc["sdp"].as_str().unwrap_or("")));
+        debug(format!("peer {}: their {}:\n{}", peer.id(), desc["type"].as_str().unwrap_or("?"), desc["sdp"].as_str().unwrap_or("")));
     }
     record_payload_types(peer, desc["sdp"].as_str().unwrap_or(""));
     let description = WebRTCSessionDescription::new(sdp_type, sdp);
 
     if sdp_type == WebRTCSDPType::Answer {
-        debug(format!("peer {}: got answer", peer.id));
+        debug(format!("peer {}: got answer", peer.id()));
         note_dtls_role(peer, desc["sdp"].as_str().unwrap_or(""));
         {
             // Our offer is answered. An offer of theirs that came before this answer was taken
@@ -785,7 +871,7 @@ fn on_description(app: &Arc<App>, peer: &Arc<Peer>, desc: &Value) {
         if collision && !polite {
             // we're impolite: the other side drops its offer and answers ours
             nego.set_aside = Some(desc.clone());
-            debug(format!("peer {}: their offer set aside, ours is on its way", peer.id));
+            debug(format!("peer {}: their offer set aside, ours is on its way", peer.id()));
             return;
         }
         nego.generation += 1; // an offer of ours still being created won't go out
@@ -804,7 +890,7 @@ fn on_description(app: &Arc<App>, peer: &Arc<Peer>, desc: &Value) {
         peer.webrtc.emit_by_name::<()>("set-local-description", &[&rollback, &rolled_back]);
     }
     note_dtls_role(peer, desc["sdp"].as_str().unwrap_or(""));
-    debug(format!("peer {}: got offer (polite={polite}, collision={collision})", peer.id));
+    debug(format!("peer {}: got offer (polite={polite}, collision={collision})", peer.id()));
     let (app, peer2) = (app.clone(), peer.clone());
     let after_remote = gst::Promise::with_change_func(move |reply| {
         if let Some(e) = promise_error(&reply) {
@@ -812,7 +898,7 @@ fn on_description(app: &Arc<App>, peer: &Arc<Peer>, desc: &Value) {
             return;
         }
         receive_only(&peer2);
-        debug(format!("peer {}: offer applied, creating answer", peer2.id));
+        debug(format!("peer {}: offer applied, creating answer", peer2.id()));
         let (app, peer3) = (app.clone(), peer2.clone());
         let answered = gst::Promise::with_change_func(move |reply| match reply {
             Ok(Some(s)) => match s.get::<WebRTCSessionDescription>("answer") {
@@ -825,7 +911,7 @@ fn on_description(app: &Arc<App>, peer: &Arc<Peer>, desc: &Value) {
                     let applied = gst::Promise::with_change_func(move |_| negotiate_if_wanted(&app4, &peer4));
                     peer3.webrtc.emit_by_name::<()>("set-local-description", &[&answer, &applied]);
                     send_description(&app, &peer3, &answer);
-                    debug(format!("peer {}: answer sent", peer3.id));
+                    debug(format!("peer {}: answer sent", peer3.id()));
                     // first offer answered: from now on we may offer too, e.g. our screen
                     if !peer3.can_offer.swap(true, Ordering::SeqCst) {
                         attach_media(&app, &peer3);
@@ -863,7 +949,7 @@ fn keep_dtls_role(peer: &Peer, desc: WebRTCSessionDescription) -> WebRTCSessionD
     let keep = if kind == WebRTCSDPType::Answer { "a=setup:passive" } else { "a=setup:actpass" };
     match gst_sdp::SDPMessage::parse_buffer(text.replace("a=setup:active", keep).as_bytes()) {
         Ok(sdp) => {
-            debug(format!("peer {}: {keep} kept in our SDP (we're the DTLS server)", peer.id));
+            debug(format!("peer {}: {keep} kept in our SDP (we're the DTLS server)", peer.id()));
             WebRTCSessionDescription::new(kind, sdp)
         }
         Err(_) => desc,
@@ -871,18 +957,23 @@ fn keep_dtls_role(peer: &Peer, desc: WebRTCSessionDescription) -> WebRTCSessionD
 }
 
 fn negotiate(app: &Arc<App>, peer: &Arc<Peer>) {
+    if peer.orphan.load(Ordering::SeqCst) {
+        // no server to send it through: once the connection is kept on a new id (adopt)
+        peer.nego.lock().unwrap().wanted = true;
+        return;
+    }
     if !peer.can_offer.load(Ordering::SeqCst) {
-        debug(format!("peer {}: negotiation-needed ignored (not our turn to offer yet)", peer.id));
+        debug(format!("peer {}: negotiation-needed ignored (not our turn to offer yet)", peer.id()));
         return;
     }
     if peer.dc.lock().unwrap().is_none() {
         // webrtcbin leaves the chat out of offers until its channel is open on our side, and
         // browsers reject an offer that drops it: wait (setup_chat_channel calls us again)
-        debug(format!("peer {}: offer waits for the chat channel", peer.id));
+        debug(format!("peer {}: offer waits for the chat channel", peer.id()));
         return;
     }
     if peer.media_waiting.load(Ordering::SeqCst) > 0 {
-        debug(format!("peer {}: offer waits for our first audio/video data", peer.id));
+        debug(format!("peer {}: offer waits for our first audio/video data", peer.id()));
         return; // the caps probes in add_input call us again
     }
     let generation = {
@@ -914,7 +1005,7 @@ fn negotiate(app: &Arc<App>, peer: &Arc<Peer>) {
                 // here deadlocked webrtcbin's thread, and with it closing the connection)
                 drop(nego);
                 let offer = keep_dtls_role(&peer2, offer);
-                debug(format!("peer {}: sending offer", peer2.id));
+                debug(format!("peer {}: sending offer", peer2.id()));
                 let (peer3, app3) = (peer2.clone(), app.clone());
                 let applied = gst::Promise::with_change_func(move |reply| {
                     if let Some(e) = promise_error(&reply) {
@@ -996,7 +1087,7 @@ fn create_peer(app: &Arc<App>, id: &str, initiator: bool) -> Result<Arc<Peer>> {
 
     let number = |s: &str| s.parse::<u64>().unwrap_or(0);
     let peer = Arc::new(Peer {
-        id: id.to_string(),
+        id: Mutex::new(id.to_string()),
         key: format!("{}-{id}", app.session.load(Ordering::SeqCst)),
         orphan: AtomicBool::new(false),
         cid: Mutex::default(),
@@ -1180,7 +1271,7 @@ fn create_peer(app: &Arc<App>, id: &str, initiator: bool) -> Result<Arc<Peer>> {
     let get = both.clone();
     webrtc.connect_notify(Some("signaling-state"), move |w, _| {
         if let Some((_, peer)) = get() {
-            debug(format!("peer {}: signaling {:?}", peer.id, w.property::<WebRTCSignalingState>("signaling-state")));
+            debug(format!("peer {}: signaling {:?}", peer.id(), w.property::<WebRTCSignalingState>("signaling-state")));
         }
     });
 

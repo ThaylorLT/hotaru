@@ -451,6 +451,7 @@ impl View {
                         self.remove_tile(&id);
                         self.system(&format!("{name} left"));
                     }
+                    PeerChange::Kept => {} // same connection, same row
                     PeerChange::Replaced | PeerChange::Gone => {
                         // same person, new connection (after a server reconnect): no "left"
                         self.peers.retain(|(p, _)| *p != id);
