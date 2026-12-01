@@ -75,9 +75,12 @@ export struct Member {
     muted: bool,
     deaf: bool,
     speaking: bool,
-    // their key, and how much louder or quieter we play their voice, in percent (0 = as it comes)
+    // their key, and how much louder or quieter we play their voice: dB (0 = as it comes,
+    // -100 = muted), and that written out ("+10 dB") and as loudness ("+100%")
     id: string,
     voice-gain: int,
+    voice-db: string,
+    voice-louder: string,
 }
 
 export struct Tile {
@@ -599,21 +602,32 @@ component MemberRow inherits Rectangle {
                     Btn {
                         width: 30px;
                         text: "−";
-                        clicked => { root.voice-volume(max(-100, root.member.voice-gain - 10)); }
+                        // 2 dB a step; below -40 dB: muted
+                        clicked => { root.voice-volume(root.member.voice-gain <= -40 ? -100 : root.member.voice-gain - 2); }
                     }
-                    Text {
+                    VerticalLayout {
                         horizontal-stretch: 1;
-                        text: root.member.voice-gain > 0 ? "+" + root.member.voice-gain + "%" : root.member.voice-gain + "%";
-                        color: root.member.voice-gain == 0 ? Theme.text : Theme.accent;
-                        font-size: 14px;
-                        font-weight: 600;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
+                        alignment: center;
+                        // how much louder it sounds, over the dB
+                        Text {
+                            text: root.member.voice-louder;
+                            color: Theme.dim;
+                            font-size: 10px;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: root.member.voice-db;
+                            color: root.member.voice-gain == 0 ? Theme.text : Theme.accent;
+                            font-size: 14px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                        }
                     }
                     Btn {
                         width: 30px;
                         text: "+";
-                        clicked => { root.voice-volume(min(200, root.member.voice-gain + 10)); }
+                        enabled: root.member.voice-gain < 20;
+                        clicked => { root.voice-volume(root.member.voice-gain <= -100 ? -40 : min(20, root.member.voice-gain + 2)); }
                     }
                     Btn {
                         width: 50px;
@@ -656,7 +670,7 @@ component MemberRow inherits Rectangle {
             horizontal-stretch: 1;
         }
         if member.voice-gain != 0: Text {
-            text: member.voice-gain > 0 ? "+" + member.voice-gain + "%" : member.voice-gain + "%";
+            text: member.voice-db;
             color: Theme.dim;
             font-size: 10px;
             vertical-alignment: center;

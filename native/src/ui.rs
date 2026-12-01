@@ -827,6 +827,8 @@ impl View {
             speaking: self.speaking,
             id: ME.into(),
             voice_gain: 0,
+            voice_db: "0 dB".into(),
+            voice_louder: "".into(),
         }];
         members.extend(self.peers.iter().map(|(id, p)| {
             let v = p.voice.unwrap_or_default();
@@ -841,6 +843,8 @@ impl View {
                 speaking: p.speaking,
                 id: id.clone().into(),
                 voice_gain: self.settings.voice_volumes.get(&p.name).copied().unwrap_or(0),
+                voice_db: db_text(self.settings.voice_volumes.get(&p.name).copied().unwrap_or(0)).into(),
+                voice_louder: louder_text(self.settings.voice_volumes.get(&p.name).copied().unwrap_or(0)).into(),
             }
         }));
         // rows that only changed are updated in place: rebuilding them would close an open popup
@@ -906,9 +910,47 @@ fn window_events(ui: &MainWindow, view: &Rc<RefCell<View>>) {
     });
 }
 
-/// A voice volume change in percent (-100 to +200) as the factor its volume element plays at.
-fn voice_gain(percent: i32) -> f64 {
-    (1.0 + percent.clamp(-100, 200) as f64 / 100.0).max(0.0)
+/// Someone's voice volume: dB, from -40 to +20 (ears hear in dB: +10 dB sounds twice as loud);
+/// below -40, muted.
+const MUTED_DB: i32 = -100;
+const MAX_DB: i32 = 20;
+
+fn clamp_db(db: i32) -> i32 {
+    if db < -40 { MUTED_DB } else { db.min(MAX_DB) }
+}
+
+/// The factor its volume element plays at.
+fn voice_gain(db: i32) -> f64 {
+    match clamp_db(db) {
+        MUTED_DB => 0.0,
+        db => 10f64.powf(db as f64 / 20.0),
+    }
+}
+
+/// "+10 dB", "-6 dB", "Muted"
+fn db_text(db: i32) -> String {
+    match clamp_db(db) {
+        MUTED_DB => "Muted".into(),
+        db if db > 0 => format!("+{db} dB"),
+        db => format!("{db} dB"),
+    }
+}
+
+/// How much louder it sounds: +10 dB is twice as loud, "+100%". Empty for as it comes.
+fn louder_text(db: i32) -> String {
+    let p = match clamp_db(db) {
+        0 => return String::new(),
+        MUTED_DB => -100,
+        db => ((2f64.powf(db as f64 / 10.0) - 1.0) * 100.0).round() as i32,
+    };
+    if p > 0 { format!("+{p}%") } else { format!("{p}%") }
+}
+
+/// A volume saved by an older version (percent of the signal, -100 to +200) in dB, to 2 dB.
+fn db_from_percent(percent: i64) -> i32 {
+    let gain = 1.0 + percent.clamp(-100, 200) as f64 / 100.0;
+    if gain <= 0.0 { return MUTED_DB }
+    clamp_db(((20.0 * gain.log10()) / 2.0).round() as i32 * 2)
 }
 
 impl View {
@@ -1039,16 +1081,16 @@ impl View {
     }
 
     /// How loud someone's voice plays (remembered by their name).
-    fn set_voice_volume(&mut self, id: &str, percent: i32) {
-        let percent = percent.clamp(-100, 200);
+    fn set_voice_volume(&mut self, id: &str, db: i32) {
+        let db = clamp_db(db);
         let Some(name) = self.peers.iter().find(|(p, _)| p == id).map(|(_, p)| p.name.clone()) else { return };
-        if percent == 0 {
+        if db == 0 {
             self.settings.voice_volumes.remove(&name);
         } else {
-            self.settings.voice_volumes.insert(name, percent);
+            self.settings.voice_volumes.insert(name, db);
         }
         self.settings.save();
-        self.command(Command::VoiceVolume { id: id.to_string(), gain: voice_gain(percent) });
+        self.command(Command::VoiceVolume { id: id.to_string(), gain: voice_gain(db) });
         self.refresh();
     }
 
@@ -1196,7 +1238,7 @@ struct Settings {
     last_link: String,
     /// someone's sound, by their name: (volume 0–1, muted)
     volumes: HashMap<String, (f64, bool)>,
-    /// how loud someone's voice plays, by their name: percent change (-100 to +200)
+    /// how loud someone's voice plays, by their name: dB (see voice_gain)
     voice_volumes: HashMap<String, i32>,
     /// the settings menu: microphone and stream
     media: MediaSettings,
@@ -1249,10 +1291,14 @@ impl Settings {
                         .collect()
                 })
                 .unwrap_or_default(),
-            voice_volumes: saved["voiceVolumes"]
-                .as_object()
-                .map(|m| m.iter().filter_map(|(name, v)| Some((name.clone(), (v.as_i64()? as i32).clamp(-100, 200)))).collect())
-                .unwrap_or_default(),
+            // dB now ("voiceDb"); older versions saved percent of the signal ("voiceVolumes")
+            voice_volumes: match saved["voiceDb"].as_object() {
+                Some(m) => m.iter().filter_map(|(name, v)| Some((name.clone(), clamp_db(v.as_i64()? as i32)))).collect(),
+                None => saved["voiceVolumes"]
+                    .as_object()
+                    .map(|m| m.iter().filter_map(|(name, v)| Some((name.clone(), db_from_percent(v.as_i64()?)))).filter(|(_, db)| *db != 0).collect())
+                    .unwrap_or_default(),
+            },
             media: {
                 let d = MediaSettings::default();
                 let m = &saved["media"];
@@ -1279,7 +1325,7 @@ impl Settings {
             "accent": self.accent,
             "lastRoom": self.last_link,
             "volumes": volumes,
-            "voiceVolumes": self.voice_volumes,
+            "voiceDb": self.voice_volumes,
             "media": {
                 "mic": self.media.mic,
                 "noiseSuppression": self.media.noise_suppression,
@@ -1300,12 +1346,19 @@ mod tests {
     #[test]
     fn voice_volume_percent_to_factor() {
         assert_eq!(voice_gain(0), 1.0);
-        assert_eq!(voice_gain(40), 1.4);
-        assert_eq!(voice_gain(-10), 0.9);
-        assert_eq!(voice_gain(-100), 0.0);
-        assert_eq!(voice_gain(200), 3.0);
-        assert_eq!(voice_gain(900), 3.0, "capped");
-        assert_eq!(voice_gain(-500), 0.0, "never below silent");
+        assert!((voice_gain(20) - 10.0).abs() < 1e-9);
+        assert!((voice_gain(-6) - 0.501).abs() < 0.001);
+        assert_eq!(voice_gain(-42), 0.0, "below -40 dB: muted");
+        assert!((voice_gain(90) - 10.0).abs() < 1e-9, "capped at +20 dB");
+        assert_eq!((db_text(10), louder_text(10)), ("+10 dB".to_string(), "+100%".to_string()));
+        assert_eq!((db_text(20), louder_text(20)), ("+20 dB".to_string(), "+300%".to_string()));
+        assert_eq!((db_text(-10), louder_text(-10)), ("-10 dB".to_string(), "-50%".to_string()));
+        assert_eq!((db_text(-100), louder_text(-100)), ("Muted".to_string(), "-100%".to_string()));
+        assert_eq!(louder_text(0), "");
+        // older saves: +100% of the signal was +6 dB, -100% muted
+        assert_eq!(db_from_percent(100), 6);
+        assert_eq!(db_from_percent(-100), MUTED_DB);
+        assert_eq!(db_from_percent(0), 0);
     }
 
     #[test]

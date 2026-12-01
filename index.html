@@ -131,7 +131,8 @@
   #volPop .vp-row { display: flex; gap: 4px; align-items: center; }
   #volPop .vp-row button { padding: 3px 0; width: 30px; }
   #volPop #vpReset { width: 50px; }
-  #volPop #vpVal { flex: 1; text-align: center; font-weight: 600; font-size: 14px; }
+  #volPop #vpVal { flex: 1; text-align: center; font-weight: 600; font-size: 14px; display: flex; flex-direction: column; line-height: 1.15; }
+  #volPop #vpLouder { color: var(--dim); font-size: 10px; font-weight: 400; min-height: 11px; }
   #volPop #vpVal.changed { color: var(--accent); }
 
   #center { display: flex; flex-direction: column; min-height: 0; }
@@ -320,7 +321,7 @@
     <div id="splitter" title="Drag to resize"></div>
     <section id="chat">
       <div id="messages"></div>
-      <div id="volPop" hidden><div class="vp-title"></div><div class="vp-row"><button id="vpDown">−</button><span id="vpVal">0%</span><button id="vpUp">+</button><button id="vpReset">Reset</button></div></div>
+      <div id="volPop" hidden><div class="vp-title"></div><div class="vp-row"><button id="vpDown">−</button><span id="vpVal"><small id="vpLouder"></small><span id="vpDb">0 dB</span></span><button id="vpUp">+</button><button id="vpReset">Reset</button></div></div>
       <form id="chatForm"><button type="button" id="attach" class="icon-btn" title="Share files"></button><button type="button" id="emojiBtn" class="icon-btn" title="Emoji"></button><div id="emojiPop" hidden></div><div id="suggestPop" hidden></div><input id="chatInput" placeholder="Message" maxlength="2000" autocomplete="off"><input type="file" id="filePick" multiple hidden></form>
     </section>
   </main>
@@ -449,7 +450,7 @@ function memberRow(name, cls, tag) {
   if (tag.gain) {
     const g = document.createElement('span');
     g.className = 'gain';
-    g.textContent = pct(tag.gain);
+    g.textContent = dbText(tag.gain);
     t.append(g);
   }
   if (tag.sharing) t.append(icon('screen', 'Sharing their screen'));
@@ -1124,16 +1125,37 @@ function detachVoice(peer) {
 }
 
 // how loud each person's voice plays, by name: percent change (-100 to +200)
+// someone's voice volume, by name: dB from -40 to +20 (ears hear in dB: +10 dB sounds twice as
+// loud); below -40, muted. The same as the app's.
+const MUTED_DB = -100, MAX_DB = 20;
+const clampDb = (db) => (db < -40 ? MUTED_DB : Math.min(MAX_DB, Math.round(db)));
+const dbGain = (db) => (clampDb(db) === MUTED_DB ? 0 : 10 ** (clampDb(db) / 20));
+const dbText = (db) => { db = clampDb(db); return db === MUTED_DB ? 'Muted' : db > 0 ? `+${db} dB` : `${db} dB`; };
+function louderText(db) {
+  db = clampDb(db);
+  if (!db) return '';
+  const p = db === MUTED_DB ? -100 : Math.round((2 ** (db / 10) - 1) * 100);
+  return p > 0 ? `+${p}%` : `${p}%`;
+}
 let voiceVolumes = {};
-try { voiceVolumes = JSON.parse(localStorage.getItem('hotaru-voice-volumes') || '{}') || {}; } catch {}
-const pct = (n) => (n > 0 ? `+${n}%` : `${n}%`);
+try {
+  const saved = localStorage.getItem('hotaru-voice-db');
+  if (saved) voiceVolumes = JSON.parse(saved) || {};
+  else { // an older version saved percent of the signal: in dB, to 2 dB
+    for (const [name, p] of Object.entries(JSON.parse(localStorage.getItem('hotaru-voice-volumes') || '{}') || {})) {
+      const g = 1 + Math.max(-100, Math.min(200, p)) / 100;
+      const db = g <= 0 ? MUTED_DB : clampDb(Math.round((20 * Math.log10(g)) / 2) * 2);
+      if (db) voiceVolumes[name] = db;
+    }
+  }
+} catch {}
 
 // their voice through the gain node while Web Audio runs; until the browser allows that, the
 // element plays it (up to 100%)
 function applyVoiceVolume(peer) {
   const v = peer.voiceIn;
   if (!v) return;
-  const g = me.voice.deaf ? 0 : Math.max(0, 1 + (voiceVolumes[peer.name] || 0) / 100);
+  const g = me.voice.deaf ? 0 : dbGain(voiceVolumes[peer.name] || 0);
   if (audioCtx.state === 'running') {
     v.el.muted = true;
     v.gain.gain.value = g;
@@ -1162,20 +1184,27 @@ function showVolume() {
   if (!volPeer) return;
   const n = voiceVolumes[volPeer.name] || 0;
   $('volPop').querySelector('.vp-title').textContent = `Voice volume: ${volPeer.name}`;
-  $('vpVal').textContent = pct(n);
+  $('vpDb').textContent = dbText(n);
+  $('vpLouder').textContent = louderText(n);
   $('vpVal').classList.toggle('changed', n !== 0);
   $('vpReset').disabled = n === 0;
+  $('vpUp').disabled = n >= MAX_DB;
 }
 function setVoiceVolume(name, n) {
-  n = Math.max(-100, Math.min(200, Math.round(n)));
+  n = clampDb(n);
   if (n) voiceVolumes[name] = n; else delete voiceVolumes[name];
-  localStorage.setItem('hotaru-voice-volumes', JSON.stringify(voiceVolumes));
+  localStorage.setItem('hotaru-voice-db', JSON.stringify(voiceVolumes));
   for (const p of peers.values()) if (p.name === name) applyVoiceVolume(p);
   showVolume();
   renderMembers();
 }
-$('vpDown').onclick = () => volPeer && setVoiceVolume(volPeer.name, (voiceVolumes[volPeer.name] || 0) - 10);
-$('vpUp').onclick = () => volPeer && setVoiceVolume(volPeer.name, (voiceVolumes[volPeer.name] || 0) + 10);
+// 2 dB a step; below -40 dB: muted, and up from muted: -40 dB
+$('vpDown').onclick = () => volPeer && setVoiceVolume(volPeer.name, (voiceVolumes[volPeer.name] || 0) - 2);
+$('vpUp').onclick = () => {
+  if (!volPeer) return;
+  const n = voiceVolumes[volPeer.name] || 0;
+  setVoiceVolume(volPeer.name, n === MUTED_DB ? -40 : n + 2);
+};
 $('vpReset').onclick = () => volPeer && setVoiceVolume(volPeer.name, 0);
 $('volPop').onclick = (e) => e.stopPropagation();
 document.addEventListener('click', () => { $('volPop').hidden = true; volPeer = null; });

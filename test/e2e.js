@@ -339,17 +339,37 @@ frames[0].save('${dir}/dance.gif', save_all=True, append_images=frames[1:], dura
       const before = await outLevel();
       check('voice: their voice flows through Web Audio', before.running === 'running' && before.peak > 0.005, JSON.stringify(before));
       await b.evaluate(() => [...document.querySelectorAll('#members .member.peer')].find((r) => r.textContent.includes('Lucas')).click());
-      check('voice volume: clicking someone opens the popup', await b.evaluate(() => !$('volPop').hidden && $('vpVal').textContent === '0%'));
-      for (let i = 0; i < 10; i++) await click(b, '#vpUp');
-      const set = await b.evaluate(() => ({ shown: $('vpVal').textContent, saved: JSON.parse(localStorage.getItem('hotaru-voice-volumes'))['Lucas'],
+      const shown = () => b.evaluate(() => ({ db: $('vpDb').textContent, louder: $('vpLouder').textContent }));
+      check('voice volume: clicking someone opens the popup at 0 dB', await b.evaluate(() => !$('volPop').hidden && $('vpDb').textContent === '0 dB' && $('vpLouder').textContent === ''));
+      for (let i = 0; i < 5; i++) await click(b, '#vpUp');
+      const set = await b.evaluate(() => ({ db: $('vpDb').textContent, louder: $('vpLouder').textContent, saved: JSON.parse(localStorage.getItem('hotaru-voice-db'))['Lucas'],
         heard: heardGain([...peers.values()][0]), tag: document.querySelector('#members .member.peer .gain')?.textContent }));
-      check('voice volume: +100% shown, saved by name, applied, and tagged in the list', set.shown === '+100%' && set.saved === 100 && set.heard === 2 && set.tag === '+100%', JSON.stringify(set));
+      check('voice volume: +10 dB (sounds +100%) shown, saved by name, applied, tagged in the list', set.db === '+10 dB' && set.louder === '+100%' && set.saved === 10
+        && Math.abs(set.heard - 3.162) < 0.01 && set.tag === '+10 dB', JSON.stringify(set));
       const after = await outLevel();
-      check('voice volume: +100% plays about twice as loud', after.peak > before.peak * 1.6, `${before.peak.toFixed(4)} → ${after.peak.toFixed(4)}`);
+      check('voice volume: +10 dB plays about 3x the signal', after.peak > before.peak * 2.5, `${before.peak.toFixed(4)} → ${after.peak.toFixed(4)}`);
       for (let i = 0; i < 25; i++) await click(b, '#vpUp');
-      check('voice volume: tops out at +200%', (await b.evaluate(() => $('vpVal').textContent)) === '+200%');
+      const top = await shown();
+      check('voice volume: tops out at +20 dB (+300%)', top.db === '+20 dB' && top.louder === '+300%' && (await b.evaluate(() => $('vpUp').disabled)), JSON.stringify(top));
       await click(b, '#vpReset');
-      check('voice volume: reset is 0% and forgets it', await b.evaluate(() => $('vpVal').textContent === '0%' && !('Lucas' in JSON.parse(localStorage.getItem('hotaru-voice-volumes'))) && heardGain([...peers.values()][0]) === 1));
+      for (let i = 0; i < 21; i++) await click(b, '#vpDown');
+      const atMuted = await b.evaluate(() => ({ db: $('vpDb').textContent, louder: $('vpLouder').textContent, heard: heardGain([...peers.values()][0]) }));
+      check('voice volume: below -40 dB it mutes (-100%)', atMuted.db === 'Muted' && atMuted.louder === '-100%' && atMuted.heard === 0, JSON.stringify(atMuted));
+      await click(b, '#vpUp');
+      check('voice volume: up from muted is -40 dB', (await shown()).db === '-40 dB');
+      await click(b, '#vpReset');
+      check('voice volume: reset is 0 dB and forgets it', await b.evaluate(() => $('vpDb').textContent === '0 dB' && !('Lucas' in JSON.parse(localStorage.getItem('hotaru-voice-db'))) && heardGain([...peers.values()][0]) === 1));
+      // an older version's save (percent of the signal) carries over: +100% was +6 dB
+      const migrated = await b.evaluate(() => {
+        const out = {};
+        for (const [name, p] of Object.entries({ X: 100, Y: -100, Z: 0 })) {
+          const g = 1 + Math.max(-100, Math.min(200, p)) / 100;
+          const db = g <= 0 ? MUTED_DB : clampDb(Math.round((20 * Math.log10(g)) / 2) * 2);
+          if (db) out[name] = db;
+        }
+        return out;
+      });
+      check('voice volume: older saves convert (+100% was +6 dB, -100% muted)', JSON.stringify(migrated) === '{"X":6,"Y":-100}', JSON.stringify(migrated));
       await b.evaluate(() => document.body.click());
       check('voice volume: clicking elsewhere closes the popup', await b.evaluate(() => $('volPop').hidden));
       // a screen share on top of voice: one tile, voice goes on

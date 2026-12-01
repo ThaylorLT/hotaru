@@ -401,7 +401,7 @@ pub async fn run(opts: Options, ui: Arc<dyn Frontend>, mut commands: mpsc::Unbou
                 Command::JoinVoice => join_voice(&worker),
                 Command::VoiceVolume { id, gain } => {
                     if let Some(peer) = worker.peer_by_key(&id) {
-                        let gain = gain.clamp(0.0, 3.0);
+                        let gain = gain.clamp(0.0, 10.0); // up to +20 dB
                         *peer.voice_gain.lock().unwrap() = gain;
                         if let Some(volume) = peer.voice_in.lock().unwrap().as_ref() {
                             volume.set_property("volume", gain);
