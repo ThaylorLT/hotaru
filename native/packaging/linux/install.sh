@@ -1,6 +1,6 @@
 #!/bin/sh
 # Installs hotaru for this user: ~/.local/bin/hotaru, a menu entry and the icon.
-# Run it from the unpacked folder:  ./install.sh      (./install.sh --remove to undo)
+# Run it from the unpacked folder:  sh install.sh      (sh install.sh --remove to undo)
 set -e
 cd "$(dirname "$0")"
 bin="$HOME/.local/bin/hotaru"

@@ -49,8 +49,12 @@ Download `hotaru-linux-x86_64-<version>.tar.gz` from the
 
 ```sh
 tar xzf hotaru-linux-x86_64-*.tar.gz
-./hotaru-linux-x86_64-*/install.sh        # ./install.sh --remove to undo
+cd hotaru-linux-x86_64-*/
+sh install.sh                # sh install.sh --remove to undo
 ```
+
+(`sh install.sh` works even when the file lost its "executable" mark, which happens when it's
+unpacked with some archive tools.)
 
 It installs to `~/.local` (no root) and adds a menu entry. hotaru uses your system's GStreamer and
 PipeWire; `install.sh` lists the packages for Arch, Debian/Ubuntu and Fedora. Built on Ubuntu
