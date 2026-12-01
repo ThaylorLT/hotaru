@@ -340,13 +340,30 @@ const tiles = (p) => p.$$eval('.tile', (els) => els.map((t) => {
       await click(b, '#leaveVoiceBtn');
     }
 
-    // Theme toggle
+    const self = await a.$eval('.member.self .name', (e) => e.textContent);
+    check('own name in the member list', self === 'Lucas (you)', self);
+
+    // Themes: the menu behind the sliders button picks a theme and an accent, both remembered
     const theme = await a.evaluate(() => {
-      const before = document.documentElement.dataset.theme;
       document.querySelector('#status .theme-btn').click();
-      return { before, after: document.documentElement.dataset.theme, saved: localStorage.getItem('telinha-theme') };
+      const open = !$('themePop').hidden;
+      $('themePop').querySelector('[data-pick="aero"]').click();
+      $('themePop').querySelector('[data-accent="#a07cf2"]').click();
+      const css = getComputedStyle(document.documentElement);
+      const out = { open, theme: document.documentElement.dataset.theme, saved: localStorage.getItem('telinha-theme'), accent: localStorage.getItem('hotaru-accent'),
+        accentVar: css.getPropertyValue('--accent').trim(), onAccent: css.getPropertyValue('--on-accent').trim(),
+        sky: getComputedStyle(document.body).backgroundImage.startsWith('linear-gradient'),
+        glossy: getComputedStyle($('shareBtn')).backgroundImage.startsWith('linear-gradient') };
+      $('themePop').querySelector('[data-accent=""]').click();
+      $('themePop').querySelector('[data-pick="dark"]').click();
+      out.back = { theme: document.documentElement.dataset.theme, accent: localStorage.getItem('hotaru-accent'), flat: getComputedStyle($('shareBtn')).backgroundImage === 'none' };
+      document.body.click();
+      out.closed = $('themePop').hidden;
+      return out;
     });
-    check('theme toggle flips and is remembered', theme.before !== theme.after && theme.saved === theme.after, JSON.stringify(theme));
+    check('themes: Aero and a purple accent, remembered, glossy', theme.open && theme.theme === 'aero' && theme.saved === 'aero' && theme.accent === '#a07cf2'
+      && theme.accentVar === '#a07cf2' && theme.onAccent === '#ffffff' && theme.sky && theme.glossy, JSON.stringify(theme));
+    check('themes: back to Dark with its own accent, flat again; the menu closes', theme.back.theme === 'dark' && theme.back.accent === null && theme.back.flat && theme.closed, JSON.stringify(theme));
 
     // 8. Tampered ciphertext is rejected
     const tamper = await b.evaluate(async () => {

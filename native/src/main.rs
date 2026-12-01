@@ -23,6 +23,7 @@ mod update;
 mod pwcapture;
 mod room;
 mod share;
+mod themes;
 mod ui;
 mod util;
 mod voice;

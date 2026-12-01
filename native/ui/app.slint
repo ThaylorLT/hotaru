@@ -3,31 +3,54 @@
 
 import { ScrollView, Palette } from "std-widgets.slint";
 
+// The colors, set by ui.rs from its themes (Dark, Light, OLED, Night, Aero) and the accent the
+// person picked. The *-bg brushes are where a theme can use gradients (Aero's gloss and sky);
+// in the flat themes they're plain colors.
 export global Theme {
     in-out property <bool> dark: true;
-    // neutral black/grey, no blue in it
-    out property <color> bg: dark ? #1b1b1b : #f4f4f4;
-    out property <color> panel: dark ? #222222 : #e9e9e9;
-    out property <color> panel2: dark ? #2a2a2a : #dddddd;
-    out property <color> hover: dark ? #343434 : #d2d2d2;
-    out property <color> line: dark ? #363636 : #c6c6c6;
-    out property <color> text: dark ? #dcdcdc : #1f1f1f;
-    out property <color> dim: dark ? #8e8e8e : #6b6b6b;
-    // the firefly's yellow; text on it is dark (on-accent)
-    out property <color> accent: dark ? #f2b631 : #e0a21a;
-    out property <color> accent-hover: dark ? #ffc54a : #f0b030;
-    out property <color> on-accent: #1b1b1b;
+    in-out property <color> bg: #1b1b1b;
+    in-out property <color> panel: #222222;
+    // dialogs and pop-ups: like panel, but never see-through
+    in-out property <color> popup: #222222;
+    in-out property <color> panel2: #2a2a2a;
+    in-out property <color> hover: #343434;
+    in-out property <color> line: #363636;
+    in-out property <color> text: #dcdcdc;
+    in-out property <color> dim: #8e8e8e;
+    // the firefly's yellow (or the accent picked); text on it: on-accent
+    in-out property <color> accent: #f2b631;
+    in-out property <color> accent-hover: #ffc54a;
+    in-out property <color> on-accent: #1b1b1b;
     // for buttons that end something (Stop sharing): red outline and red text
-    out property <color> danger: dark ? #e05252 : #c23a3a;
-    out property <color> danger-hover: dark ? #e0525226 : #c23a3a1f;
-    out property <color> field: dark ? #151515 : #ffffff;
-    out property <color> stage: dark ? #111111 : #d8d8d8;
-    out property <color> name: dark ? #e8c160 : #96680a;
-    out property <color> name-me: dark ? #7fcf9f : #23824c;
-    out property <color> ok: dark ? #4caf6a : #2f9a52;
-    out property <color> warn: dark ? #d6a035 : #b8821c;
-    out property <color> bad: dark ? #d0533f : #c0412d;
-    out property <length> font: 13px;
+    in-out property <color> danger: #e05252;
+    in-out property <color> danger-hover: #e0525226;
+    in-out property <color> field: #151515;
+    in-out property <color> stage: #111111;
+    in-out property <color> name: #e8c160;
+    in-out property <color> name-me: #7fcf9f;
+    in-out property <color> ok: #4caf6a;
+    in-out property <color> warn: #d6a035;
+    in-out property <color> bad: #d0533f;
+    // Aero: glossy buttons, a sky behind everything, rounder corners
+    in-out property <bool> glossy: false;
+    in-out property <color> sky-top: #2f9fe0;
+    in-out property <color> sky-mid: #bfe8fb;
+    in-out property <color> sky-low: #eaf8ff;
+    in-out property <color> sky-grass: #8fd86a;
+    in-out property <color> stage-top: #0d3a5c;
+    in-out property <length> radius: 2px;
+    // a glass button: lighter on top, a shine line across the middle
+    pure function gloss(c: color) -> brush {
+        return @linear-gradient(180deg, c.mix(#ffffff, 0.55) 0%, c.mix(#ffffff, 0.8) 48%, c 52%, c.mix(#ffffff, 0.88) 100%);
+    }
+    out property <brush> window-bg: glossy ? @linear-gradient(180deg, sky-top 0%, sky-mid 38%, sky-low 62%, sky-grass 100%) : bg;
+    out property <brush> button-bg: glossy ? gloss(panel2) : panel2;
+    out property <brush> button-hover-bg: glossy ? gloss(hover) : hover;
+    out property <brush> accent-bg: glossy ? gloss(accent) : accent;
+    out property <brush> accent-hover-bg: glossy ? gloss(accent-hover) : accent-hover;
+    out property <brush> titlebar-bg: glossy ? @linear-gradient(180deg, #ffffffc0 0%, #ffffff70 100%) : stage;
+    out property <brush> stage-bg: glossy ? @linear-gradient(180deg, stage-top 0%, stage 100%) : stage;
+    in-out property <length> font: 13px;
 }
 
 export struct Member {
@@ -114,12 +137,12 @@ component Btn inherits Rectangle {
     callback clicked();
     height: 26px;
     border-width: 1px;
-    border-radius: 2px;
+    border-radius: Theme.radius;
     border-color: danger ? Theme.danger : primary ? Theme.accent : Theme.line;
-    background: !enabled ? Theme.panel2
+    background: !enabled ? Theme.button-bg
         : danger ? (ta.has-hover ? Theme.danger-hover : transparent)
-        : primary ? (ta.has-hover ? Theme.accent-hover : Theme.accent)
-        : (ta.has-hover ? Theme.hover : Theme.panel2);
+        : primary ? (ta.has-hover ? Theme.accent-hover-bg : Theme.accent-bg)
+        : (ta.has-hover ? Theme.button-hover-bg : Theme.button-bg);
     opacity: enabled ? 1 : 0.6;
     Text {
         text: root.text;
@@ -145,9 +168,9 @@ component Segments inherits HorizontalLayout {
         height: 26px;
         width: (root.width - root.spacing * (root.options.length - 1)) / max(1, root.options.length); // all the same
         border-width: 1px;
-        border-radius: 2px;
+        border-radius: Theme.radius;
         border-color: i == root.selected ? Theme.accent : Theme.line;
-        background: i == root.selected ? Theme.accent : (ta.has-hover ? Theme.hover : Theme.panel2);
+        background: i == root.selected ? Theme.accent-bg : (ta.has-hover ? Theme.button-hover-bg : Theme.button-bg);
         Text {
             text: o;
             color: i == root.selected ? Theme.on-accent : Theme.text;
@@ -195,6 +218,32 @@ component Check inherits Rectangle {
         enabled: root.enabled;
         mouse-cursor: pointer;
         clicked => { root.toggled(); }
+    }
+}
+
+// colors to pick one from (the settings menu's accent)
+component Swatches inherits HorizontalLayout {
+    in property <[color]> colors;
+    in property <int> selected;
+    callback chosen(int);
+    spacing: 6px;
+    alignment: start;
+    for c[i] in root.colors: Rectangle {
+        width: 24px;
+        height: 24px;
+        border-radius: 12px;
+        border-width: i == root.selected ? 2px : 1px;
+        border-color: i == root.selected ? Theme.text : (ta.has-hover ? Theme.dim : Theme.line);
+        Rectangle {
+            width: 16px;
+            height: 16px;
+            border-radius: 8px;
+            background: c;
+        }
+        ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.chosen(i); }
+        }
     }
 }
 
@@ -339,19 +388,43 @@ component JoinView inherits Rectangle {
     in property <string> update-status;
     in property <bool> update-busy;
     callback join();
-    callback toggle-theme();
     callback open-settings();
     callback room-edited(string);
     callback update-now();
     callback update-later();
-    background: Theme.bg;
+    background: Theme.window-bg;
+
+    // Aero: soap bubbles floating in the sky
+    for b in [
+        { x: 0.12, y: 0.22, r: 70px }, { x: 0.2, y: 0.7, r: 38px }, { x: 0.82, y: 0.18, r: 46px },
+        { x: 0.88, y: 0.62, r: 90px }, { x: 0.7, y: 0.86, r: 28px }, { x: 0.35, y: 0.9, r: 20px },
+    ]: Rectangle {
+        visible: Theme.glossy;
+        x: root.width * b.x - b.r;
+        y: root.height * b.y - b.r;
+        width: b.r * 2;
+        height: b.r * 2;
+        border-radius: b.r;
+        border-width: 1px;
+        border-color: #ffffff99;
+        background: @radial-gradient(circle, #ffffff00 0%, #ffffff10 60%, #ffffff55 100%);
+        // the shine
+        Rectangle {
+            x: b.r * 0.35;
+            y: b.r * 0.25;
+            width: b.r * 0.7;
+            height: b.r * 0.45;
+            border-radius: b.r * 0.25;
+            background: @linear-gradient(180deg, #ffffffb0 0%, #ffffff00 100%);
+        }
+    }
 
     panel := Rectangle {
                 x: (root.width - self.width) / 2;
                 y: max(20px, root.height * 0.18);
                 width: 320px;
                 height: content.preferred-height;
-                background: Theme.panel;
+                background: Theme.popup;
                 border-width: 1px;
                 border-color: Theme.line;
                 content := VerticalLayout {
@@ -381,13 +454,6 @@ component JoinView inherits Rectangle {
                                 IconBtn {
                                     icon: @image-url("icons/settings.svg");
                                     clicked => { root.open-settings(); }
-                                }
-                            }
-                            VerticalLayout {
-                                alignment: center;
-                                IconBtn {
-                                    icon: Theme.dark ? @image-url("icons/sun.svg") : @image-url("icons/moon.svg");
-                                    clicked => { root.toggle-theme(); }
                                 }
                             }
                         }
@@ -432,7 +498,7 @@ component JoinView inherits Rectangle {
         y: panel.y + panel.height + 10px;
         width: panel.width;
         height: update-box.preferred-height;
-        background: Theme.panel;
+        background: Theme.popup;
         border-width: 1px;
         border-color: Theme.accent;
         update-box := HorizontalLayout {
@@ -484,7 +550,7 @@ component MemberRow inherits Rectangle {
         width: 196px;
         close-policy: close-on-click-outside;
         Rectangle {
-            background: Theme.panel;
+            background: Theme.popup;
             border-width: 1px;
             border-color: Theme.line;
             border-radius: 3px;
@@ -586,7 +652,7 @@ component VoiceToggle inherits Rectangle {
     border-width: 1px;
     border-radius: 2px;
     border-color: off ? Theme.danger : Theme.line;
-    background: ta.has-hover ? (off ? Theme.danger-hover : Theme.hover) : (off ? transparent : Theme.panel2);
+    background: ta.has-hover ? (off ? Theme.danger-hover : Theme.button-hover-bg) : (off ? transparent : Theme.button-bg);
     Icon {
         source: root.icon;
         width: 15px;
@@ -878,7 +944,7 @@ component TitleBar inherits Rectangle {
     callback maximize();
     callback close();
     height: 30px;
-    background: Theme.stage;
+    background: Theme.titlebar-bg;
     TouchArea {
         pointer-event(e) => {
             if e.kind == PointerEventKind.down && e.button == PointerEventButton.left { root.drag(); }
@@ -910,7 +976,7 @@ export component MainWindow inherits Window {
     preferred-height: 720px;
     min-width: 640px;
     min-height: 420px;
-    background: Theme.bg;
+    background: Theme.window-bg;
     default-font-size: Theme.font;
 
     // start screen
@@ -921,7 +987,6 @@ export component MainWindow inherits Window {
     in property <bool> room-is-link;
     callback room-edited(string);
     callback join(string, string);
-    callback toggle-theme();
 
     // the room
     in property <bool> in-room;
@@ -976,7 +1041,10 @@ export component MainWindow inherits Window {
     in property <int> resolution-index; // as captured, 1440p, 1080p, 720p
     in property <int> fps-index; // 60, 30
     callback open-settings();
-    callback setting(string, int); // "mic", "noise-suppression", "auto-gain", "resolution", "fps"
+    in property <int> theme-index; // Dark, Light, OLED, Night, Aero
+    in property <[color]> accents; // the first: the theme's own
+    in property <int> accent-index;
+    callback setting(string, int); // "theme", "accent", "mic", "noise-suppression", "auto-gain", "resolution", "fps"
 
     // which app's sound goes with the share (when the picker couldn't tell)
     in property <bool> asking-audio;
@@ -1010,6 +1078,10 @@ export component MainWindow inherits Window {
     }
 
     init => {
+        Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light;
+    }
+    // after ui.rs changed the theme: the built-in widgets (scroll bars) follow
+    public function theme-changed() {
         Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light;
     }
 
@@ -1050,10 +1122,6 @@ export component MainWindow inherits Window {
         room-edited(text) => { root.room-edited(text); }
         join => { root.join(root.name-input, root.room-input); }
         open-settings => { root.open-settings(); }
-        toggle-theme => {
-            root.toggle-theme();
-            Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light;
-        }
     }
 
     // Ctrl+Shift+M mutes, Ctrl+Shift+D deafens, wherever the focus is in the room; Ctrl+V with
@@ -1206,7 +1274,7 @@ export component MainWindow inherits Window {
                     stage := Rectangle {
                         vertical-stretch: 1;
                         min-height: 60px;
-                        background: Theme.stage;
+                        background: Theme.stage-bg;
                         property <int> count: root.focused-id == "" ? root.tiles.length : 1;
                         property <int> cols: count <= 1 ? 1 : count <= 4 ? 2 : 3;
                         property <int> rows: ceil(count / cols);
@@ -1215,7 +1283,7 @@ export component MainWindow inherits Window {
                         property <length> cell-h: (self.height - gap * (rows + 1)) / max(1, rows);
                         if root.tiles.length == 0: Text {
                             text: "Nobody is sharing yet.";
-                            color: Theme.dim;
+                            color: Theme.glossy ? #9fcbeacc : Theme.dim;
                             horizontal-alignment: center;
                             vertical-alignment: center;
                         }
@@ -1326,16 +1394,6 @@ export component MainWindow inherits Window {
                             clicked => { root.open-settings(); }
                         }
                     }
-                    VerticalLayout {
-                        alignment: center;
-                        IconBtn {
-                            icon: Theme.dark ? @image-url("icons/sun.svg") : @image-url("icons/moon.svg");
-                            clicked => {
-                                root.toggle-theme();
-                                Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light;
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -1371,7 +1429,7 @@ export component MainWindow inherits Window {
         Rectangle {
             width: min(480px, root.width - 40px);
             height: min(520px, root.height - 60px);
-            background: Theme.panel;
+            background: Theme.popup;
             border-width: 1px;
             border-color: Theme.line;
             VerticalLayout {
@@ -1412,7 +1470,7 @@ export component MainWindow inherits Window {
         Rectangle {
             width: min(400px, root.width - 40px);
             height: min(settings-box.preferred-height, root.height - 60px);
-            background: Theme.panel;
+            background: Theme.popup;
             border-width: 1px;
             border-color: Theme.line;
             TouchArea { } // clicks inside don't close it
@@ -1421,6 +1479,22 @@ export component MainWindow inherits Window {
                 spacing: 6px;
                 Text { text: "Settings"; color: Theme.text; font-weight: 600; font-size: Theme.font + 2px; }
                 Rectangle { height: 4px; }
+                Text { text: "APPEARANCE"; color: Theme.dim; font-size: 11px; font-weight: 600; letter-spacing: 0.5px; }
+                Segments {
+                    options: ["Dark", "Light", "OLED", "Night", "Aero"];
+                    selected: root.theme-index;
+                    chosen(i) => { root.setting("theme", i); }
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    Text { text: "Accent"; color: Theme.text; font-size: Theme.font; vertical-alignment: center; }
+                    Swatches {
+                        colors: root.accents;
+                        selected: root.accent-index;
+                        chosen(i) => { root.setting("accent", i); }
+                    }
+                }
+                Rectangle { height: 8px; }
                 Text { text: "MICROPHONE"; color: Theme.dim; font-size: 11px; font-weight: 600; letter-spacing: 0.5px; }
                 Rectangle {
                     height: max(30px, min(mic-list.preferred-height + 4px, 140px));
@@ -1503,7 +1577,7 @@ export component MainWindow inherits Window {
         Rectangle {
             width: 320px;
             height: box.preferred-height;
-            background: Theme.panel;
+            background: Theme.popup;
             border-width: 1px;
             border-color: Theme.line;
             box := VerticalLayout {

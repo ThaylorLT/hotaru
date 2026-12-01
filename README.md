@@ -27,6 +27,8 @@ or one at a time, with a chat on the side.
   anyone can also just open the link in a browser to watch or share.
 - **Voice.** Join voice to talk, with or without anyone sharing a screen. Mute (Ctrl+Shift+M),
   deafen (Ctrl+Shift+D), and a green ring shows who's talking.
+- **Themes.** Dark, Light, OLED black, Night, and a glossy Frutiger Aero one, each with an accent
+  color to pick, in the app's settings and behind the sliders button on the website.
 - **Files.** Drop a file in the chat (📎) and anyone in the room can download it, straight from
   your computer to theirs, end-to-end encrypted. Nothing is uploaded anywhere, so you have to stay
   in the room while they download.

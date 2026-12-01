@@ -35,7 +35,7 @@ pub fn run_window() -> Result<()> {
     crate::titlebar::select_backend()?;
     let ui = MainWindow::new()?;
     let settings = Settings::load();
-    ui.global::<Theme>().set_dark(settings.dark);
+    crate::themes::apply(&ui, &settings.theme, &settings.accent);
     ui.set_name_input(settings.name.clone().into());
     ui.set_room_input(settings.last_link.clone().into());
     ui.set_room_is_link(looks_like_link(&settings.last_link));
@@ -165,17 +165,6 @@ pub fn run_window() -> Result<()> {
             }
         }
     });
-    ui.on_toggle_theme({
-        let (view, ui) = (view.clone(), ui.as_weak());
-        move || {
-            let Some(ui) = ui.upgrade() else { return };
-            let dark = !ui.global::<Theme>().get_dark();
-            ui.global::<Theme>().set_dark(dark);
-            let mut v = view.borrow_mut();
-            v.settings.dark = dark;
-            v.settings.save();
-        }
-    });
     ui.on_open_settings({
         let view = view.clone();
         move || view.borrow_mut().open_settings()
@@ -222,6 +211,16 @@ pub fn run_window() -> Result<()> {
     ui.on_paste_files({
         let view = view.clone();
         move || view.borrow_mut().paste_files()
+    });
+
+    // the glass behind Aero needs the window to exist: once it's open
+    slint::Timer::single_shot(Duration::from_millis(50), {
+        let (ui, view) = (ui.as_weak(), view.clone());
+        move || {
+            if let Some(ui) = ui.upgrade() {
+                crate::themes::apply_glass(&ui, &view.borrow().settings.theme);
+            }
+        }
     });
 
     ui.run()?;
@@ -914,6 +913,10 @@ impl View {
         }
         let names: Vec<SharedString> = names.into_iter().map(Into::into).collect();
         ui.set_mics(ModelRc::new(VecModel::from(names)));
+        ui.set_theme_index(crate::themes::index(&self.settings.theme) as i32);
+        ui.set_accents(ModelRc::new(VecModel::from(crate::themes::swatches(&self.settings.theme))));
+        let accent = crate::themes::ACCENTS.iter().position(|a| *a == self.settings.accent);
+        ui.set_accent_index(accent.map(|i| i as i32 + 1).unwrap_or(0));
         ui.set_mic_index(index as i32);
         ui.set_noise_suppression(m.noise_suppression);
         ui.set_auto_gain(m.auto_gain);
@@ -924,6 +927,20 @@ impl View {
     /// One choice in the settings menu: saved, and the room told (a microphone in use switches
     /// at once).
     fn change_setting(&mut self, key: &str, value: i32) {
+        if key == "theme" || key == "accent" {
+            let i = value.max(0) as usize;
+            if key == "theme" {
+                self.settings.theme = crate::themes::THEMES.get(i).map(|t| t.id).unwrap_or("dark").to_string();
+            } else {
+                self.settings.accent = if i == 0 { String::new() } else { crate::themes::ACCENTS.get(i - 1).copied().unwrap_or("").to_string() };
+            }
+            self.settings.save();
+            if let Some(ui) = self.ui.upgrade() {
+                crate::themes::apply(&ui, &self.settings.theme, &self.settings.accent);
+                self.show_settings(&ui);
+            }
+            return;
+        }
         let mut m = self.settings.media.clone();
         match key {
             "mic" => {
@@ -1067,7 +1084,10 @@ const FRAME_RATES: [u32; 2] = [60, 30];
 
 struct Settings {
     name: String,
-    dark: bool,
+    /// themes.rs: "dark", "light", "oled", "night", "aero"
+    theme: String,
+    /// "": the theme's own; otherwise one of themes::ACCENTS
+    accent: String,
     last_link: String,
     /// someone's sound, by their name: (volume 0–1, muted)
     volumes: HashMap<String, (f64, bool)>,
@@ -1113,7 +1133,8 @@ impl Settings {
             .unwrap_or(Value::Null);
         Settings {
             name: saved["name"].as_str().map(String::from).unwrap_or_else(|| crate::util::user_name().unwrap_or_default()),
-            dark: saved["theme"].as_str() != Some("light"),
+            theme: crate::themes::THEMES[crate::themes::index(saved["theme"].as_str().unwrap_or("dark"))].id.to_string(),
+            accent: saved["accent"].as_str().filter(|a| crate::themes::ACCENTS.contains(a)).unwrap_or("").to_string(),
             last_link: saved["lastRoom"].as_str().unwrap_or("").to_string(),
             volumes: saved["volumes"]
                 .as_object()
@@ -1148,7 +1169,8 @@ impl Settings {
             self.volumes.iter().map(|(name, (v, m))| (name.clone(), json!({ "volume": v, "muted": m }))).collect();
         let body = json!({
             "name": self.name,
-            "theme": if self.dark { "dark" } else { "light" },
+            "theme": self.theme,
+            "accent": self.accent,
             "lastRoom": self.last_link,
             "volumes": volumes,
             "voiceVolumes": self.voice_volumes,

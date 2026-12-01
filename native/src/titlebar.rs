@@ -104,3 +104,23 @@ fn toggle_maximized(ui: &MainWindow) {
     ui.window().set_maximized(max);
     ui.set_is_maximized(max);
 }
+
+/// Aero: the blurred desktop behind the window's see-through parts (Windows' acrylic; where that
+/// isn't there, the plain blur). Linux compositors blur see-through windows themselves
+/// (Hyprland does by default), so there it's nothing to do.
+#[cfg(target_os = "windows")]
+pub fn set_glass(ui: &MainWindow, on: bool) {
+    let _ = ui.window().with_winit_window(|w| {
+        if on {
+            if window_vibrancy::apply_acrylic(w, Some((200, 230, 250, 40))).is_err() {
+                let _ = window_vibrancy::apply_blur(w, Some((200, 230, 250, 40)));
+            }
+        } else {
+            let _ = window_vibrancy::clear_acrylic(w);
+            let _ = window_vibrancy::clear_blur(w);
+        }
+    });
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn set_glass(_ui: &MainWindow, _on: bool) {}
