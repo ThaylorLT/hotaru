@@ -382,6 +382,19 @@ frames[0].save('${dir}/dance.gif', save_all=True, append_images=frames[1:], dura
     });
     const codes = await a.evaluate(() => [shortcodes(':smile: oi :fire::fire:'), shortcodes('são 10:30 e :nope: fica'), shortcodes('http://localhost:3600/#abc'), shortcodes(':+1: :THUMBSUP: ::')]);
     check('emoji: shortcodes become emoji (the same as the app)', JSON.stringify(codes) === JSON.stringify(['😄 oi 🔥🔥', 'são 10:30 e :nope: fica', 'http://localhost:3600/#abc', '👍 👍 ::']), JSON.stringify(codes));
+    // suggestions while typing ":he": ↓ then Enter takes the second (heart_eyes), Esc closes
+    await a.bringToFront(); // typing needs the tab in front
+    await a.click('#chatInput');
+    await a.type('#chatInput', 'olha :he');
+    const sug = await a.evaluate(() => ({ shown: !$('suggestPop').hidden, first: $('suggestPop').firstChild?.textContent, rows: $('suggestPop').children.length }));
+    await a.keyboard.press('ArrowDown');
+    await a.keyboard.press('Enter');
+    const taken = await a.evaluate(() => ({ value: $('chatInput').value, closed: $('suggestPop').hidden }));
+    await a.type('#chatInput', ':fir');
+    await a.keyboard.press('Escape');
+    const escaped = await a.evaluate(() => { const v = { value: $('chatInput').value, closed: $('suggestPop').hidden }; $('chatInput').value = ''; return v; });
+    check('emoji: suggestions while typing, ↓ + Enter takes one, Esc closes', sug.shown && sug.first === '❤️:heart:' && sug.rows === 6
+      && taken.value === 'olha 😍 ' && taken.closed && escaped.value === 'olha 😍 :fir' && escaped.closed, JSON.stringify({ sug, taken, escaped }));
     check('emoji: the picker puts 🔥 at the cursor and closes', emo.open && emo.value === 'oi🔥 tudo bem' && emo.closed && emo.count === 48, JSON.stringify(emo));
 
     // Themes: the menu behind the sliders button picks a theme and an accent, both remembered
@@ -404,6 +417,8 @@ frames[0].save('${dir}/dance.gif', save_all=True, append_images=frames[1:], dura
     });
     check('themes: Aero and a purple accent, remembered, glossy', theme.open && theme.theme === 'aero' && theme.saved === 'aero' && theme.accent === '#a07cf2'
       && theme.accentVar === '#a07cf2' && theme.onAccent === '#ffffff' && theme.sky && theme.glossy, JSON.stringify(theme));
+    const swatches = await a.evaluate(() => { fillThemePop(); return [...$('themePop').querySelectorAll('.sw')].map((b) => b.dataset.accent); });
+    check('themes: no swatch that looks like Dark\'s own yellow', !swatches.includes('#f2b631') && swatches[0] === '' && swatches.length === 8, JSON.stringify(swatches));
     check('themes: back to Dark with its own accent, flat again; the menu closes', theme.back.theme === 'dark' && theme.back.accent === null && theme.back.flat && theme.closed, JSON.stringify(theme));
 
     // 8. Tampered ciphertext is rejected

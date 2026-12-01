@@ -1979,7 +1979,8 @@ fn mic_settings(media: &MediaSettings) -> crate::voice::MicSettings {
         device: media.mic.clone(),
         noise_suppression: media.noise_suppression,
         auto_gain: media.auto_gain,
-        volume: media.mic_volume.min(200) as f64 / 100.0,
+        // automatic volume sets the level itself: our own volume then stays out of it
+        volume: if media.auto_gain && crate::voice::processing_available() { 1.0 } else { media.mic_volume.min(200) as f64 / 100.0 },
     }
 }
 
@@ -1989,7 +1990,7 @@ fn change_settings(app: &Arc<App>, media: MediaSettings) {
     let old = std::mem::replace(&mut *app.media.lock().unwrap(), media.clone());
     if old.mic_volume != media.mic_volume {
         if let Some(voice) = app.voice.lock().unwrap().as_ref() {
-            voice.set_volume(media.mic_volume.min(200) as f64 / 100.0);
+            voice.set_volume(mic_settings(&media).volume);
         }
     }
     if !old.voice_changed(&media) {

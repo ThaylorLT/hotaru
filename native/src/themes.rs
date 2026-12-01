@@ -160,7 +160,7 @@ pub const THEMES: [Palette; 5] = [
         id: "aero",
         dark: false,
         bg: "#e4f4fd",
-        panel: if GLASS { "#ffffff73" } else { "#ffffffb3" },
+        panel: if GLASS { "#ffffffa6" } else { "#ffffffb3" },
         popup: "#eef8fe",
         panel2: "#f4fbff",
         hover: "#d6effe",
@@ -180,8 +180,8 @@ pub const THEMES: [Palette; 5] = [
         glossy: true,
         // Linux: see-through, the compositor shows the desktop through it (Hyprland blurs it)
         // in a room: a clear sky; the start screen: a soft meadow
-        sky: if GLASS { ["#4fb3ea88", "#cdeefc66", "#f4fbff66", "#ffffff66"] } else { ["#4fb3ea", "#cdeefc", "#f4fbff", "#ffffff"] },
-        start: if GLASS { ["#a8dcf688", "#e6f6ff66", "#f3fbf266", "#c9ecb288"] } else { ["#a8dcf6", "#e6f6ff", "#f3fbf2", "#c9ecb2"] },
+        sky: if GLASS { ["#4fb3eacc", "#cdeefcb8", "#f4fbffb8", "#ffffffb8"] } else { ["#4fb3ea", "#cdeefc", "#f4fbff", "#ffffff"] },
+        start: if GLASS { ["#a8dcf6cc", "#e6f6ffb8", "#f3fbf2b8", "#c9ecb2cc"] } else { ["#a8dcf6", "#e6f6ff", "#f3fbf2", "#c9ecb2"] },
         stage_top: if GLASS { "#0f4470e6" } else { "#0f4470" },
         radius: 4.0,
     },
@@ -194,9 +194,21 @@ pub fn index(id: &str) -> usize {
     THEMES.iter().position(|t| t.id == id).unwrap_or(0)
 }
 
-/// The colors of the settings menu's swatches: the theme's own accent first, then `ACCENTS`.
+/// The settings menu's accents for a theme: "" (the theme's own) first, then those of `ACCENTS`
+/// that look different from it (Dark's own yellow and the yellow swatch are nearly the same).
+pub fn accent_choices(theme: &str) -> Vec<&'static str> {
+    let own = rgb(THEMES[index(theme)].accent);
+    let far = |hex: &&str| {
+        let (r, g, b) = rgb(hex);
+        let d = |a: u8, b: u8| (a as i32 - b as i32).pow(2);
+        d(r, own.0) + d(g, own.1) + d(b, own.2) > 40 * 40
+    };
+    std::iter::once("").chain(ACCENTS.into_iter().filter(far)).collect()
+}
+
+/// Their colors, as the swatches show them.
 pub fn swatches(theme: &str) -> Vec<Color> {
-    std::iter::once(THEMES[index(theme)].accent).chain(ACCENTS).map(color).collect()
+    accent_choices(theme).into_iter().map(|a| color(if a.is_empty() { THEMES[index(theme)].accent } else { a })).collect()
 }
 
 /// Paint the window: `accent` is "" (the theme's own) or one of `ACCENTS`.
@@ -279,5 +291,13 @@ mod tests {
         assert_eq!(color("#ffffffb3").alpha(), 0xb3);
         assert_eq!(index("aero"), 4);
         assert_eq!(index("whatever"), 0);
+        // no swatch that looks like the theme's own
+        assert!(!accent_choices("dark").contains(&"#f2b631"));
+        assert!(!accent_choices("night").contains(&"#f2b631"));
+        assert!(!accent_choices("aero").contains(&"#3fa3f0"));
+        assert!(accent_choices("aero").contains(&"#f2b631"));
+        assert!(accent_choices("dark").contains(&"#f28c38"), "orange stays: it's not yellow");
+        assert!(!accent_choices("light").contains(&"#f2b631"));
+        assert_eq!(accent_choices("dark")[0], "");
     }
 }

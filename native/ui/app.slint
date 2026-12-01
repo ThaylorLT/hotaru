@@ -6,6 +6,12 @@ import { ScrollView, Palette } from "std-widgets.slint";
 // The colors, set by ui.rs from its themes (Dark, Light, OLED, Night, Aero) and the accent the
 // person picked. The *-bg brushes are where a theme can use gradients (Aero's gloss and sky);
 // in the flat themes they're plain colors.
+export struct Suggestion {
+    emoji: string,
+    name: string,
+    completed: string, // the message with this emoji in place of ":fi"
+}
+
 export global Theme {
     in-out property <bool> dark: true;
     in-out property <color> bg: #1b1b1b;
@@ -360,6 +366,12 @@ component Field inherits Rectangle {
     border-color: input.has-focus ? Theme.accent : Theme.line;
     forward-focus: input;
     public function focus-it() { input.focus(); }
+    // a shortcode suggestion taken: the message with the emoji in it, typing goes on after it
+    public function set-text(s: string) {
+        input.text = s;
+        input.focus();
+        input.set-selection-offsets(999999, 999999);
+    }
     // an emoji from the picker: at the end, and typing goes on after it
     public function add(s: string) {
         input.text = input.text + s;
@@ -1042,6 +1054,10 @@ export component MainWindow inherits Window {
     in property <string> notice;
     callback send-chat(string);
     in-out property <bool> emoji-open;
+    // shortcode suggestions while typing ":fi" (ui.rs fills them in)
+    in property <[Suggestion]> suggestions;
+    in-out property <int> suggestion-index;
+    callback chat-edited(string);
     // the emoji picker's (the same as the website's)
     out property <[string]> emoji: [
         "😀", "😂", "🤣", "😊", "😍", "🥰", "😎", "🤔",
@@ -1181,6 +1197,26 @@ export component MainWindow inherits Window {
     FocusScope {
         visible: root.in-room;
         capture-key-pressed(event) => {
+            // shortcode suggestions showing: the arrows pick, Enter/Tab take it, Esc closes
+            if root.suggestions.length > 0 {
+                if event.text == Key.UpArrow {
+                    root.suggestion-index = mod(root.suggestion-index - 1 + root.suggestions.length, root.suggestions.length);
+                    return accept;
+                }
+                if event.text == Key.DownArrow {
+                    root.suggestion-index = mod(root.suggestion-index + 1, root.suggestions.length);
+                    return accept;
+                }
+                if event.text == Key.Return || event.text == Key.Tab {
+                    chat-field.set-text(root.suggestions[root.suggestion-index].completed);
+                    root.chat-edited(root.suggestions[root.suggestion-index].completed);
+                    return accept;
+                }
+                if event.text == Key.Escape {
+                    root.chat-edited("");
+                    return accept;
+                }
+            }
             if event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt && (event.text == "v" || event.text == "V") {
                 if root.paste-files() {
                     return accept;
@@ -1422,15 +1458,51 @@ export component MainWindow inherits Window {
                                     }
                                 }
                             }
+                            // shortcode suggestions: just above the message box
+                            if root.suggestions.length > 0: Rectangle {
+                                x: 58px;
+                                y: -self.height - 4px;
+                                width: min(280px, parent.width - 64px);
+                                height: root.suggestions.length * 28px + 8px;
+                                background: Theme.popup;
+                                border-width: 1px;
+                                border-color: Theme.line;
+                                border-radius: 4px;
+                                drop-shadow-blur: 8px;
+                                drop-shadow-color: #00000060;
+                                for s[i] in root.suggestions: Rectangle {
+                                    x: 4px;
+                                    y: 4px + i * 28px;
+                                    width: parent.width - 8px;
+                                    height: 28px;
+                                    border-radius: 3px;
+                                    background: i == root.suggestion-index ? Theme.hover : (sta.has-hover ? Theme.panel2 : transparent);
+                                    HorizontalLayout {
+                                        padding-left: 6px;
+                                        spacing: 8px;
+                                        Text { text: s.emoji; font-size: 17px; vertical-alignment: center; width: 22px; }
+                                        Text { text: ":" + s.name + ":"; color: Theme.text; font-size: Theme.font; vertical-alignment: center; }
+                                    }
+                                    sta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            chat-field.set-text(s.completed);
+                                            root.chat-edited(s.completed);
+                                        }
+                                    }
+                                }
+                            }
                             chat-field := Field {
                                 x: 58px;
                                 y: (parent.height - self.height) / 2;
                                 width: parent.width - 64px;
                                 placeholder: "Message";
+                                edited(text) => { root.chat-edited(text); }
                                 accepted(text) => {
                                     if text != "" {
                                         root.send-chat(text);
                                         self.text = "";
+                                        root.chat-edited("");
                                     }
                                 }
                             }
@@ -1602,7 +1674,19 @@ export component MainWindow inherits Window {
                         }
                     }
                 }
-                HorizontalLayout {
+                Check {
+                    text: "Noise suppression";
+                    checked: root.noise-suppression && root.mic-processing;
+                    enabled: root.mic-processing;
+                    toggled => { root.setting("noise-suppression", root.noise-suppression ? 0 : 1); }
+                }
+                Check {
+                    text: "Automatic mic volume";
+                    checked: root.auto-gain && root.mic-processing;
+                    enabled: root.mic-processing;
+                    toggled => { root.setting("auto-gain", root.auto-gain ? 0 : 1); }
+                }
+                if !(root.auto-gain && root.mic-processing): HorizontalLayout {
                     spacing: 4px;
                     Text {
                         text: "Mic volume";
@@ -1656,18 +1740,6 @@ export component MainWindow inherits Window {
                     text: "Join voice to see how loud you are.";
                     color: Theme.dim;
                     font-size: 12px;
-                }
-                Check {
-                    text: "Noise suppression";
-                    checked: root.noise-suppression && root.mic-processing;
-                    enabled: root.mic-processing;
-                    toggled => { root.setting("noise-suppression", root.noise-suppression ? 0 : 1); }
-                }
-                Check {
-                    text: "Automatic mic volume";
-                    checked: root.auto-gain && root.mic-processing;
-                    enabled: root.mic-processing;
-                    toggled => { root.setting("auto-gain", root.auto-gain ? 0 : 1); }
                 }
                 if !root.mic-processing: Text {
                     text: "Noise suppression needs GStreamer's webrtcdsp plugin (gst-plugins-bad), which isn't installed.";

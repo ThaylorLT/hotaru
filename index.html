@@ -189,6 +189,14 @@
   #emojiPop { position: absolute; left: 4px; bottom: calc(100% + 4px); z-index: 40; display: grid; grid-template-columns: repeat(8, 32px); gap: 0;
               padding: 6px; background: var(--popup); border: 1px solid var(--line); border-radius: 4px; box-shadow: 0 4px 14px #0006; }
   #emojiPop[hidden] { display: none; }
+  /* shortcode suggestions while typing ":fi" */
+  #suggestPop { position: absolute; left: 58px; bottom: calc(100% + 4px); z-index: 41; width: min(280px, calc(100% - 64px)); padding: 4px;
+                background: var(--popup); border: 1px solid var(--line); border-radius: 4px; box-shadow: 0 4px 14px #0006; }
+  #suggestPop[hidden] { display: none; }
+  #suggestPop div { display: flex; gap: 8px; align-items: center; height: 28px; padding: 0 6px; border-radius: 3px; cursor: pointer; }
+  #suggestPop div:hover { background: var(--panel2); }
+  #suggestPop div.on { background: var(--hover); }
+  #suggestPop .e { width: 22px; font-size: 17px; }
   #emojiPop button { width: 32px; height: 32px; padding: 0; border: 0; background: none; font-size: 19px; line-height: 1; border-radius: 4px; }
   #emojiPop button:hover { background: var(--hover); }
   #attach .ic, #emojiBtn .ic { width: 16px; height: 16px; }
@@ -313,7 +321,7 @@
     <section id="chat">
       <div id="messages"></div>
       <div id="volPop" hidden><div class="vp-title"></div><div class="vp-row"><button id="vpDown">−</button><span id="vpVal">0%</span><button id="vpUp">+</button><button id="vpReset">Reset</button></div></div>
-      <form id="chatForm"><button type="button" id="attach" class="icon-btn" title="Share files"></button><button type="button" id="emojiBtn" class="icon-btn" title="Emoji"></button><div id="emojiPop" hidden></div><input id="chatInput" placeholder="Message" maxlength="2000" autocomplete="off"><input type="file" id="filePick" multiple hidden></form>
+      <form id="chatForm"><button type="button" id="attach" class="icon-btn" title="Share files"></button><button type="button" id="emojiBtn" class="icon-btn" title="Emoji"></button><div id="emojiPop" hidden></div><div id="suggestPop" hidden></div><input id="chatInput" placeholder="Message" maxlength="2000" autocomplete="off"><input type="file" id="filePick" multiple hidden></form>
     </section>
   </main>
   <footer id="status">
@@ -639,7 +647,11 @@ function fillThemePop() {
     b.onclick = () => setTheme(id, true);
     return b;
   }));
-  pop.querySelector('.tp-accents').replaceChildren(...['', ...ACCENTS].map((hex) => {
+  // no swatch that looks like the theme's own (Dark's yellow and the yellow swatch): the app's rule
+  const rgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+  const own = rgb(THEME_ACCENTS[theme]);
+  const far = (h) => rgb(h).reduce((sum, v, i) => sum + (v - own[i]) ** 2, 0) > 40 * 40;
+  pop.querySelector('.tp-accents').replaceChildren(...['', ...ACCENTS.filter(far)].map((hex) => {
     const b = document.createElement('button');
     b.className = 'sw';
     b.dataset.accent = hex;
@@ -1610,6 +1622,57 @@ $('attach').onclick = () => $('filePick').click();
 // Discord-style shortcodes: :fire: becomes 🔥 when sent (the same list as the app's, native/src/emoji.rs)
 const SHORTCODES = new Map([["smile", "😄"], ["smiley", "😃"], ["grinning", "😀"], ["grin", "😁"], ["joy", "😂"], ["rofl", "🤣"], ["laughing", "😆"], ["sweat_smile", "😅"], ["blush", "😊"], ["slight_smile", "🙂"], ["upside_down", "🙃"], ["wink", "😉"], ["heart_eyes", "😍"], ["smiling_face_with_hearts", "🥰"], ["kissing_heart", "😘"], ["yum", "😋"], ["stuck_out_tongue", "😛"], ["zany_face", "🤪"], ["sunglasses", "😎"], ["nerd", "🤓"], ["thinking", "🤔"], ["hmm", "🤔"], ["shush", "🤫"], ["neutral_face", "😐"], ["expressionless", "😑"], ["no_mouth", "😶"], ["smirk", "😏"], ["unamused", "😒"], ["rolling_eyes", "🙄"], ["grimacing", "😬"], ["relieved", "😌"], ["pensive", "😔"], ["sleepy", "😪"], ["sleeping", "😴"], ["mask", "😷"], ["nauseated_face", "🤢"], ["vomiting", "🤮"], ["hot_face", "🥵"], ["cold_face", "🥶"], ["dizzy_face", "😵"], ["exploding_head", "🤯"], ["cowboy", "🤠"], ["partying_face", "🥳"], ["confused", "😕"], ["worried", "😟"], ["open_mouth", "😮"], ["astonished", "😲"], ["flushed", "😳"], ["pleading_face", "🥺"], ["cry", "😢"], ["sob", "😭"], ["scream", "😱"], ["sweat", "😓"], ["tired_face", "😫"], ["yawning_face", "🥱"], ["triumph", "😤"], ["rage", "😡"], ["angry", "😠"], ["cursing", "🤬"], ["smiling_imp", "😈"], ["skull", "💀"], ["poop", "💩"], ["clown", "🤡"], ["ghost", "👻"], ["alien", "👽"], ["robot", "🤖"], ["melting_face", "🫠"], ["salute", "🫡"], ["eyes", "👀"], ["thumbsup", "👍"], ["+1", "👍"], ["thumbsdown", "👎"], ["-1", "👎"], ["ok_hand", "👌"], ["pinched_fingers", "🤌"], ["v", "✌️"], ["crossed_fingers", "🤞"], ["call_me", "🤙"], ["point_up", "☝️"], ["point_down", "👇"], ["wave", "👋"], ["clap", "👏"], ["raised_hands", "🙌"], ["pray", "🙏"], ["handshake", "🤝"], ["muscle", "💪"], ["facepalm", "🤦"], ["shrug", "🤷"], ["heart", "❤️"], ["orange_heart", "🧡"], ["yellow_heart", "💛"], ["green_heart", "💚"], ["blue_heart", "💙"], ["purple_heart", "💜"], ["black_heart", "🖤"], ["white_heart", "🤍"], ["broken_heart", "💔"], ["sparkling_heart", "💖"], ["fire", "🔥"], ["sparkles", "✨"], ["star", "⭐"], ["star2", "🌟"], ["zap", "⚡"], ["boom", "💥"], ["100", "💯"], ["tada", "🎉"], ["confetti_ball", "🎊"], ["gift", "🎁"], ["trophy", "🏆"], ["crown", "👑"], ["gem", "💎"], ["moneybag", "💰"], ["check", "✅"], ["white_check_mark", "✅"], ["x", "❌"], ["warning", "⚠️"], ["question", "❓"], ["exclamation", "❗"], ["zzz", "💤"], ["speech_balloon", "💬"], ["bulb", "💡"], ["pizza", "🍕"], ["hamburger", "🍔"], ["fries", "🍟"], ["taco", "🌮"], ["popcorn", "🍿"], ["cake", "🍰"], ["cookie", "🍪"], ["beer", "🍺"], ["beers", "🍻"], ["wine_glass", "🍷"], ["coffee", "☕"], ["tea", "🍵"], ["video_game", "🎮"], ["joystick", "🕹️"], ["headphones", "🎧"], ["musical_note", "🎵"], ["tv", "📺"], ["computer", "💻"], ["desktop", "🖥️"], ["phone", "📱"], ["camera", "📷"], ["rocket", "🚀"], ["car", "🚗"], ["airplane", "✈️"], ["sun", "☀️"], ["moon", "🌙"], ["crescent_moon", "🌙"], ["rainbow", "🌈"], ["cloud", "☁️"], ["snowflake", "❄️"], ["umbrella", "☔"], ["frog", "🐸"], ["cat", "🐱"], ["dog", "🐶"], ["fox", "🦊"], ["bear", "🐻"], ["panda", "🐼"], ["monkey", "🐒"], ["see_no_evil", "🙈"], ["bug", "🐛"], ["butterfly", "🦋"], ["firefly", "✨"], ["goat", "🐐"], ["snake", "🐍"], ["turtle", "🐢"], ["penguin", "🐧"], ["unicorn", "🦄"], ["flag_br", "🇧🇷"]]);
 const shortcodes = (text) => text.replace(/:([a-z0-9_+-]+):/gi, (all, name) => SHORTCODES.get(name.toLowerCase()) ?? all);
+
+// while typing ":fi": the shortcodes it could be, closest first (the same rule as the app's)
+function suggest(before) {
+  const m = before.match(/(^|\s):([a-z0-9_+-]{2,})$/i);
+  if (!m) return [];
+  const typed = m[2].toLowerCase();
+  const all = [...SHORTCODES];
+  const starts = all.filter(([n]) => n.startsWith(typed)).sort((x, y) => x[0].length - y[0].length);
+  const contains = all.filter(([n]) => !n.startsWith(typed) && n.includes(typed));
+  const seen = new Set();
+  return [...starts, ...contains].filter(([, e]) => !seen.has(e) && seen.add(e)).slice(0, 6)
+    .map(([name, emoji]) => ({ name, emoji, cut: m[2].length + 1 }));
+}
+let suggestions = [], suggestionAt = 0;
+function showSuggestions() {
+  const input = $('chatInput');
+  suggestions = input.selectionStart === input.selectionEnd ? suggest(input.value.slice(0, input.selectionStart)) : [];
+  suggestionAt = 0;
+  drawSuggestions();
+}
+function drawSuggestions() {
+  $('suggestPop').hidden = !suggestions.length;
+  $('suggestPop').replaceChildren(...suggestions.map((s, i) => {
+    const row = document.createElement('div');
+    row.className = i === suggestionAt ? 'on' : '';
+    const e = Object.assign(document.createElement('span'), { className: 'e', textContent: s.emoji });
+    row.append(e, `:${s.name}:`);
+    row.onmousedown = (ev) => { ev.preventDefault(); takeSuggestion(i); }; // before the box loses focus
+    return row;
+  }));
+}
+function takeSuggestion(i) {
+  const s = suggestions[i], input = $('chatInput');
+  const at = input.selectionStart;
+  input.setRangeText(s.emoji + ' ', at - s.cut, at, 'end');
+  suggestions = [];
+  drawSuggestions();
+  input.focus();
+}
+$('chatInput').addEventListener('input', showSuggestions);
+$('chatInput').addEventListener('blur', () => { suggestions = []; drawSuggestions(); });
+$('chatInput').addEventListener('keydown', (e) => {
+  if (!suggestions.length) return;
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    suggestionAt = (suggestionAt + (e.key === 'ArrowDown' ? 1 : suggestions.length - 1)) % suggestions.length;
+    drawSuggestions();
+  } else if (e.key === 'Enter' || e.key === 'Tab') takeSuggestion(suggestionAt);
+  else if (e.key === 'Escape') { suggestions = []; drawSuggestions(); }
+  else return;
+  e.preventDefault();
+});
 
 // the emoji picker (the same emoji as the app's)
 const EMOJI = ['😀', '😂', '🤣', '😊', '😍', '🥰', '😎', '🤔', '😅', '😭', '😡', '😴', '🤯', '😱', '🥳', '😏',

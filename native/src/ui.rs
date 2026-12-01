@@ -165,6 +165,18 @@ pub fn run_window() -> Result<()> {
             }
         }
     });
+    ui.on_chat_edited({
+        let ui = ui.as_weak();
+        move |text| {
+            let Some(ui) = ui.upgrade() else { return };
+            let list: Vec<Suggestion> = crate::emoji::suggest(&text)
+                .into_iter()
+                .map(|(emoji, name, completed)| Suggestion { emoji: emoji.into(), name: name.into(), completed: completed.into() })
+                .collect();
+            ui.set_suggestion_index(0);
+            ui.set_suggestions(ModelRc::new(VecModel::from(list)));
+        }
+    });
     ui.on_open_settings({
         let view = view.clone();
         move || view.borrow_mut().open_settings()
@@ -952,8 +964,8 @@ impl View {
         ui.set_mics(ModelRc::new(VecModel::from(names)));
         ui.set_theme_index(crate::themes::index(&self.settings.theme) as i32);
         ui.set_accents(ModelRc::new(VecModel::from(crate::themes::swatches(&self.settings.theme))));
-        let accent = crate::themes::ACCENTS.iter().position(|a| *a == self.settings.accent);
-        ui.set_accent_index(accent.map(|i| i as i32 + 1).unwrap_or(0));
+        let choices = crate::themes::accent_choices(&self.settings.theme);
+        ui.set_accent_index(choices.iter().position(|a| *a == self.settings.accent).unwrap_or(0) as i32);
         ui.set_mic_index(index as i32);
         ui.set_noise_suppression(m.noise_suppression);
         ui.set_auto_gain(m.auto_gain);
@@ -970,7 +982,7 @@ impl View {
             if key == "theme" {
                 self.settings.theme = crate::themes::THEMES.get(i).map(|t| t.id).unwrap_or("dark").to_string();
             } else {
-                self.settings.accent = if i == 0 { String::new() } else { crate::themes::ACCENTS.get(i - 1).copied().unwrap_or("").to_string() };
+                self.settings.accent = crate::themes::accent_choices(&self.settings.theme).get(i).copied().unwrap_or("").to_string();
             }
             self.settings.save();
             if let Some(ui) = self.ui.upgrade() {
