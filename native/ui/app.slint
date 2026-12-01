@@ -905,9 +905,14 @@ component ChatRow inherits Rectangle {
                 }
             }
         }
-        if !line.file: Text {
+        // a read-only text box, so words can be selected and copied (Ctrl+C)
+        if !line.file: TextInput {
             text: line.text;
+            read-only: true;
+            single-line: false;
             color: line.sys ? Theme.dim : Theme.text;
+            selection-background-color: Theme.accent.with-alpha(0.4);
+            selection-foreground-color: Theme.text;
             font-italic: line.sys;
             font-size: Theme.font;
             wrap: word-wrap;
