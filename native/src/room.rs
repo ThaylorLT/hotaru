@@ -557,8 +557,13 @@ fn close_peer(app: &Arc<App>, peer: &Arc<Peer>, change: PeerChange) {
     if let Some(share) = app.share.lock().unwrap().as_ref() {
         share.remove_outputs(&peer.key);
     }
-    let _ = peer.pipeline.set_state(gst::State::Null);
-    crate::util::release_bus_watch(&peer.pipeline);
+    // stopping a connection waits for webrtcbin to finish what it's doing: not on the room's loop,
+    // which has the rest of the room (and leaving it) to handle meanwhile
+    let pipeline = peer.pipeline.clone();
+    std::thread::spawn(move || {
+        let _ = pipeline.set_state(gst::State::Null);
+        crate::util::release_bus_watch(&pipeline);
+    });
 }
 
 /// Stop sharing and close every connection.
@@ -904,12 +909,19 @@ fn negotiate(app: &Arc<App>, peer: &Arc<Peer>) {
             let media_ready = peer2.media_waiting.load(Ordering::SeqCst) == 0;
             if nego.generation == generation && media_ready && peer2.signaling_state() == WebRTCSignalingState::Stable {
                 nego.outstanding = true;
+                // let go before webrtcbin sees it: on a connection that's closing, it refuses the
+                // offer right away, on this thread, and `applied` below needs this lock (holding it
+                // here deadlocked webrtcbin's thread, and with it closing the connection)
+                drop(nego);
                 let offer = keep_dtls_role(&peer2, offer);
                 debug(format!("peer {}: sending offer", peer2.id));
                 let (peer3, app3) = (peer2.clone(), app.clone());
                 let applied = gst::Promise::with_change_func(move |reply| {
                     if let Some(e) = promise_error(&reply) {
-                        app3.ui.event(Event::Problem("webrtc", format!("could not apply our offer to {}: {e}", peer3.name())));
+                        // a connection that's closing (they left meanwhile) refuses it: nothing to say
+                        if app3.peer_by_key(&peer3.key).is_some() {
+                            app3.ui.event(Event::Problem("webrtc", format!("could not apply our offer to {}: {e}", peer3.name())));
+                        }
                         let set_aside = {
                             let mut nego = peer3.nego.lock().unwrap();
                             nego.outstanding = false;

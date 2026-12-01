@@ -70,7 +70,7 @@ setInterval(() => {
     ws.alive = false;
     ws.ping();
   }
-}, 30_000);
+}, Number(process.env.PING_MS) || 30_000); // PING_MS: shorter in tests
 
 wss.on('connection', (ws) => {
   let room = null;
