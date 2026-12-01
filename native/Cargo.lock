@@ -2187,7 +2187,7 @@ dependencies = [
 
 [[package]]
 name = "hotaru"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -2205,6 +2205,7 @@ dependencies = [
  "percent-encoding",
  "pipewire",
  "png",
+ "raw-window-handle",
  "rfd",
  "serde_json",
  "sha2",

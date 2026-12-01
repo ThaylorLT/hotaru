@@ -149,7 +149,7 @@ pub const THEMES: [Palette; 5] = [
         id: "aero",
         dark: false,
         bg: "#e4f4fd",
-        panel: "#ffffff99",
+        panel: "#ffffff73",
         popup: "#eef8fe",
         panel2: "#f4fbff",
         hover: "#d6effe",
@@ -168,7 +168,7 @@ pub const THEMES: [Palette; 5] = [
         bad: "#c8382e",
         glossy: true,
         // see-through: the desktop shows through, blurred (titlebar.rs: set_glass)
-        sky: ["#2f9fe0b8", "#bfe8fba8", "#eef9ffa8", "#8fd86ab8"],
+        sky: ["#2f9fe088", "#bfe8fb66", "#eef9ff66", "#8fd86a88"],
         stage_top: "#0f4470e6",
         radius: 4.0,
     },

@@ -1,6 +1,6 @@
 [package]
 name = "hotaru"
-version = "0.6.1"
+version = "0.6.2"
 edition = "2024"
 
 [dependencies]
@@ -36,6 +36,7 @@ pipewire = "0.10"
 # Windows only: listing screens and windows for our own share picker
 [target.'cfg(target_os = "windows")'.dependencies]
 window-vibrancy = "0.8"   # Aero: the blurred glass behind the window (acrylic)
+raw-window-handle = "0.6"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_System_Console",
@@ -43,6 +44,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Graphics_Gdi",
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Controls",
 ] }
 # Windows only: which apps are playing sound (audio sessions are COM, which `windows` makes easy)
 windows = { version = "0.62", features = [
