@@ -57,7 +57,9 @@
     --field: #ffffffeb; --stage: #061a2c; --name: #0a68a6; --name-me: #2d8a2d;
     --ok: #34a853; --warn: #c98a12; --bad: #c8382e;
     --radius: 4px;
-    --window-bg: linear-gradient(180deg, #2f9fe0 0%, #bfe8fb 38%, #eef9ff 62%, #8fd86a 100%) fixed;
+    /* the start screen: a soft meadow; in a room: a clear sky (the same as the app) */
+    --window-bg: linear-gradient(180deg, #a8dcf6 0%, #e6f6ff 38%, #f3fbf2 62%, #c9ecb2 100%) fixed;
+    --room-bg: linear-gradient(180deg, #4fb3ea 0%, #cdeefc 38%, #f4fbff 62%, #ffffff 100%) fixed;
     --btn-bg: var(--gloss-panel2); --btn-hover-bg: var(--gloss-hover);
     --accent-bg: var(--gloss-accent); --accent-hover-bg: var(--gloss-accent-hover);
     --stage-bg: linear-gradient(180deg, #0f4470, #061a2c);
@@ -211,6 +213,7 @@
   #bubbles { display: none; position: fixed; inset: 0; pointer-events: none; z-index: -1; }
   [data-theme="aero"] #bubbles { display: block; }
   [data-theme="aero"] body:has(#join[style*="none"]) #bubbles { display: none; } /* only on the start screen */
+  [data-theme="aero"] body:has(#join[style*="none"]) { background: var(--room-bg); }
   #bubbles i { position: absolute; border-radius: 50%; border: 1px solid #ffffff99;
                background: radial-gradient(circle, #ffffff00 0%, #ffffff10 60%, #ffffff55 100%); }
   #bubbles i::after { content: ''; position: absolute; left: 17%; top: 12%; width: 35%; height: 22%; border-radius: 40%;

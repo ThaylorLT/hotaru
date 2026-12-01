@@ -37,12 +37,18 @@ export global Theme {
     in-out property <color> sky-mid: #bfe8fb;
     in-out property <color> sky-low: #eaf8ff;
     in-out property <color> sky-grass: #8fd86a;
+    // the start screen's own sky (Aero: a soft meadow; in a room, a clear sky)
+    in-out property <color> start-top: #a8dcf6;
+    in-out property <color> start-mid: #e6f6ff;
+    in-out property <color> start-low: #f3fbf2;
+    in-out property <color> start-grass: #c9ecb2;
     in-out property <color> stage-top: #0d3a5c;
     in-out property <length> radius: 2px;
     // a glass button: lighter on top, a shine line across the middle
     pure function gloss(c: color) -> brush {
         return @linear-gradient(180deg, c.mix(#ffffff, 0.55) 0%, c.mix(#ffffff, 0.8) 48%, c 52%, c.mix(#ffffff, 0.88) 100%);
     }
+    out property <brush> start-bg: glossy ? @linear-gradient(180deg, start-top 0%, start-mid 38%, start-low 62%, start-grass 100%) : bg;
     out property <brush> window-bg: glossy ? @linear-gradient(180deg, sky-top 0%, sky-mid 38%, sky-low 62%, sky-grass 100%) : bg;
     out property <brush> button-bg: glossy ? gloss(panel2) : panel2;
     out property <brush> button-hover-bg: glossy ? gloss(hover) : hover;
@@ -392,7 +398,7 @@ component JoinView inherits Rectangle {
     callback room-edited(string);
     callback update-now();
     callback update-later();
-    background: Theme.window-bg;
+    background: Theme.start-bg;
 
     // Aero: soap bubbles floating in the sky
     for b in [

@@ -30,6 +30,8 @@ pub struct Palette {
     /// Aero: glossy buttons, a sky (top, middle, low, grass), a lit stage, rounder corners
     glossy: bool,
     sky: [&'static str; 4],
+    /// the start screen's (top, middle, low, grass)
+    start: [&'static str; 4],
     stage_top: &'static str,
     radius: f32,
 }
@@ -66,6 +68,7 @@ pub const THEMES: [Palette; 5] = [
         bad: "#d0533f",
         glossy: false,
         sky: FLAT,
+        start: FLAT,
         stage_top: "#111111",
         radius: 2.0,
     },
@@ -92,6 +95,7 @@ pub const THEMES: [Palette; 5] = [
         bad: "#c0412d",
         glossy: false,
         sky: FLAT,
+        start: FLAT,
         stage_top: "#d8d8d8",
         radius: 2.0,
     },
@@ -119,6 +123,7 @@ pub const THEMES: [Palette; 5] = [
         bad: "#d0533f",
         glossy: false,
         sky: FLAT,
+        start: FLAT,
         stage_top: "#000000",
         radius: 2.0,
     },
@@ -146,6 +151,7 @@ pub const THEMES: [Palette; 5] = [
         bad: "#e0604a",
         glossy: false,
         sky: FLAT,
+        start: FLAT,
         stage_top: "#070b12",
         radius: 2.0,
     },
@@ -173,7 +179,9 @@ pub const THEMES: [Palette; 5] = [
         bad: "#c8382e",
         glossy: true,
         // Linux: see-through, the compositor shows the desktop through it (Hyprland blurs it)
-        sky: if GLASS { ["#2f9fe088", "#bfe8fb66", "#eef9ff66", "#8fd86a88"] } else { ["#2f9fe0", "#bfe8fb", "#eef9ff", "#8fd86a"] },
+        // in a room: a clear sky; the start screen: a soft meadow
+        sky: if GLASS { ["#4fb3ea88", "#cdeefc66", "#f4fbff66", "#ffffff66"] } else { ["#4fb3ea", "#cdeefc", "#f4fbff", "#ffffff"] },
+        start: if GLASS { ["#a8dcf688", "#e6f6ff66", "#f3fbf266", "#c9ecb288"] } else { ["#a8dcf6", "#e6f6ff", "#f3fbf2", "#c9ecb2"] },
         stage_top: if GLASS { "#0f4470e6" } else { "#0f4470" },
         radius: 4.0,
     },
@@ -218,6 +226,10 @@ pub fn apply(ui: &MainWindow, theme: &str, accent: &str) {
     t.set_sky_mid(color(p.sky[1]));
     t.set_sky_low(color(p.sky[2]));
     t.set_sky_grass(color(p.sky[3]));
+    t.set_start_top(color(p.start[0]));
+    t.set_start_mid(color(p.start[1]));
+    t.set_start_low(color(p.start[2]));
+    t.set_start_grass(color(p.start[3]));
     t.set_stage_top(color(p.stage_top));
     t.set_radius(p.radius);
     let (accent, hover, on) = accent_colors(if ACCENTS.contains(&accent) { accent } else { p.accent });
