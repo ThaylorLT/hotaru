@@ -36,6 +36,11 @@ pub struct Palette {
 
 const FLAT: [&str; 4] = ["#000000"; 4];
 
+/// Aero's see-through window: on Linux, where the compositor shows (and blurs) what's behind.
+/// Windows fills a window's see-through parts in black unless it's drawn quite differently, so
+/// there Aero stays solid.
+const GLASS: bool = cfg!(target_os = "linux");
+
 /// In the settings menu's order.
 pub const THEMES: [Palette; 5] = [
     Palette {
@@ -149,7 +154,7 @@ pub const THEMES: [Palette; 5] = [
         id: "aero",
         dark: false,
         bg: "#e4f4fd",
-        panel: "#ffffff73",
+        panel: if GLASS { "#ffffff73" } else { "#ffffffb3" },
         popup: "#eef8fe",
         panel2: "#f4fbff",
         hover: "#d6effe",
@@ -160,16 +165,16 @@ pub const THEMES: [Palette; 5] = [
         danger: "#c8382e",
         danger_hover: "#c8382e1f",
         field: "#ffffffeb",
-        stage: "#061a2cf2",
+        stage: if GLASS { "#061a2cf2" } else { "#061a2c" },
         name: "#0a68a6",
         name_me: "#2d8a2d",
         ok: "#34a853",
         warn: "#c98a12",
         bad: "#c8382e",
         glossy: true,
-        // see-through: the desktop shows through, blurred (titlebar.rs: set_glass)
-        sky: ["#2f9fe088", "#bfe8fb66", "#eef9ff66", "#8fd86a88"],
-        stage_top: "#0f4470e6",
+        // Linux: see-through, the compositor shows the desktop through it (Hyprland blurs it)
+        sky: if GLASS { ["#2f9fe088", "#bfe8fb66", "#eef9ff66", "#8fd86a88"] } else { ["#2f9fe0", "#bfe8fb", "#eef9ff", "#8fd86a"] },
+        stage_top: if GLASS { "#0f4470e6" } else { "#0f4470" },
         radius: 4.0,
     },
 ];
@@ -220,12 +225,6 @@ pub fn apply(ui: &MainWindow, theme: &str, accent: &str) {
     t.set_accent_hover(hover);
     t.set_on_accent(on);
     ui.invoke_theme_changed();
-    crate::titlebar::set_glass(ui, p.glossy);
-}
-
-/// After the window opened (the glass needs the window to exist).
-pub fn apply_glass(ui: &MainWindow, theme: &str) {
-    crate::titlebar::set_glass(ui, THEMES[index(theme)].glossy);
 }
 
 /// An accent, the same a bit lighter (hovered), and the text that reads on it.

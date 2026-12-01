@@ -213,16 +213,6 @@ pub fn run_window() -> Result<()> {
         move || view.borrow_mut().paste_files()
     });
 
-    // the glass behind Aero needs the window to exist: once it's open
-    slint::Timer::single_shot(Duration::from_millis(50), {
-        let (ui, view) = (ui.as_weak(), view.clone());
-        move || {
-            if let Some(ui) = ui.upgrade() {
-                crate::themes::apply_glass(&ui, &view.borrow().settings.theme);
-            }
-        }
-    });
-
     ui.run()?;
     // the room gets a moment to say goodbye (close connections, stop sharing)
     runtime.shutdown_timeout(Duration::from_millis(500));
