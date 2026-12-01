@@ -62,14 +62,14 @@ pub fn selftest() -> anyhow::Result<()> {
         "rtpbin", "rtpfunnel", "rtph264pay", "rtpopuspay", "rtph264depay", "rtpvp8depay", "rtpopusdepay",
         // sending
         "appsrc", "appsink", "queue", "capsfilter", "h264parse", "opusenc", "audiomixer", "audiotestsrc",
-        "videotestsrc", "audioconvert", "audioresample", "videoconvert", "x264enc",
+        "videotestsrc", "audioconvert", "audioresample", "videoconvert", "videoscale", "x264enc",
         // receiving
         "decodebin", "typefind", "opusdec", "vp8dec", "avdec_h264", "volume", "level", "autoaudiosink",
     ];
     #[cfg(target_os = "windows")]
     const PLATFORM: &[&str] = &["d3d11screencapturesrc", "d3d11convert", "d3d11download", "wasapi2src", "wasapi2sink"];
     #[cfg(not(target_os = "windows"))]
-    const PLATFORM: &[&str] = &["pipewiresrc", "glupload", "glcolorconvert", "pulsesink"];
+    const PLATFORM: &[&str] = &["pipewiresrc", "glupload", "glcolorconvert", "glcolorscale", "pulsesink"];
     // GPU encoders only show up when that GPU is there: listed, not required
     const GPU: &[&str] = &["nvd3d11h264enc", "nvautogpuh264enc", "nvh264enc", "qsvh264enc", "amfh264enc", "mfh264enc"];
 
@@ -78,6 +78,7 @@ pub fn selftest() -> anyhow::Result<()> {
     let gpu: Vec<&str> = GPU.iter().copied().filter(|e| gst::ElementFactory::find(e).is_some()).collect();
     println!("{}", gst::version_string());
     println!("GPU encoders here: {}", if gpu.is_empty() { "none (x264 on the CPU)".to_string() } else { gpu.join(", ") });
+    println!("noise suppression (webrtcdsp): {}", if crate::voice::processing_available() { "yes" } else { "no" });
     if missing.is_empty() {
         println!("selftest ok: all {} elements found", NEEDED.len() + PLATFORM.len());
         Ok(())

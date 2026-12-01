@@ -135,6 +135,94 @@ component Btn inherits Rectangle {
     }
 }
 
+// one of a few choices, as a row of buttons (the settings menu)
+component Segments inherits HorizontalLayout {
+    in property <[string]> options;
+    in property <int> selected;
+    callback chosen(int);
+    spacing: 4px;
+    for o[i] in root.options: Rectangle {
+        height: 26px;
+        width: (root.width - root.spacing * (root.options.length - 1)) / max(1, root.options.length); // all the same
+        border-width: 1px;
+        border-radius: 2px;
+        border-color: i == root.selected ? Theme.accent : Theme.line;
+        background: i == root.selected ? Theme.accent : (ta.has-hover ? Theme.hover : Theme.panel2);
+        Text {
+            text: o;
+            color: i == root.selected ? Theme.on-accent : Theme.text;
+            font-size: Theme.font;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.chosen(i); }
+        }
+    }
+}
+
+// a setting that's on or off
+component Check inherits Rectangle {
+    in property <string> text;
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled();
+    height: 24px;
+    opacity: enabled ? 1 : 0.5;
+    HorizontalLayout {
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 14px;
+                height: 14px;
+                border-width: 1px;
+                border-radius: 2px;
+                border-color: root.checked ? Theme.accent : Theme.dim;
+                background: root.checked ? Theme.accent : transparent;
+                if root.checked: Rectangle {
+                    width: 6px;
+                    height: 6px;
+                    border-radius: 1px;
+                    background: Theme.on-accent;
+                }
+            }
+        }
+        Text { text: root.text; color: Theme.text; font-size: Theme.font; vertical-alignment: center; }
+    }
+    TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
+}
+
+// a row in a list to pick one from (the settings menu's microphones)
+component PickRow inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    callback clicked();
+    height: 26px;
+    border-radius: 2px;
+    background: selected ? Theme.accent : (ta.has-hover ? Theme.hover : transparent);
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        Text {
+            text: root.text;
+            color: root.selected ? Theme.on-accent : Theme.text;
+            font-size: Theme.font;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 component IconBtn inherits Rectangle {
     in property <image> icon;
     in property <length> size: 14px;
@@ -252,6 +340,7 @@ component JoinView inherits Rectangle {
     in property <bool> update-busy;
     callback join();
     callback toggle-theme();
+    callback open-settings();
     callback room-edited(string);
     callback update-now();
     callback update-later();
@@ -286,6 +375,13 @@ component JoinView inherits Rectangle {
                                 font-size: Theme.font;
                                 vertical-alignment: center;
                                 horizontal-stretch: 1;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                IconBtn {
+                                    icon: @image-url("icons/settings.svg");
+                                    clicked => { root.open-settings(); }
+                                }
                             }
                             VerticalLayout {
                                 alignment: center;
@@ -870,6 +966,18 @@ export component MainWindow inherits Window {
     callback enter-fullscreen(string);
     callback exit-fullscreen();
 
+    // the settings menu: microphone and stream
+    in-out property <bool> settings-open;
+    in property <[string]> mics; // the first: "System default"
+    in property <int> mic-index;
+    in property <bool> mic-processing; // GStreamer can clean up the microphone (webrtcdsp)
+    in property <bool> noise-suppression;
+    in property <bool> auto-gain;
+    in property <int> resolution-index; // as captured, 1440p, 1080p, 720p
+    in property <int> fps-index; // 60, 30
+    callback open-settings();
+    callback setting(string, int); // "mic", "noise-suppression", "auto-gain", "resolution", "fps"
+
     // which app's sound goes with the share (when the picker couldn't tell)
     in property <bool> asking-audio;
     in property <[string]> audio-apps;
@@ -941,6 +1049,7 @@ export component MainWindow inherits Window {
         update-later => { root.update-version = ""; }
         room-edited(text) => { root.room-edited(text); }
         join => { root.join(root.name-input, root.room-input); }
+        open-settings => { root.open-settings(); }
         toggle-theme => {
             root.toggle-theme();
             Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light;
@@ -1213,6 +1322,13 @@ export component MainWindow inherits Window {
                     VerticalLayout {
                         alignment: center;
                         IconBtn {
+                            icon: @image-url("icons/settings.svg");
+                            clicked => { root.open-settings(); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        IconBtn {
                             icon: Theme.dark ? @image-url("icons/sun.svg") : @image-url("icons/moon.svg");
                             clicked => {
                                 root.toggle-theme();
@@ -1283,6 +1399,97 @@ export component MainWindow inherits Window {
                         text: "Cancel";
                         width: 90px;
                         clicked => { root.source-chosen(-1); }
+                    }
+                }
+            }
+        }
+    }
+
+    // the settings menu, over everything
+    if settings-open: Rectangle {
+        background: #0008;
+        TouchArea { clicked => { root.settings-open = false; } } // outside it: close
+        Rectangle {
+            width: min(400px, root.width - 40px);
+            height: min(settings-box.preferred-height, root.height - 60px);
+            background: Theme.panel;
+            border-width: 1px;
+            border-color: Theme.line;
+            TouchArea { } // clicks inside don't close it
+            settings-box := VerticalLayout {
+                padding: 14px;
+                spacing: 6px;
+                Text { text: "Settings"; color: Theme.text; font-weight: 600; font-size: Theme.font + 2px; }
+                Rectangle { height: 4px; }
+                Text { text: "MICROPHONE"; color: Theme.dim; font-size: 11px; font-weight: 600; letter-spacing: 0.5px; }
+                Rectangle {
+                    height: max(30px, min(mic-list.preferred-height + 4px, 140px));
+                    border-width: 1px;
+                    border-color: Theme.line;
+                    background: Theme.bg;
+                    ScrollView {
+                        mic-list := VerticalLayout {
+                            padding: 1px;
+                            alignment: start;
+                            for m[i] in root.mics: PickRow {
+                                text: m;
+                                selected: i == root.mic-index;
+                                clicked => { root.setting("mic", i); }
+                            }
+                        }
+                    }
+                }
+                Check {
+                    text: "Noise suppression";
+                    checked: root.noise-suppression && root.mic-processing;
+                    enabled: root.mic-processing;
+                    toggled => { root.setting("noise-suppression", root.noise-suppression ? 0 : 1); }
+                }
+                Check {
+                    text: "Automatic mic volume";
+                    checked: root.auto-gain && root.mic-processing;
+                    enabled: root.mic-processing;
+                    toggled => { root.setting("auto-gain", root.auto-gain ? 0 : 1); }
+                }
+                if !root.mic-processing: Text {
+                    text: "Noise suppression needs GStreamer's webrtcdsp plugin (gst-plugins-bad), which isn't installed.";
+                    color: Theme.dim;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: "Changes apply right away, also while you're in voice. Echo cancellation isn't there yet: use headphones.";
+                    color: Theme.dim;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+                Rectangle { height: 8px; }
+                Text { text: "STREAM"; color: Theme.dim; font-size: 11px; font-weight: 600; letter-spacing: 0.5px; }
+                Text { text: "Resolution"; color: Theme.text; font-size: Theme.font; }
+                Segments {
+                    options: ["Original", "1440p", "1080p", "720p"];
+                    selected: root.resolution-index;
+                    chosen(i) => { root.setting("resolution", i); }
+                }
+                Text { text: "Frame rate"; color: Theme.text; font-size: Theme.font; }
+                Segments {
+                    options: ["60 fps", "30 fps"];
+                    selected: root.fps-index;
+                    chosen(i) => { root.setting("fps", i); }
+                }
+                Text {
+                    text: "Lower settings use less upload, for friends on slower connections. They apply the next time you share or switch.";
+                    color: Theme.dim;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+                Rectangle { height: 4px; }
+                HorizontalLayout {
+                    alignment: end;
+                    Btn {
+                        text: "Done";
+                        width: 90px;
+                        clicked => { root.settings-open = false; }
                     }
                 }
             }

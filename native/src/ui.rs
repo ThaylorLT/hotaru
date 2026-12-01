@@ -21,8 +21,8 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::crypto::Room;
-use crate::events::{ChatMsg, Command, Event, FileInfo, FileState, Frame, Frontend, ME, PeerChange, SHARE_CANCELLED, VoiceState, hhmm};
-use crate::room::{DEFAULT_BITRATE_KBPS, Options, run, truncate};
+use crate::events::{ChatMsg, Command, Event, FileInfo, FileState, Frame, Frontend, ME, MediaSettings, PeerChange, SHARE_CANCELLED, VoiceState, hhmm};
+use crate::room::{Options, run, truncate};
 
 slint::include_modules!();
 
@@ -78,7 +78,7 @@ pub fn run_window() -> Result<()> {
             let (commands, rx) = mpsc::unbounded_channel();
             view.borrow_mut().commands = Some(commands);
             let frontend = Arc::new(Window::default());
-            let opts = Options { link, name, bitrate_kbps: DEFAULT_BITRATE_KBPS };
+            let opts = Options { link, name, bitrate_kbps: None, media: view.borrow().settings.media.clone() };
             handle.spawn(async move {
                 let result = run(opts, frontend.clone(), rx).await;
                 if let Err(e) = result {
@@ -175,6 +175,14 @@ pub fn run_window() -> Result<()> {
             v.settings.dark = dark;
             v.settings.save();
         }
+    });
+    ui.on_open_settings({
+        let view = view.clone();
+        move || view.borrow_mut().open_settings()
+    });
+    ui.on_setting({
+        let view = view.clone();
+        move |key, value| view.borrow_mut().change_setting(&key, value)
     });
     ui.on_focus_changed(|| {});
     ui.on_set_volume({
@@ -354,6 +362,8 @@ struct View {
     fullscreen_id: Option<String>,
     /// saving waits until the volume slider stops moving
     save_timer: slint::Timer,
+    /// the settings menu's list of microphones (its first row, "System default", is "")
+    mics: Vec<String>,
 }
 
 impl View {
@@ -381,6 +391,7 @@ impl View {
             clipboard: None,
             fullscreen_id: None,
             save_timer: slint::Timer::default(),
+            mics: Vec::new(),
         };
         ui.set_members(ModelRc::from(view.members.clone()));
         ui.set_tiles(ModelRc::from(view.tiles.clone()));
@@ -864,6 +875,82 @@ fn voice_gain(percent: i32) -> f64 {
 }
 
 impl View {
+    /// The settings menu: shown at once with what's known, the microphones filled in when listed
+    /// (asking the system can take a moment).
+    fn open_settings(&mut self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        ui.set_mic_processing(crate::voice::processing_available());
+        self.show_settings(&ui);
+        ui.set_settings_open(true);
+        std::thread::spawn(|| {
+            let mics = crate::voice::microphones();
+            let _ = slint::invoke_from_event_loop(move || {
+                VIEW.with(|v| {
+                    if let Some(view) = v.borrow().as_ref() {
+                        let mut view = view.borrow_mut();
+                        view.mics = mics;
+                        if let Some(ui) = view.ui.upgrade() {
+                            view.show_settings(&ui);
+                        }
+                    }
+                })
+            });
+        });
+    }
+
+    fn show_settings(&self, ui: &MainWindow) {
+        let m = &self.settings.media;
+        let mut names = vec!["System default".to_string()];
+        names.extend(self.mics.iter().cloned());
+        let mut index = 0;
+        if !m.mic.is_empty() {
+            index = match self.mics.iter().position(|n| *n == m.mic) {
+                Some(i) => i + 1,
+                None => {
+                    names.push(format!("{} (not connected)", m.mic));
+                    names.len() - 1
+                }
+            };
+        }
+        let names: Vec<SharedString> = names.into_iter().map(Into::into).collect();
+        ui.set_mics(ModelRc::new(VecModel::from(names)));
+        ui.set_mic_index(index as i32);
+        ui.set_noise_suppression(m.noise_suppression);
+        ui.set_auto_gain(m.auto_gain);
+        ui.set_resolution_index(RESOLUTIONS.iter().position(|h| *h == m.max_height).unwrap_or(0) as i32);
+        ui.set_fps_index(FRAME_RATES.iter().position(|f| *f == m.fps).unwrap_or(0) as i32);
+    }
+
+    /// One choice in the settings menu: saved, and the room told (a microphone in use switches
+    /// at once).
+    fn change_setting(&mut self, key: &str, value: i32) {
+        let mut m = self.settings.media.clone();
+        match key {
+            "mic" => {
+                let i = value.max(0) as usize;
+                if i == 0 {
+                    m.mic.clear();
+                } else if let Some(name) = self.mics.get(i - 1) {
+                    m.mic = name.clone();
+                } // else: the saved one that isn't connected, kept
+            }
+            "noise-suppression" => m.noise_suppression = value != 0,
+            "auto-gain" => m.auto_gain = value != 0,
+            "resolution" => m.max_height = RESOLUTIONS.get(value.max(0) as usize).copied().unwrap_or(0),
+            "fps" => m.fps = FRAME_RATES.get(value.max(0) as usize).copied().unwrap_or(60),
+            _ => return,
+        }
+        if m == self.settings.media {
+            return;
+        }
+        self.settings.media = m.clone();
+        self.settings.save();
+        self.command(Command::Settings(m));
+        if let Some(ui) = self.ui.upgrade() {
+            self.show_settings(&ui);
+        }
+    }
+
     /// Ctrl+V in the room: files copied in a file manager, or a copied picture (a screenshot), are
     /// shared like files. Anything else (text) is left to the chat box: returns false.
     fn paste_files(&mut self) -> bool {
@@ -918,7 +1005,12 @@ impl View {
             let (state, action, failed) = match (e.own_file, self.files.get(&e.id)) {
                 (true, _) => ("you shared this".to_string(), "", false),
                 (false, None | Some(FileState::Cancelled)) => (String::new(), "Download", false),
-                (false, Some(FileState::Downloading(p))) => (format!("downloading… {p}%"), "Cancel", false),
+                (false, Some(FileState::Downloading { percent, speed })) => {
+                    let left = f.size - f.size * (*percent as u64) / 100;
+                    let rate = crate::files::speed_and_eta(*speed, left);
+                    let rate = if rate.is_empty() { rate } else { format!(" · {rate}") };
+                    (format!("downloading… {percent}%{rate}"), "Cancel", false)
+                }
                 (false, Some(FileState::Done(_))) => ("saved to Downloads".to_string(), "Show", false),
                 (false, Some(FileState::Failed(why))) => (format!("failed: {why}"), "Retry", true),
             };
@@ -969,6 +1061,10 @@ fn now_ms() -> i64 {
 // settings: ~/.config/hotaru/settings.json (Windows: %APPDATA%\hotaru\settings.json; a
 // portable copy: settings.json next to hotaru.exe)
 
+/// The settings menu's stream choices, in its order (0: as captured).
+const RESOLUTIONS: [u32; 4] = [0, 1440, 1080, 720];
+const FRAME_RATES: [u32; 2] = [60, 30];
+
 struct Settings {
     name: String,
     dark: bool,
@@ -977,6 +1073,8 @@ struct Settings {
     volumes: HashMap<String, (f64, bool)>,
     /// how loud someone's voice plays, by their name: percent change (-100 to +200)
     voice_volumes: HashMap<String, i32>,
+    /// the settings menu: microphone and stream
+    media: MediaSettings,
 }
 
 impl Settings {
@@ -1029,6 +1127,17 @@ impl Settings {
                 .as_object()
                 .map(|m| m.iter().filter_map(|(name, v)| Some((name.clone(), (v.as_i64()? as i32).clamp(-100, 200)))).collect())
                 .unwrap_or_default(),
+            media: {
+                let d = MediaSettings::default();
+                let m = &saved["media"];
+                MediaSettings {
+                    mic: m["mic"].as_str().unwrap_or("").to_string(),
+                    noise_suppression: m["noiseSuppression"].as_bool().unwrap_or(d.noise_suppression),
+                    auto_gain: m["autoGain"].as_bool().unwrap_or(d.auto_gain),
+                    max_height: m["maxHeight"].as_u64().map(|h| h as u32).filter(|h| RESOLUTIONS.contains(h)).unwrap_or(d.max_height),
+                    fps: m["fps"].as_u64().map(|f| f as u32).filter(|f| FRAME_RATES.contains(f)).unwrap_or(d.fps),
+                }
+            },
         }
     }
 
@@ -1043,6 +1152,13 @@ impl Settings {
             "lastRoom": self.last_link,
             "volumes": volumes,
             "voiceVolumes": self.voice_volumes,
+            "media": {
+                "mic": self.media.mic,
+                "noiseSuppression": self.media.noise_suppression,
+                "autoGain": self.media.auto_gain,
+                "maxHeight": self.media.max_height,
+                "fps": self.media.fps,
+            },
         });
         let _ = std::fs::write(path, serde_json::to_string_pretty(&body).unwrap_or_default());
     }

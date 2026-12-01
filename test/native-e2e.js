@@ -268,6 +268,15 @@ function startNative(link, name) {
     }
     const startedAfter = (await sys(a)).filter((t) => t.includes('Nativo started sharing')).length;
     check('browsers: a switch is no new "started sharing"', startedAfter === startedBefore, `${startedBefore} → ${startedAfter}`);
+    // the stream settings (settings menu; /set in the terminal): smaller and fewer frames, from the next switch
+    native.say('/set height 360');
+    native.say('/set fps 30');
+    native.say('/switch');
+    check('native: shares at the chosen size and frame rate', await until(() => native.has(/^\[media\] now sharing: .*640×360, up to 30 fps/)), native.lines.filter((l) => l.startsWith('[media]')).join('\n'));
+    const small = await until(async () => { const v = await nativeVideo(a); return v && v.h === 360 ? v : null; }, 20000);
+    check('browser: gets the smaller picture (640x360)', !!small, JSON.stringify(await nativeVideo(a)));
+    native.say('/set height 0');
+    native.say('/set fps 60');
     // someone leaves while native shares: the others keep playing
     await c.close();
     check('native: "Kailan left" while sharing', await until(() => native.has(/^\[peer\] Kailan left/)), native.lines.join('\n'));
@@ -318,6 +327,11 @@ function startNative(link, name) {
       check('browser: the app\'s muted voice is silent', !!(await until(async () => (await nativeVoice(a)).level < 0.001, 8000)), JSON.stringify(await nativeVoice(a)));
       native.say('/unmute');
       check('browser: unmuted, sound again', !!(await until(async () => { const v = await nativeVoice(a); return !v.state?.muted && v.level > 0.01; })), JSON.stringify(await nativeVoice(a)) + '\n' + native.lines.filter((l) => l.startsWith('[voice]')).join('\n'));
+      // another microphone (here: the same fake one, noise suppression off): switched while in voice
+      native.say('/set noise off');
+      check('native: switches the microphone while in voice', await until(() => native.has(/^\[voice\] microphone switched$/)), native.lines.filter((l) => l.startsWith('[voice]')).join('\n'));
+      const bytesBefore = (await nativeVoice(a)).bytes;
+      check('browser: still hears the app after the switch', !!(await until(async () => { const v = await nativeVoice(a); return v.level > 0.01 && v.bytes > bytesBefore + 2000; })), JSON.stringify(await nativeVoice(a)));
       native.say('/deaf');
       check('browser: sees the app deafened', !!(await until(async () => (await nativeVoice(a)).state?.deaf)));
       native.say('/undeaf');

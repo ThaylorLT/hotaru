@@ -1257,7 +1257,7 @@ function fileCard(m) {
   };
   if (m.file.from === cid) sub.textContent = `${size} · you shared this`;
   else if (!st) { sub.textContent = size; action('Download', true, () => getFile(m.id)); }
-  else if (st.kind === 'downloading') { sub.textContent = `${size} · downloading… ${st.pct}%`; action('Cancel', false, () => cancelFile(m.id)); }
+  else if (st.kind === 'downloading') { sub.textContent = `${size} · downloading… ${st.pct}%${st.rate ? ` · ${st.rate}` : ''}`; action('Cancel', false, () => cancelFile(m.id)); }
   else if (st.kind === 'done') { sub.textContent = `${size} · downloaded`; action('Save again', false, () => saveUrl(st.url, m.file.name)); }
   else { sub.textContent = `${size} · failed: ${st.why}`; sub.classList.add('bad'); action('Retry', false, () => getFile(m.id)); }
   return card;
@@ -1288,7 +1288,8 @@ function getFile(id) {
   const peer = [...peers.values()].find((p) => p.cid === m.file.from && p.dc?.readyState === 'open');
   if (!peer) return setFileState(id, { kind: 'failed', why: `${m.name} isn't in the room anymore` });
   const tid = hex(crypto.getRandomValues(new Uint8Array(16)));
-  downloads.set(tid, { id, from: m.file.from, size: m.file.size, got: 0, parts: [], name: m.file.name, pct: 0, last: Date.now() });
+  downloads.set(tid, { id, from: m.file.from, size: m.file.size, got: 0, parts: [], name: m.file.name, pct: 0, last: Date.now(),
+    speed: 0, rateFrom: [Date.now(), 0], shownAt: 0 });
   setFileState(id, { kind: 'downloading', pct: 0 });
   if (m.file.size === 0) return finishDownload(tid);
   dcSend(peer, { type: 'file-get', id, tid });
@@ -1336,7 +1337,28 @@ function onFileData(buf) {
   d.last = Date.now();
   if (d.got >= d.size) return finishDownload(tid);
   const pct = Math.floor((d.got * 100) / d.size);
-  if (pct !== d.pct) { d.pct = pct; setFileState(d.id, { kind: 'downloading', pct }); }
+  // how fast: measured once a second, smoothed with the last measurement
+  let faster = false;
+  const elapsed = (d.last - d.rateFrom[0]) / 1000;
+  if (elapsed >= 1) {
+    const now = (d.got - d.rateFrom[1]) / elapsed;
+    d.speed = d.speed ? (d.speed + now) / 2 : now;
+    d.rateFrom = [d.last, d.got];
+    faster = true;
+  }
+  if ((pct !== d.pct || faster) && d.last - d.shownAt >= 250) {
+    d.pct = pct;
+    d.shownAt = d.last;
+    setFileState(d.id, { kind: 'downloading', pct, rate: speedAndEta(d.speed, d.size - d.got) });
+  }
+}
+
+// "3.4 MB/s, 12 s left" (empty until the speed is known); same as the app's
+function speedAndEta(speed, left) {
+  if (!speed) return '';
+  const secs = Math.floor(left / speed);
+  const eta = secs < 60 ? `${secs} s left` : secs < 3600 ? `${Math.ceil(secs / 60)} min left` : `${Math.floor(secs / 3600)} h ${Math.floor((secs % 3600) / 60)} min left`;
+  return `${humanSize(Math.floor(speed))}/s, ${eta}`;
 }
 
 // a download whose sharer left, or that stopped coming, fails instead of hanging

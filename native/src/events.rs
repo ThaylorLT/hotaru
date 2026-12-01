@@ -39,8 +39,8 @@ pub const ME: &str = "me";
 /// How a download of a shared file is going (by the file's message id).
 #[derive(Clone, Debug, PartialEq)]
 pub enum FileState {
-    /// 0–100
-    Downloading(u8),
+    /// 0–100, and how fast it comes (bytes a second; 0 until known)
+    Downloading { percent: u8, speed: u64 },
     /// saved here
     Done(std::path::PathBuf),
     Failed(String),
@@ -165,6 +165,45 @@ pub enum Command {
     Leave,
     /// someone's sound: volume 0.0–1.0, muted
     Volume { id: String, volume: f64, muted: bool },
+    /// the microphone and stream settings changed (a running mic switches at once; the stream
+    /// settings apply to the next share or switch)
+    Settings(MediaSettings),
+}
+
+/// The settings menu's audio and stream choices.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MediaSettings {
+    /// the microphone, by its name; empty: the system's default
+    pub mic: String,
+    pub noise_suppression: bool,
+    /// keep the microphone's volume even (quiet voices louder, loud ones softer)
+    pub auto_gain: bool,
+    /// the stream's height at most (scaled down, never up); 0: as captured
+    pub max_height: u32,
+    pub fps: u32,
+}
+
+impl Default for MediaSettings {
+    fn default() -> Self {
+        MediaSettings { mic: String::new(), noise_suppression: true, auto_gain: true, max_height: 0, fps: 60 }
+    }
+}
+
+impl MediaSettings {
+    pub fn voice_changed(&self, other: &MediaSettings) -> bool {
+        (&self.mic, self.noise_suppression, self.auto_gain) != (&other.mic, other.noise_suppression, other.auto_gain)
+    }
+
+    /// The stream's bitrate for these settings: what the picture needs (screen content at 60 fps:
+    /// 12 Mbps for 1440p and up, less for smaller pictures and fewer frames).
+    pub fn bitrate_kbps(&self) -> u32 {
+        let full = match self.max_height {
+            1..=720 => 5_000,
+            721..=1080 => 8_000,
+            _ => 12_000,
+        };
+        if self.fps < 60 { full * 6 / 10 } else { full }
+    }
 }
 
 pub fn hhmm(ts_ms: i64) -> String {
@@ -266,7 +305,7 @@ impl Frontend for Terminal {
             }
             Event::Hearing { name } => println!("[voice] hearing {name}"),
             Event::File { id, state } => match state {
-                FileState::Downloading(_) => {}
+                FileState::Downloading { .. } => {}
                 FileState::Done(path) => println!("[file] {id}: saved to {}", path.display()),
                 FileState::Failed(why) => println!("[file] {id}: failed: {why}"),
                 FileState::Cancelled => println!("[file] {id}: cancelled"),

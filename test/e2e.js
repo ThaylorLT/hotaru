@@ -189,6 +189,8 @@ const tiles = (p) => p.$$eval('.tile', (els) => els.map((t) => {
       check('files: chat kept working during the transfer', (await msgs(a)).some((m) => m.text?.includes('baixando')));
       const after = await b.evaluate(() => [...document.querySelectorAll('.filecard')].pop().querySelector('.fsub').textContent);
       check('files: card says downloaded', after.includes('downloaded'), after);
+      const rates = await b.evaluate(() => [speedAndEta(0, 5), speedAndEta(2e6, 3e7), speedAndEta(1e6, 3e8), speedAndEta(1e6, 4e9)]);
+      check('files: download speed and time left read right', JSON.stringify(rates) === JSON.stringify(['', '2.0 MB/s, 15 s left', '1.0 MB/s, 5 min left', '1.0 MB/s, 1 h 6 min left']), JSON.stringify(rates));
       const refused = await b.evaluate(async () => {
         const m = { id: 'gone-1', ts: Date.now(), name: 'Lucas', text: 'x', file: { name: 'old.txt', size: 5, from: [...peers.values()][0].cid } };
         addChat(m);

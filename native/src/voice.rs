@@ -1,6 +1,7 @@
 //! Voice (PROTOCOL.md: Voice): our microphone while we're in voice, and how loud voices are.
 //!
-//! One pipeline for everyone: microphone → mute → level meter → Opus → appsink, and every
+//! One pipeline for everyone: microphone → noise suppression and automatic gain (webrtcdsp, when
+//! the settings want them and GStreamer has it) → mute → level meter → Opus → appsink, and every
 //! connection gets a copy (`add_output`, like the screen share's fan-out in share.rs). Incoming
 //! voices are played by incoming.rs; their level meters post the same "level" messages, which
 //! `Meter` turns into speaking / not speaking.
@@ -22,22 +23,45 @@ const SPEAKING_DB: f64 = -45.0;
 /// Speaking stays on this long after the last loud moment, so words don't make it flicker.
 const HOLD: Duration = Duration::from_millis(300);
 
+type OnSpeaking = Arc<dyn Fn(bool) + Send + Sync>;
+
 pub struct Voice {
     pipeline: gst::Pipeline,
     outputs: Outputs,
     mute: gst::Element,
+    on_speaking: OnSpeaking,
+}
+
+/// What the microphone's sound goes through (the settings menu's audio part).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MicSettings {
+    /// by name (`microphones`); empty or not found: the system's default
+    pub device: String,
+    pub noise_suppression: bool,
+    pub auto_gain: bool,
 }
 
 impl Voice {
     /// Open the microphone. `on_speaking` hears when we start and stop speaking.
-    pub fn start(on_speaking: impl Fn(bool) + Send + 'static) -> Result<Voice> {
+    pub fn start(mic: &MicSettings, on_speaking: impl Fn(bool) + Send + Sync + 'static) -> Result<Voice> {
+        Self::open(mic, Arc::new(on_speaking), Arc::default(), false)
+    }
+
+    /// The same voice with other settings (another microphone, processing on or off): the new
+    /// microphone opens first, so a failure leaves this one running. Everyone keeps receiving.
+    pub fn restart(&self, mic: &MicSettings) -> Result<Voice> {
+        let muted = self.mute.property::<bool>("mute");
+        Self::open(mic, self.on_speaking.clone(), self.outputs.clone(), muted)
+    }
+
+    fn open(mic: &MicSettings, on_speaking: OnSpeaking, outputs: Outputs, muted: bool) -> Result<Voice> {
+        let processing = processing(mic);
         let desc = format!(
-            "{} ! queue max-size-time=200000000 leaky=downstream ! audioconvert ! audioresample \
-             ! audio/x-raw,rate=48000,channels=1 ! volume name=mute \
+            "queue name=micq max-size-time=200000000 leaky=downstream ! audioconvert ! audioresample \
+             ! audio/x-raw,rate=48000,channels=1 {processing}! volume name=mute \
              ! level name=mymeter interval={} post-messages=true \
              ! opusenc name=enc bitrate=48000 frame-size=20 inband-fec=true \
              ! appsink name=out sync=false async=false",
-            mic_source(),
             METER_INTERVAL.as_nanos()
         );
         let pipeline = gst::parse::launch(&desc)
@@ -49,7 +73,11 @@ impl Voice {
             crate::util::set_if_supported(&enc, "audio-type", "voice");
         }
         let mute = pipeline.by_name("mute").context("mute missing")?;
-        let outputs = fan_out(&pipeline)?;
+        mute.set_property("mute", muted);
+        let source = mic_source(&mic.device)?;
+        pipeline.add(&source)?;
+        source.link(&pipeline.by_name("micq").context("queue missing")?).context("can't connect the microphone")?;
+        fan_out(&pipeline, outputs.clone())?;
 
         let bus = pipeline.bus().context("no bus")?;
         pipeline.set_state(gst::State::Playing).context("can't open the microphone")?;
@@ -60,7 +88,9 @@ impl Voice {
                 anyhow::bail!("{}", e.error());
             }
         }
+        let speaking = on_speaking.clone();
         std::thread::spawn(move || {
+            let on_speaking = speaking;
             let mut meter = Meter::default();
             for msg in bus.iter_timed(gst::ClockTime::NONE) {
                 if crate::util::is_bus_watch_done(&msg) {
@@ -81,7 +111,7 @@ impl Voice {
             }
             on_speaking(false);
         });
-        Ok(Voice { pipeline, outputs, mute })
+        Ok(Voice { pipeline, outputs, mute, on_speaking })
     }
 
     /// Silence the microphone (muted or deafened): others get silence, not nothing.
@@ -97,9 +127,14 @@ impl Voice {
     }
 
     pub fn stop(self) {
+        self.outputs.lock().unwrap().clear();
+        self.close();
+    }
+
+    /// Stop this microphone only, keeping the connections (after `restart`).
+    pub fn close(self) {
         let _ = self.pipeline.set_state(gst::State::Null);
         crate::util::release_bus_watch(&self.pipeline);
-        self.outputs.lock().unwrap().clear();
     }
 }
 
@@ -109,22 +144,80 @@ impl Drop for Voice {
     }
 }
 
-/// The microphone: the system's default one. HOTARU_FAKE_MIC: a steady tone instead (tests).
-fn mic_source() -> String {
+/// The microphone: the one named, or the system's default. HOTARU_FAKE_MIC: a steady tone
+/// instead (tests).
+fn mic_source(name: &str) -> Result<gst::Element> {
     if std::env::var_os("HOTARU_FAKE_MIC").is_some() {
-        return "audiotestsrc is-live=true wave=sine freq=440 volume=0.4".into();
+        return Ok(gst::parse::launch("audiotestsrc is-live=true wave=sine freq=440 volume=0.4")?);
     }
-    if cfg!(target_os = "windows") {
-        "wasapi2src low-latency=true".into()
-    } else {
-        "autoaudiosrc".into()
+    if !name.is_empty() {
+        match microphone_devices().into_iter().find(|d| d.display_name() == name) {
+            Some(device) => {
+                let element = device.create_element(None).context("can't open that microphone")?;
+                if element.has_property("low-latency") {
+                    element.set_property("low-latency", true);
+                }
+                return Ok(element);
+            }
+            None => eprintln!("[voice] {name} isn't connected, using the default microphone"),
+        }
     }
+    Ok(gst::parse::launch(if cfg!(target_os = "windows") { "wasapi2src low-latency=true" } else { "autoaudiosrc" })?)
+}
+
+/// The microphones there are, by name (for the settings menu).
+pub fn microphones() -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for device in microphone_devices() {
+        let name = device.display_name().to_string();
+        if !names.contains(&name) {
+            names.push(name); // PulseAudio and PipeWire can both list the same one
+        }
+    }
+    names
+}
+
+fn microphone_devices() -> Vec<gst::Device> {
+    let monitor = gst::DeviceMonitor::new();
+    monitor.add_filter(Some("Audio/Source"), None);
+    if monitor.start().is_err() {
+        return Vec::new();
+    }
+    let devices = monitor.devices().into_iter().filter(|d| !is_loopback(d)).collect();
+    monitor.stop();
+    devices
+}
+
+/// What a computer plays, offered as a "microphone" (PulseAudio's monitors, WASAPI loopback):
+/// not a microphone.
+fn is_loopback(device: &gst::Device) -> bool {
+    let props = device.properties();
+    let says = |key: &str| props.as_ref().and_then(|p| p.get::<String>(key).ok());
+    says("device.class").as_deref() == Some("monitor")
+        || props.as_ref().and_then(|p| p.get::<bool>("wasapi2.device.loopback").ok()).unwrap_or(false)
+        || device.display_name().starts_with("Monitor of ")
+}
+
+/// Whether this GStreamer can clean up the microphone (the webrtcdsp element, gst-plugins-bad).
+pub fn processing_available() -> bool {
+    gst::ElementFactory::find("webrtcdsp").is_some()
+}
+
+/// The pipeline text between the format and the mute: webrtcdsp, when something's wanted (no
+/// echo cancellation: that needs everything we play to go through one output, with a probe).
+fn processing(mic: &MicSettings) -> String {
+    if !(mic.noise_suppression || mic.auto_gain) || !processing_available() {
+        return String::new();
+    }
+    format!(
+        "! audioconvert ! webrtcdsp echo-cancel=false high-pass-filter=true noise-suppression={} gain-control={} ! audioconvert ",
+        mic.noise_suppression, mic.auto_gain
+    )
 }
 
 /// Every Opus packet to every connection, stamped with its running time (all pipelines share one
 /// clock, see util::use_shared_clock), as share.rs does for the screen's sound.
-fn fan_out(pipeline: &gst::Pipeline) -> Result<Outputs> {
-    let outputs: Outputs = Arc::default();
+fn fan_out(pipeline: &gst::Pipeline, outputs: Outputs) -> Result<()> {
     let appsink = pipeline.by_name("out").context("output missing")?.downcast::<gst_app::AppSink>().unwrap();
     let outs = outputs.clone();
     appsink.set_callbacks(
@@ -148,7 +241,7 @@ fn fan_out(pipeline: &gst::Pipeline) -> Result<Outputs> {
             })
             .build(),
     );
-    Ok(outputs)
+    Ok(())
 }
 
 /// Speaking or not, from a level meter's messages (RMS of the first channel, in dB).

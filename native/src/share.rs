@@ -38,7 +38,34 @@ use crate::pwcapture;
 use crate::util::set_if_supported;
 use crate::video::{Portal, configure_encoder, pick_encoder, takes_gpu_frames, webrtc_profile};
 
+/// The most frames a second we ever send (the settings can ask for fewer: `Quality`).
 pub const MAX_FPS: u64 = 60;
+
+/// The settings menu's stream choices.
+#[derive(Clone, Copy, Debug)]
+pub struct Quality {
+    /// scale the picture down to this height at most; 0: as captured
+    pub max_height: u32,
+    pub fps: u32,
+}
+
+impl Quality {
+    fn fps(&self) -> u64 {
+        (self.fps as u64).clamp(1, MAX_FPS)
+    }
+
+    /// The size to scale a capture of `size` to (keeping its shape, even numbers for the
+    /// encoder), or None: it's small enough already, or its size is unknown.
+    fn scaled(&self, size: Option<(i32, i32)>) -> Option<(i32, i32)> {
+        let (w, h) = size?;
+        let max = self.max_height as i32;
+        if max == 0 || h <= max || w <= 0 {
+            return None;
+        }
+        let width = ((w as i64 * max as i64 / h as i64) as i32 + 1) & !1;
+        Some((width, max & !1))
+    }
+}
 pub const AUDIO_BITRATE: u32 = 256_000; // same as the website's stereo Opus
 
 /// Where one peer's connection takes our media in (one per kind).
@@ -74,10 +101,10 @@ impl Share {
     /// Opens the screen picker and starts capturing + encoding (audio: silence until
     /// `set_audio_target`). `HOTARU_FAKE_SCREEN=1` uses a moving test picture instead (for
     /// tests, and for trying it without a desktop).
-    pub async fn start(bitrate_kbps: u32, ui: Arc<dyn Frontend>) -> Result<Share> {
+    pub async fn start(bitrate_kbps: u32, quality: Quality, ui: Arc<dyn Frontend>) -> Result<Share> {
         let encoder_name = pick_encoder(std::env::var("HOTARU_ENCODER").ok().as_deref())?;
         let gpu_frames = takes_gpu_frames(&encoder_name);
-        let mut source = Source::open(&ui, gpu_frames).await?;
+        let mut source = Source::open(&ui, gpu_frames, quality).await?;
 
         let profile = webrtc_profile(&encoder_name);
         let pcm = "audio/x-raw,format=(string)F32LE,rate=(int)48000,channels=(int)2,layout=(string)interleaved";
@@ -165,7 +192,7 @@ impl Share {
             portal: source.portal.take(),
             #[cfg(target_os = "windows")]
             loopback: source.loopback.take(),
-            description: describe(source.size, gpu_frames, bitrate_kbps),
+            description: describe(&source, gpu_frames, bitrate_kbps),
         })
     }
 
@@ -188,7 +215,7 @@ impl Share {
         // a new picture, maybe of a new size: viewers need a keyframe of it right away
         *self.last_keyframe.lock().unwrap() = None;
         self.request_keyframe();
-        self.description = describe(source.size, self.gpu_frames, self.bitrate_kbps);
+        self.description = describe(&source, self.gpu_frames, self.bitrate_kbps);
         #[cfg(target_os = "windows")]
         {
             self.loopback = source.loopback.take();
@@ -707,8 +734,8 @@ impl Mix {
 /// - Drop frames that come faster than MAX_FPS (this also returns the buffer to the compositor at
 ///   once). Timing jitter is tolerated, so a 120 Hz screen gives exactly every other frame, and a
 ///   144 Hz one still averages 60.
-fn filter_frames(src: &gst::Element, counts: Arc<Counts>) {
-    let interval = gst::ClockTime::SECOND / MAX_FPS;
+fn filter_frames(src: &gst::Element, fps: u64, counts: Arc<Counts>) {
+    let interval = gst::ClockTime::SECOND / fps;
     let tolerance = interval / 4;
     let next: Mutex<Option<gst::ClockTime>> = Mutex::new(None);
     let size: Mutex<Option<(u32, u32)>> = Mutex::new(None);
@@ -767,7 +794,9 @@ fn filter_frames(src: &gst::Element, counts: Arc<Counts>) {
 pub struct Source {
     /// the capture, as GStreamer pipeline text ending in NV12 frames for the encoder
     description: String,
+    /// what's sent: the captured size, or what it's scaled down to
     size: Option<(i32, i32)>,
+    fps: u64,
     /// a real capture (not HOTARU_FAKE_SCREEN's test picture): its frames get checked
     real: bool,
     portal: Option<Portal>,
@@ -782,18 +811,22 @@ impl Source {
     /// `HOTARU_FAKE_SCREEN=1` uses a moving test picture instead (tests, no desktop needed);
     /// `HOTARU_FAKE_SCREEN=2` alternates between two pictures of different sizes, so a test can
     /// tell a switch happened.
-    pub async fn open(ui: &Arc<dyn Frontend>, gpu_frames: bool) -> Result<Source> {
+    pub async fn open(ui: &Arc<dyn Frontend>, gpu_frames: bool, quality: Quality) -> Result<Source> {
+        let fps = quality.fps();
         if let Some(fake) = std::env::var_os("HOTARU_FAKE_SCREEN") {
             let _ = (ui, gpu_frames);
             // every other fake source: another picture and size, like switching to another window
             let second = fake == "2" && FAKE_OPENED.fetch_add(1, Ordering::SeqCst) % 2 == 1;
             let (pattern, w, h) = if second { ("snow", 960, 540) } else { ("ball", 1280, 720) };
+            let scaled = quality.scaled(Some((w, h)));
+            let scale = scaled.map(|(w, h)| format!(" ! videoscale ! video/x-raw,width={w},height={h},pixel-aspect-ratio=1/1")).unwrap_or_default();
             return Ok(Source {
                 description: format!(
-                    "videotestsrc name=src is-live=true pattern={pattern} ! video/x-raw,width={w},height={h},framerate=30/1 \
+                    "videotestsrc name=src is-live=true pattern={pattern} ! video/x-raw,width={w},height={h},framerate=30/1{scale} \
                      ! videoconvert ! video/x-raw,format=(string)NV12"
                 ),
-                size: Some((w, h)),
+                size: scaled.or(Some((w, h))),
+                fps,
                 real: false,
                 portal: None,
                 #[cfg(target_os = "windows")]
@@ -806,14 +839,17 @@ impl Source {
         #[cfg(target_os = "windows")]
         {
             let picked = crate::wincapture::pick(ui).await?;
-            // D3D11 textures → NV12 on the GPU; a CPU encoder gets them copied out
+            // D3D11 textures → NV12 (and scaled, if asked) on the GPU; a CPU encoder gets them copied out
             let to_encoder = if gpu_frames { "" } else { " ! d3d11download ! videoconvert" };
+            let scaled = quality.scaled(picked.size);
+            let size = scaled.map(|(w, h)| format!(",width=(int){w},height=(int){h},pixel-aspect-ratio=(fraction)1/1")).unwrap_or_default();
             Ok(Source {
                 description: format!(
-                    "{} ! capsfilter name=rate ! d3d11convert ! video/x-raw(memory:D3D11Memory),format=(string)NV12{to_encoder}",
+                    "{} ! capsfilter name=rate ! d3d11convert ! video/x-raw(memory:D3D11Memory),format=(string)NV12{size}{to_encoder}",
                     picked.element()
                 ),
-                size: picked.size,
+                size: scaled.or(picked.size),
+                fps,
                 real: true,
                 portal: None,
                 loopback: Some(picked.audio()),
@@ -825,12 +861,18 @@ impl Source {
             let p = crate::video::open_portal().await.context("screen-share portal failed")?;
             // see video.rs: GPU buffers → OpenGL NV12 (this also hands PipeWire its buffer back)
             let to_encoder = if gpu_frames { "" } else { " ! gldownload ! videoconvert" };
+            // scaled down (if asked) on the GPU too, before the conversion
+            let scaled = quality.scaled(p.size);
+            let scale = scaled
+                .map(|(w, h)| format!(" ! glcolorscale ! video/x-raw(memory:GLMemory),width=(int){w},height=(int){h},pixel-aspect-ratio=(fraction)1/1"))
+                .unwrap_or_default();
             Ok(Source {
                 description: format!(
-                    "{} ! glupload ! glcolorconvert ! video/x-raw(memory:GLMemory),format=(string)NV12{to_encoder}",
+                    "{} ! glupload{scale} ! glcolorconvert ! video/x-raw(memory:GLMemory),format=(string)NV12{to_encoder}",
                     p.source()
                 ),
-                size: p.size,
+                size: scaled.or(p.size),
+                fps,
                 real: true,
                 portal: Some(p),
             })
@@ -860,16 +902,17 @@ fn plug(pipeline: &gst::Pipeline, queue: &gst::Element, source: &Source, counts:
         if let Some(rate) = bin.by_name("rate") {
             ask_for_max_fps(&src, &rate);
         }
-        filter_frames(&src, counts.clone());
+        filter_frames(&src, source.fps, counts.clone());
     }
     Ok(bin)
 }
 
 /// What we're sending, for people to read ("1920×1080, up to 60 fps, H.264 on the GPU, 8 Mbps").
-fn describe(size: Option<(i32, i32)>, gpu_frames: bool, bitrate_kbps: u32) -> String {
+fn describe(source: &Source, gpu_frames: bool, bitrate_kbps: u32) -> String {
+    let (size, fps) = (source.size, source.fps);
     let kind = if gpu_frames { "GPU" } else { "CPU" };
     let size = size.map(|(w, h)| format!("{w}×{h}, ")).unwrap_or_default();
-    format!("{size}up to {MAX_FPS} fps, H.264 on the {kind}, {} Mbps", bitrate_kbps / 1000)
+    format!("{size}up to {fps} fps, H.264 on the {kind}, {} Mbps", bitrate_kbps / 1000)
 }
 
 /// Windows' capture delivers a steady frame rate that defaults to 30: ask for MAX_FPS when it
@@ -907,6 +950,18 @@ impl Skipped {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scaling_keeps_the_shape_and_never_grows() {
+        let q = |max_height| Quality { max_height, fps: 60 };
+        assert_eq!(q(1080).scaled(Some((2560, 1440))), Some((1920, 1080)));
+        assert_eq!(q(720).scaled(Some((3440, 1440))), Some((1720, 720)));
+        assert_eq!(q(720).scaled(Some((1366, 768))), Some((1280, 720)));
+        assert_eq!(q(1080).scaled(Some((1920, 1080))), None);
+        assert_eq!(q(1440).scaled(Some((1920, 1080))), None);
+        assert_eq!(q(0).scaled(Some((3840, 2160))), None);
+        assert_eq!(q(720).scaled(None), None);
+    }
 
     fn caps(width: i32) -> gst::Caps {
         gst::Caps::builder("video/x-raw").field("format", "RGBA").field("width", width).field("height", width).build()
@@ -1005,7 +1060,7 @@ mod tests {
             .unwrap();
         let src = pipeline.by_name("src").unwrap().downcast::<gst_app::AppSrc>().unwrap();
         let sink = pipeline.by_name("sink").unwrap().downcast::<gst_app::AppSink>().unwrap();
-        filter_frames(src.upcast_ref(), Arc::default());
+        filter_frames(src.upcast_ref(), MAX_FPS, Arc::default());
         pipeline.set_state(gst::State::Playing).unwrap();
 
         src.set_caps(Some(&caps(64)));

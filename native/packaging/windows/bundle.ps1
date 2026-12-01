@@ -29,7 +29,9 @@ $Required = @(
     # Windows: screen capture, D3D11 conversion and decoders, sound in and out
     "d3d11", "wasapi2"
 )
-$Gpu = @("nvcodec", "qsv", "amfcodec", "mediafoundation", "d3d12", "wasapi", "directsound")
+$Gpu = @("nvcodec", "qsv", "amfcodec", "mediafoundation", "d3d12", "wasapi", "directsound",
+    # not GPU, but just as optional: the microphone's noise suppression (settings menu)
+    "webrtcdsp")
 
 # tolerate stray quotes and a trailing backslash (easy to get with setx)
 if ($GstRoot) { $GstRoot = $GstRoot.Trim().Trim('"').TrimEnd('\') }

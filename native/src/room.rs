@@ -32,7 +32,7 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::crypto::Room;
-use crate::events::{ChatMsg, Command, Event, FileState, Frontend, PeerChange, Terminal, VoiceState};
+use crate::events::{ChatMsg, Command, Event, FileState, Frontend, MediaSettings, PeerChange, Terminal, VoiceState};
 use crate::picker;
 use crate::share::{Inputs, Share};
 
@@ -43,26 +43,26 @@ const MAX_HISTORY: usize = 200;
 pub struct Options {
     pub link: String,
     pub name: String,
-    pub bitrate_kbps: u32,
+    /// --bitrate; otherwise it follows the stream settings (MediaSettings::bitrate_kbps)
+    pub bitrate_kbps: Option<u32>,
+    pub media: MediaSettings,
 }
-
-pub const DEFAULT_BITRATE_KBPS: u32 = 12_000; // same as the website
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options> {
     let mut link = None;
     let mut name = crate::util::user_name().unwrap_or_else(|| "anon".into());
-    let mut bitrate_kbps = DEFAULT_BITRATE_KBPS;
+    let mut bitrate_kbps = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--name" => name = args.next().context("--name needs a value")?,
-            "--bitrate" => bitrate_kbps = args.next().context("--bitrate needs a value")?.parse().context("--bitrate is in kbps, e.g. 12000")?,
+            "--bitrate" => bitrate_kbps = Some(args.next().context("--bitrate needs a value")?.parse().context("--bitrate is in kbps, e.g. 12000")?),
             other if link.is_none() && !other.starts_with("--") => link = Some(other.to_string()),
             other => bail!("unknown option {other}\nusage: hotaru {USAGE}"),
         }
     }
     let name = truncate(name.trim(), 32);
     let name = if name.is_empty() { "anon".into() } else { name };
-    Ok(Options { link: link.context(format!("usage: hotaru {USAGE}"))?, name, bitrate_kbps })
+    Ok(Options { link: link.context(format!("usage: hotaru {USAGE}"))?, name, bitrate_kbps, media: MediaSettings::default() })
 }
 
 /// HOTARU_DEBUG=1 prints every negotiation step.
@@ -129,7 +129,9 @@ struct App {
     ice: Ice,
     /// our screen, while we're sharing it
     share: Mutex<Option<Share>>,
-    bitrate_kbps: u32,
+    bitrate_kbps: Option<u32>,
+    /// the settings menu's microphone and stream choices
+    media: Mutex<MediaSettings>,
     /// the "stream" our video belongs to (browsers group tracks by it: one tile)
     msid: String,
     runtime: tokio::runtime::Handle,
@@ -304,6 +306,7 @@ pub async fn join(args: impl Iterator<Item = String>) -> Result<()> {
     let terminal = Arc::new(Terminal::default());
     let (commands, rx) = mpsc::unbounded_channel();
     let keyboard = terminal.clone();
+    let mut media = opts.media.clone();
     tokio::spawn(async move {
         let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
         while let Ok(Some(line)) = lines.next_line().await {
@@ -324,8 +327,15 @@ pub async fn join(args: impl Iterator<Item = String>) -> Result<()> {
                 "/undeaf" => Command::Deafen(false),
                 cmd if cmd.starts_with("/send ") => Command::SendFile(cmd[6..].trim().into()),
                 cmd if cmd.starts_with("/get ") => Command::GetFile(cmd[5..].trim().into()),
+                cmd if cmd.starts_with("/set ") => match set(&mut media, cmd[5..].trim()) {
+                    Ok(()) => Command::Settings(media.clone()),
+                    Err(e) => {
+                        println!("[room] {e} (/set mic NAME|default, /set noise on|off, /set gain on|off, /set height N|0, /set fps N)");
+                        continue;
+                    }
+                },
                 cmd if cmd.starts_with('/') && !cmd.contains(' ') => {
-                    println!("[room] commands: /share, /switch, /stop, /send FILE, /get ID, /voice, /mute, /unmute, /deaf, /undeaf, /leavevoice, /quit");
+                    println!("[room] commands: /share, /switch, /stop, /send FILE, /get ID, /voice, /mute, /unmute, /deaf, /undeaf, /leavevoice, /set, /quit");
                     continue;
                 }
                 text => Command::Chat(text.to_string()),
@@ -368,6 +378,7 @@ pub async fn run(opts: Options, ui: Arc<dyn Frontend>, mut commands: mpsc::Unbou
         ice,
         share: Mutex::default(),
         bitrate_kbps: opts.bitrate_kbps,
+        media: Mutex::new(opts.media.clone()),
         msid: format!("hotaru-{}", uuid::Uuid::new_v4()),
         files: Default::default(),
         voice: Mutex::new(None),
@@ -409,6 +420,7 @@ pub async fn run(opts: Options, ui: Arc<dyn Frontend>, mut commands: mpsc::Unbou
                 Command::Switch => switch_share(&worker).await,
                 Command::Stop => stop_share(&worker, "stopped sharing"),
                 Command::Leave => break,
+                Command::Settings(media) => change_settings(&worker, media),
                 Command::Volume { id, volume, muted } => {
                     let Some(peer) = worker.peer_by_key(&id) else {
                         debug(format!("volume {volume:.2} muted={muted}: nobody with key {id}"));
@@ -1300,7 +1312,9 @@ async fn start_share(app: &Arc<App>) {
     }
     app.say("media", "pick a screen or window in the dialog…");
     let since = SystemTime::now();
-    let share = match Share::start(app.bitrate_kbps, app.ui.clone()).await {
+    let media = app.media.lock().unwrap().clone();
+    let bitrate = app.bitrate_kbps.unwrap_or_else(|| media.bitrate_kbps());
+    let share = match Share::start(bitrate, quality(&media), app.ui.clone()).await {
         Ok(share) => share,
         Err(e) if e.is::<crate::events::Cancelled>() => {
             app.ui.event(Event::ShareStopped { reason: crate::events::SHARE_CANCELLED.into() });
@@ -1405,7 +1419,8 @@ async fn switch_share(app: &Arc<App>) {
     };
     app.say("media", "pick what to share instead…");
     let since = SystemTime::now();
-    let source = match crate::share::Source::open(&app.ui, gpu_frames).await {
+    let quality = quality(&app.media.lock().unwrap());
+    let source = match crate::share::Source::open(&app.ui, gpu_frames, quality).await {
         Ok(source) => source,
         Err(e) if e.is::<crate::events::Cancelled>() => {
             app.say("media", "still sharing the same thing");
@@ -1913,12 +1928,64 @@ fn post_chat(app: &Arc<App>, m: ChatMsg) {
 
 // ---- voice (PROTOCOL.md: Voice) ----------------------------------------------------------
 
+/// The terminal's /set (the window's settings menu).
+fn set(media: &mut MediaSettings, what: &str) -> Result<()> {
+    let (key, value) = what.split_once(' ').map(|(k, v)| (k, v.trim())).unwrap_or((what, ""));
+    let on = || match value {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => bail!("{key} is on or off"),
+    };
+    match key {
+        "mic" => media.mic = if value == "default" { String::new() } else { value.to_string() },
+        "noise" => media.noise_suppression = on()?,
+        "gain" => media.auto_gain = on()?,
+        "height" => media.max_height = value.parse().context("height is a number of pixels, or 0")?,
+        "fps" => media.fps = value.parse::<u32>().ok().filter(|f| (1..=60).contains(f)).context("fps is 1 to 60")?,
+        _ => bail!("no setting {key:?}"),
+    }
+    Ok(())
+}
+
+fn quality(media: &MediaSettings) -> crate::share::Quality {
+    crate::share::Quality { max_height: media.max_height, fps: media.fps }
+}
+
+fn mic_settings(media: &MediaSettings) -> crate::voice::MicSettings {
+    crate::voice::MicSettings { device: media.mic.clone(), noise_suppression: media.noise_suppression, auto_gain: media.auto_gain }
+}
+
+/// The settings menu changed something: a microphone in use switches at once (everyone keeps
+/// hearing us); the stream settings are for the next share or switch.
+fn change_settings(app: &Arc<App>, media: MediaSettings) {
+    let old = std::mem::replace(&mut *app.media.lock().unwrap(), media.clone());
+    if !old.voice_changed(&media) {
+        return;
+    }
+    let mut voice = app.voice.lock().unwrap();
+    let Some(current) = voice.as_ref() else { return };
+    match current.restart(&mic_settings(&media)) {
+        Ok(new) => {
+            if let Some(old) = voice.replace(new) {
+                old.close();
+            }
+            drop(voice);
+            app.say("voice", "microphone switched");
+        }
+        Err(e) => {
+            drop(voice);
+            app.problem("voice", format!("couldn't switch the microphone: {e:#}"));
+        }
+    }
+}
+
 fn join_voice(app: &Arc<App>) {
     if app.voice.lock().unwrap().is_some() {
         return;
     }
     let weak = Arc::downgrade(app);
-    let voice = match crate::voice::Voice::start(move |speaking| {
+    let mic = mic_settings(&app.media.lock().unwrap());
+    let voice = match crate::voice::Voice::start(&mic, move |speaking| {
         if let Some(app) = weak.upgrade() {
             app.ui.event(Event::Speaking { id: crate::events::ME.into(), speaking });
         }
@@ -2113,13 +2180,16 @@ fn get_file(app: &Arc<App>, id: &str) {
             size: f.size,
             got: 0,
             shown: 0,
+            shown_at: Instant::now(),
+            speed: 0,
+            rate_from: (Instant::now(), 0),
             last: Instant::now(),
             file,
             part,
             dest,
         },
     );
-    app.ui.event(Event::File { id: id.to_string(), state: FileState::Downloading(0) });
+    app.ui.event(Event::File { id: id.to_string(), state: FileState::Downloading { percent: 0, speed: 0 } });
     if f.size == 0 {
         return finish_download(app, &tid);
     }
@@ -2204,9 +2274,12 @@ fn receive_file_data(app: &Arc<App>, data: &[u8]) {
                 d.got += bytes.len().min(room) as u64;
                 d.last = Instant::now();
                 let percent = (d.got * 100 / d.size.max(1)) as u8;
-                let progress = (percent != d.shown).then(|| {
+                let faster = crate::files::measure(&mut d.speed, &mut d.rate_from, d.got);
+                // the window redraws for each: a new percentage or speed, at most 4 times a second
+                let progress = ((percent != d.shown || faster) && d.shown_at.elapsed() >= Duration::from_millis(250)).then(|| {
                     d.shown = percent;
-                    (d.offer.clone(), percent)
+                    d.shown_at = Instant::now();
+                    (d.offer.clone(), percent, d.speed)
                 });
                 (progress, d.got >= d.size, None)
             }
@@ -2218,8 +2291,8 @@ fn receive_file_data(app: &Arc<App>, data: &[u8]) {
     if finished {
         return finish_download(app, &tid);
     }
-    if let Some((id, percent)) = progress {
-        app.ui.event(Event::File { id, state: FileState::Downloading(percent) });
+    if let Some((id, percent, speed)) = progress {
+        app.ui.event(Event::File { id, state: FileState::Downloading { percent, speed } });
     }
 }
 

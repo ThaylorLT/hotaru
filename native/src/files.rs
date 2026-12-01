@@ -31,8 +31,12 @@ pub struct Incoming {
     pub from: String,
     pub size: u64,
     pub got: u64,
-    /// the last percentage shown
+    /// the last percentage shown, and when
     pub shown: u8,
+    pub shown_at: Instant,
+    /// how fast it comes: bytes a second (smoothed), measured from `rate_from` (when, how much)
+    pub speed: u64,
+    pub rate_from: (Instant, u64),
     /// when the last bytes arrived (a transfer that stops coming fails)
     pub last: Instant,
     pub file: std::fs::File,
@@ -63,6 +67,33 @@ pub fn parse_tid(s: &str) -> Option<Tid> {
 }
 
 /// "4.2 MB"
+/// "3.4 MB/s, 12 s left" (empty until the speed is known).
+pub fn speed_and_eta(speed: u64, left: u64) -> String {
+    if speed == 0 {
+        return String::new();
+    }
+    let secs = left / speed;
+    let eta = match secs {
+        0..=59 => format!("{secs} s left"),
+        60..=3599 => format!("{} min left", secs.div_ceil(60)),
+        _ => format!("{} h {} min left", secs / 3600, secs % 3600 / 60),
+    };
+    format!("{}/s, {eta}", human_size(speed))
+}
+
+/// Measure a transfer's speed: once a second, smoothed with the last measurement. Returns
+/// whether it changed.
+pub fn measure(speed: &mut u64, rate_from: &mut (Instant, u64), got: u64) -> bool {
+    let elapsed = rate_from.0.elapsed();
+    if elapsed < std::time::Duration::from_secs(1) {
+        return false;
+    }
+    let now = ((got - rate_from.1) as f64 / elapsed.as_secs_f64()) as u64;
+    *speed = if *speed == 0 { now } else { (*speed + now) / 2 };
+    *rate_from = (Instant::now(), got);
+    true
+}
+
 pub fn human_size(bytes: u64) -> String {
     let b = bytes as f64;
     match bytes {
@@ -194,6 +225,9 @@ mod tests {
     #[test]
     fn sizes_and_ids() {
         assert_eq!(human_size(512), "512 B");
+        assert_eq!(speed_and_eta(0, 100), "");
+        assert_eq!(speed_and_eta(2_000_000, 30_000_000), "2.0 MB/s, 15 s left");
+        assert_eq!(speed_and_eta(1_000_000, 300_000_000), "1.0 MB/s, 5 min left");
         assert_eq!(human_size(4_404_019), "4.4 MB");
         assert_eq!(human_size(2_500_000_000), "2.50 GB");
         let tid = new_tid();
