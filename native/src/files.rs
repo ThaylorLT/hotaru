@@ -39,6 +39,8 @@ pub struct Incoming {
     pub rate_from: (Instant, u64),
     /// when the last bytes arrived (a transfer that stops coming fails)
     pub last: Instant,
+    /// a GIF fetched by itself to play in the chat: no progress shown, kept out of Downloads
+    pub preview: bool,
     pub file: std::fs::File,
     /// written here while it arrives, then renamed to `dest`
     pub part: PathBuf,
@@ -179,6 +181,23 @@ pub fn part_of(dest: &Path) -> PathBuf {
 }
 
 /// Show a saved file in the file manager.
+/// Where GIFs fetched for the chat go (temporary).
+pub fn previews_dir() -> PathBuf {
+    std::env::temp_dir().join(format!("hotaru-previews-{}", std::process::id()))
+}
+
+/// Open a downloaded picture in the system's viewer.
+pub fn open(path: &Path) {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("explorer").arg(path).spawn();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+    }
+}
+
 pub fn show(path: &Path) {
     #[cfg(target_os = "windows")]
     {

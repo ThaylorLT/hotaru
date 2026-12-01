@@ -23,6 +23,10 @@ pub struct FileInfo {
     pub size: u64,
     /// the sharer's cid: whom to ask for it
     pub from: String,
+    /// a picture: a small JPEG of it (`data:image/jpeg;base64,…`), and its size
+    pub thumb: Option<String>,
+    pub w: u32,
+    pub h: u32,
 }
 
 /// Someone's voice (PROTOCOL.md: Voice): in it, mic off, hearing nobody.
@@ -130,6 +134,8 @@ pub enum Event {
     PickSource { sources: Vec<Source>, reply: oneshot::Sender<Option<usize>> },
     /// the room is over: we left, or the server connection dropped
     Closed { reason: String },
+    /// A GIF shared in chat, downloaded by itself to play there (not into Downloads).
+    Preview { id: String, path: std::path::PathBuf },
 }
 
 /// The window or the terminal.
@@ -178,6 +184,8 @@ pub struct MediaSettings {
     pub noise_suppression: bool,
     /// keep the microphone's volume even (quiet voices louder, loud ones softer)
     pub auto_gain: bool,
+    /// our own voice's volume: percent, 0–200
+    pub mic_volume: u32,
     /// the stream's height at most (scaled down, never up); 0: as captured
     pub max_height: u32,
     pub fps: u32,
@@ -185,7 +193,7 @@ pub struct MediaSettings {
 
 impl Default for MediaSettings {
     fn default() -> Self {
-        MediaSettings { mic: String::new(), noise_suppression: true, auto_gain: true, max_height: 0, fps: 60 }
+        MediaSettings { mic: String::new(), noise_suppression: true, auto_gain: true, mic_volume: 100, max_height: 0, fps: 60 }
     }
 }
 
@@ -310,6 +318,7 @@ impl Frontend for Terminal {
                 FileState::Failed(why) => println!("[file] {id}: failed: {why}"),
                 FileState::Cancelled => println!("[file] {id}: cancelled"),
             },
+            Event::Preview { id, path } => println!("[file] {id}: preview at {}", path.display()),
             Event::RemoteMedia { name, kind, .. } => println!("[media] receiving {kind} from {name}"),
             Event::RemoteStopped { name, .. } => println!("[media] {name} stopped sharing"),
             Event::Frame { .. } => {}

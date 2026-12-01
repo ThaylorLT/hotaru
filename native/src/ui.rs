@@ -310,6 +310,15 @@ struct PeerView {
 }
 
 #[derive(Clone)]
+/// A GIF playing in the chat: its frames, the one showing, and when the next one's due; and
+/// where it was saved (clicking it opens that).
+struct Gif {
+    frames: Vec<(slint::Image, Duration)>,
+    at: usize,
+    next: std::time::Instant,
+    path: std::path::PathBuf,
+}
+
 struct ChatEntry {
     ts: i64,
     name: String,
@@ -338,6 +347,11 @@ struct View {
     lines: Rc<VecModel<Line>>,
     /// how downloads of shared files are going, by message id
     files: HashMap<String, FileState>,
+    /// pictures in the chat: thumbnails by message id, and the GIFs playing (and the timer
+    /// that moves them on)
+    thumbs: HashMap<String, slint::Image>,
+    gifs: HashMap<String, Gif>,
+    gif_timer: slint::Timer,
     /// our voice, and whether we're talking
     voice: VoiceState,
     speaking: bool,
@@ -353,6 +367,8 @@ struct View {
     save_timer: slint::Timer,
     /// the settings menu's list of microphones (its first row, "System default", is "")
     mics: Vec<String>,
+    /// the settings menu's microphone meter
+    level_timer: slint::Timer,
 }
 
 impl View {
@@ -370,6 +386,9 @@ impl View {
             chat: Vec::new(),
             lines: Rc::new(VecModel::default()),
             files: HashMap::new(),
+            thumbs: HashMap::new(),
+            gifs: HashMap::new(),
+            gif_timer: slint::Timer::default(),
             voice: VoiceState::default(),
             speaking: false,
             sharing: false,
@@ -381,6 +400,7 @@ impl View {
             fullscreen_id: None,
             save_timer: slint::Timer::default(),
             mics: Vec::new(),
+            level_timer: slint::Timer::default(),
         };
         ui.set_members(ModelRc::from(view.members.clone()));
         ui.set_tiles(ModelRc::from(view.tiles.clone()));
@@ -462,6 +482,19 @@ impl View {
             }
             Event::Chat { msg, mine } => self.add_chat(msg, mine),
             Event::File { id, state } => self.file_state(id, state),
+            Event::Preview { id, path } => {
+                // read the frames off this thread, then play them
+                std::thread::spawn(move || {
+                    let Some(frames) = crate::preview::gif_frames(&path) else { return };
+                    let _ = slint::invoke_from_event_loop(move || {
+                        VIEW.with(|v| {
+                            if let Some(view) = v.borrow().as_ref() {
+                                view.borrow_mut().play_gif(id, path, frames);
+                            }
+                        })
+                    });
+                });
+            }
             Event::VoiceState { id, name, state } => {
                 if id == ME {
                     if state.on != self.voice.on {
@@ -736,6 +769,9 @@ impl View {
     }
 
     fn add_chat(&mut self, msg: ChatMsg, mine: bool) {
+        if let Some(thumb) = msg.file.as_ref().and_then(|f| f.thumb.as_deref()).and_then(crate::preview::decode_thumb) {
+            self.thumbs.insert(msg.id.clone(), thumb);
+        }
         let me = mine || msg.name == self.my_name;
         let own_file = mine && msg.file.is_some();
         self.insert_chat(ChatEntry { ts: msg.ts, name: msg.name, text: msg.text, me, sys: false, id: msg.id, file: msg.file, own_file });
@@ -871,6 +907,17 @@ impl View {
         ui.set_mic_processing(crate::voice::processing_available());
         self.show_settings(&ui);
         ui.set_settings_open(true);
+        // the microphone's meter, while the menu is open
+        let weak = ui.as_weak();
+        self.level_timer.start(slint::TimerMode::Repeated, Duration::from_millis(80), move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if !ui.get_settings_open() {
+                return;
+            }
+            let level = crate::voice::level();
+            ui.set_mic_live(level.is_some());
+            ui.set_mic_level(level.unwrap_or(0.0));
+        });
         std::thread::spawn(|| {
             let mics = crate::voice::microphones();
             let _ = slint::invoke_from_event_loop(move || {
@@ -910,6 +957,7 @@ impl View {
         ui.set_mic_index(index as i32);
         ui.set_noise_suppression(m.noise_suppression);
         ui.set_auto_gain(m.auto_gain);
+        ui.set_mic_volume(m.mic_volume as i32);
         ui.set_resolution_index(RESOLUTIONS.iter().position(|h| *h == m.max_height).unwrap_or(0) as i32);
         ui.set_fps_index(FRAME_RATES.iter().position(|f| *f == m.fps).unwrap_or(0) as i32);
     }
@@ -943,6 +991,7 @@ impl View {
             }
             "noise-suppression" => m.noise_suppression = value != 0,
             "auto-gain" => m.auto_gain = value != 0,
+            "mic-volume" => m.mic_volume = value.clamp(0, 200) as u32,
             "resolution" => m.max_height = RESOLUTIONS.get(value.max(0) as usize).copied().unwrap_or(0),
             "fps" => m.fps = FRAME_RATES.get(value.max(0) as usize).copied().unwrap_or(60),
             _ => return,
@@ -1024,6 +1073,16 @@ impl View {
             line.file_state = state.into();
             line.file_action = action.into();
             line.file_failed = failed;
+            let picture = self.gifs.get(&e.id).map(|g| g.frames[g.at].0.clone()).or_else(|| self.thumbs.get(&e.id).cloned());
+            if let Some(picture) = picture {
+                let size = picture.size();
+                let (w, h) = if f.w > 0 && f.h > 0 { (f.w, f.h) } else { (size.width, size.height) };
+                let (w, h) = crate::preview::display_size(w, h);
+                line.preview = picture;
+                line.has_preview = w > 0.0;
+                line.preview_w = w;
+                line.preview_h = h;
+            }
         }
         line
     }
@@ -1036,9 +1095,53 @@ impl View {
         }
     }
 
+    /// A GIF from the chat, downloaded: play it on its line.
+    fn play_gif(&mut self, id: String, path: std::path::PathBuf, frames: Vec<(slint::SharedPixelBuffer<slint::Rgba8Pixel>, Duration)>) {
+        let frames: Vec<_> = frames.into_iter().map(|(b, d)| (slint::Image::from_rgba8(b), d)).collect();
+        let next = std::time::Instant::now() + frames[0].1;
+        self.gifs.insert(id.clone(), Gif { frames, at: 0, next, path });
+        if let Some(j) = self.chat.iter().position(|e| e.id == id) {
+            self.lines.set_row_data(j, self.line(j));
+        }
+        if !self.gif_timer.running() {
+            self.gif_timer.start(slint::TimerMode::Repeated, Duration::from_millis(20), || {
+                VIEW.with(|v| {
+                    if let Some(view) = v.borrow().as_ref() {
+                        view.borrow_mut().next_gif_frames();
+                    }
+                })
+            });
+        }
+    }
+
+    fn next_gif_frames(&mut self) {
+        let now = std::time::Instant::now();
+        let mut due = Vec::new();
+        for (id, g) in self.gifs.iter_mut() {
+            if g.frames.len() > 1 && now >= g.next {
+                g.at = (g.at + 1) % g.frames.len();
+                g.next = now + g.frames[g.at].1;
+                due.push(id.clone());
+            }
+        }
+        for id in due {
+            if let Some(j) = self.chat.iter().position(|e| e.id == id) {
+                self.lines.set_row_data(j, self.line(j));
+            }
+        }
+    }
+
     /// A file line's button.
     fn file_action(&self, id: &str, action: &str) {
         match action {
+            // its picture: open it, if we have it; otherwise download it
+            "Preview" => match (self.files.get(id), self.gifs.get(id)) {
+                (Some(FileState::Done(path)), _) => crate::files::open(path),
+                (_, Some(gif)) => crate::files::open(&gif.path),
+                (Some(FileState::Downloading { .. }), _) => {}
+                _ if self.chat.iter().any(|e| e.id == id && e.own_file) => {}
+                _ => self.command(Command::GetFile(id.to_string())),
+            },
             "Download" | "Retry" => self.command(Command::GetFile(id.to_string())),
             "Cancel" => self.command(Command::CancelFile(id.to_string())),
             "Show" => {
@@ -1145,6 +1248,7 @@ impl Settings {
                     mic: m["mic"].as_str().unwrap_or("").to_string(),
                     noise_suppression: m["noiseSuppression"].as_bool().unwrap_or(d.noise_suppression),
                     auto_gain: m["autoGain"].as_bool().unwrap_or(d.auto_gain),
+                    mic_volume: m["micVolume"].as_u64().map(|v| v.min(200) as u32).unwrap_or(d.mic_volume),
                     max_height: m["maxHeight"].as_u64().map(|h| h as u32).filter(|h| RESOLUTIONS.contains(h)).unwrap_or(d.max_height),
                     fps: m["fps"].as_u64().map(|f| f as u32).filter(|f| FRAME_RATES.contains(f)).unwrap_or(d.fps),
                 }
@@ -1168,6 +1272,7 @@ impl Settings {
                 "mic": self.media.mic,
                 "noiseSuppression": self.media.noise_suppression,
                 "autoGain": self.media.auto_gain,
+                "micVolume": self.media.mic_volume,
                 "maxHeight": self.media.max_height,
                 "fps": self.media.fps,
             },

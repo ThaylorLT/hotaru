@@ -330,7 +330,7 @@ pub async fn join(args: impl Iterator<Item = String>) -> Result<()> {
                 cmd if cmd.starts_with("/set ") => match set(&mut media, cmd[5..].trim()) {
                     Ok(()) => Command::Settings(media.clone()),
                     Err(e) => {
-                        println!("[room] {e} (/set mic NAME|default, /set noise on|off, /set gain on|off, /set height N|0, /set fps N)");
+                        println!("[room] {e} (/set mic NAME|default, /set noise on|off, /set gain on|off, /set volume 0-200, /set height N|0, /set fps N)");
                         continue;
                     }
                 },
@@ -396,7 +396,7 @@ pub async fn run(opts: Options, ui: Arc<dyn Frontend>, mut commands: mpsc::Unbou
             match command {
                 Command::Chat(text) => send_chat(&worker, &text),
                 Command::SendFile(path) => send_file(&worker, &path),
-                Command::GetFile(id) => get_file(&worker, &id),
+                Command::GetFile(id) => get_file(&worker, &id, false),
                 Command::CancelFile(id) => cancel_file(&worker, &id),
                 Command::JoinVoice => join_voice(&worker),
                 Command::VoiceVolume { id, gain } => {
@@ -1770,6 +1770,9 @@ impl Chat {
     }
 }
 
+/// A thumbnail's most characters (the website's limit too).
+const MAX_THUMB_CHARS: usize = 60_000;
+
 /// Validate a chat frame from a peer, with the same limits as the website.
 fn parse_chat(v: &Value) -> Option<ChatMsg> {
     if v["type"] != "chat" {
@@ -1778,10 +1781,16 @@ fn parse_chat(v: &Value) -> Option<ChatMsg> {
     let id = v["id"].as_str()?;
     let text = truncate(v["text"].as_str().unwrap_or(""), 2000);
     let file = v.get("file").and_then(|f| {
+        // a picture's thumbnail: a JPEG data URL, kept small (PROTOCOL.md: Files)
+        let thumb = f["thumb"].as_str().filter(|t| t.starts_with("data:image/jpeg;base64,") && t.len() <= MAX_THUMB_CHARS);
+        let side = |k: &str| f[k].as_u64().filter(|v| *v <= 100_000).unwrap_or(0) as u32;
         Some(crate::events::FileInfo {
             name: crate::files::safe_name(f["name"].as_str()?),
             size: f["size"].as_u64()?,
             from: truncate(f["from"].as_str()?, 64),
+            thumb: thumb.map(str::to_string),
+            w: if thumb.is_some() { side("w") } else { 0 },
+            h: if thumb.is_some() { side("h") } else { 0 },
         })
     });
     if text.trim().is_empty() && file.is_none() {
@@ -1800,6 +1809,11 @@ fn chat_json(m: &ChatMsg) -> String {
     let mut frame = json!({ "type": "chat", "id": m.id, "ts": m.ts, "name": m.name, "text": m.text });
     if let Some(f) = &m.file {
         frame["file"] = json!({ "name": f.name, "size": f.size, "from": f.from });
+        if let Some(thumb) = &f.thumb {
+            frame["file"]["thumb"] = json!(thumb);
+            frame["file"]["w"] = json!(f.w);
+            frame["file"]["h"] = json!(f.h);
+        }
     }
     frame.to_string()
 }
@@ -1896,7 +1910,15 @@ fn setup_chat_channel(app: &Arc<App>, peer: &Arc<Peer>, dc: WebRTCDataChannel) {
         }
         let Some(m) = parse_chat(&frame) else { return };
         if app.chat.lock().unwrap().add(m.clone()) {
+            // a small GIF: fetched by itself, to play in the chat
+            let gif = m.file.as_ref().is_some_and(|f| crate::preview::is_gif(&f.name) && f.size <= crate::preview::GIF_AUTO_BYTES);
+            let id = m.id.clone();
             app.ui.event(Event::Chat { msg: m, mine: false });
+            // (the terminal shows no pictures; HOTARU_FETCH_PREVIEWS: it fetches them anyway, for tests)
+            if gif && (app.ui.wants_media() || std::env::var_os("HOTARU_FETCH_PREVIEWS").is_some()) {
+                let app2 = app.clone();
+                app.runtime.spawn_blocking(move || get_file(&app2, &id, true));
+            }
         }
     });
 }
@@ -1940,6 +1962,7 @@ fn set(media: &mut MediaSettings, what: &str) -> Result<()> {
         "mic" => media.mic = if value == "default" { String::new() } else { value.to_string() },
         "noise" => media.noise_suppression = on()?,
         "gain" => media.auto_gain = on()?,
+        "volume" => media.mic_volume = value.parse::<u32>().ok().filter(|v| *v <= 200).context("volume is a percentage, 0 to 200")?,
         "height" => media.max_height = value.parse().context("height is a number of pixels, or 0")?,
         "fps" => media.fps = value.parse::<u32>().ok().filter(|f| (1..=60).contains(f)).context("fps is 1 to 60")?,
         _ => bail!("no setting {key:?}"),
@@ -1952,13 +1975,23 @@ fn quality(media: &MediaSettings) -> crate::share::Quality {
 }
 
 fn mic_settings(media: &MediaSettings) -> crate::voice::MicSettings {
-    crate::voice::MicSettings { device: media.mic.clone(), noise_suppression: media.noise_suppression, auto_gain: media.auto_gain }
+    crate::voice::MicSettings {
+        device: media.mic.clone(),
+        noise_suppression: media.noise_suppression,
+        auto_gain: media.auto_gain,
+        volume: media.mic_volume.min(200) as f64 / 100.0,
+    }
 }
 
 /// The settings menu changed something: a microphone in use switches at once (everyone keeps
 /// hearing us); the stream settings are for the next share or switch.
 fn change_settings(app: &Arc<App>, media: MediaSettings) {
     let old = std::mem::replace(&mut *app.media.lock().unwrap(), media.clone());
+    if old.mic_volume != media.mic_volume {
+        if let Some(voice) = app.voice.lock().unwrap().as_ref() {
+            voice.set_volume(media.mic_volume.min(200) as f64 / 100.0);
+        }
+    }
     if !old.voice_changed(&media) {
         return;
     }
@@ -2141,18 +2174,29 @@ fn send_file(app: &Arc<App>, path: &std::path::Path) {
         ts: now_ms(),
         name: app.name.clone(),
         text: format!("📎 {name} ({})", crate::files::human_size(size)),
-        file: Some(crate::events::FileInfo { name, size, from: app.cid.clone() }),
+        file: Some({
+            let thumb = crate::preview::thumbnail(path);
+            let (w, h) = thumb.as_ref().map(|t| (t.1, t.2)).unwrap_or((0, 0));
+            crate::events::FileInfo { name, size, from: app.cid.clone(), thumb: thumb.map(|t| t.0), w, h }
+        }),
     };
     app.files.offered.lock().unwrap().insert(m.id.clone(), path.to_path_buf());
     post_chat(app, m);
 }
 
-/// Download the file offered in chat message `id`, from whoever shared it, into Downloads.
-fn get_file(app: &Arc<App>, id: &str) {
-    let fail = |why: String| app.ui.event(Event::File { id: id.to_string(), state: FileState::Failed(why) });
+/// Download the file offered in chat message `id`, from whoever shared it, into Downloads (or,
+/// for a GIF to play in the chat: `preview`, quietly into a temporary folder).
+fn get_file(app: &Arc<App>, id: &str, preview: bool) {
+    let fail = |why: String| {
+        if preview {
+            debug(format!("GIF preview {id}: {why}"));
+        } else {
+            app.ui.event(Event::File { id: id.to_string(), state: FileState::Failed(why) })
+        }
+    };
     let offer = app.chat.lock().unwrap().log.iter().find(|m| m.id == id).cloned();
     let Some((m, f)) = offer.and_then(|m| Some((m.clone(), m.file?))) else { return fail("no such file".into()) };
-    if app.files.incoming.lock().unwrap().values().any(|d| d.offer == id) {
+    if app.files.incoming.lock().unwrap().values().any(|d| d.offer == id && d.preview == preview) {
         return; // already coming
     }
     let open = |p: &Arc<Peer>| {
@@ -2163,7 +2207,7 @@ fn get_file(app: &Arc<App>, id: &str) {
     let Some(peer) = app.all_peers().into_iter().find(|p| *p.cid.lock().unwrap() == f.from && open(p)) else {
         return fail(format!("{} isn't in the room anymore", m.name));
     };
-    let dir = crate::files::downloads_dir();
+    let dir = if preview { crate::files::previews_dir() } else { crate::files::downloads_dir() };
     let _ = std::fs::create_dir_all(&dir);
     let dest = crate::files::free_path(&dir, &f.name);
     let part = crate::files::part_of(&dest);
@@ -2184,12 +2228,15 @@ fn get_file(app: &Arc<App>, id: &str) {
             speed: 0,
             rate_from: (Instant::now(), 0),
             last: Instant::now(),
+            preview,
             file,
             part,
             dest,
         },
     );
-    app.ui.event(Event::File { id: id.to_string(), state: FileState::Downloading { percent: 0, speed: 0 } });
+    if !preview {
+        app.ui.event(Event::File { id: id.to_string(), state: FileState::Downloading { percent: 0, speed: 0 } });
+    }
     if f.size == 0 {
         return finish_download(app, &tid);
     }
@@ -2237,16 +2284,25 @@ fn fail_download(app: &Arc<App>, tid: &crate::files::Tid, why: String) {
     let Some(d) = app.files.incoming.lock().unwrap().remove(tid) else { return };
     drop(d.file);
     let _ = std::fs::remove_file(&d.part);
+    if d.preview {
+        return debug(format!("GIF preview {}: {why}", d.offer));
+    }
     app.ui.event(Event::File { id: d.offer, state: FileState::Failed(why) });
 }
 
 fn finish_download(app: &Arc<App>, tid: &crate::files::Tid) {
     let Some(d) = app.files.incoming.lock().unwrap().remove(tid) else { return };
-    let crate::files::Incoming { offer, mut file, part, dest, .. } = d;
+    let crate::files::Incoming { offer, mut file, part, dest, preview, .. } = d;
     let saved = std::io::Write::flush(&mut file).and_then(|_| {
         drop(file);
         std::fs::rename(&part, &dest)
     });
+    if preview {
+        return match saved {
+            Ok(()) => app.ui.event(Event::Preview { id: offer, path: dest }),
+            Err(e) => debug(format!("GIF preview {offer}: {e}")),
+        };
+    }
     let state = match saved {
         Ok(()) => FileState::Done(dest),
         Err(e) => {
@@ -2276,7 +2332,7 @@ fn receive_file_data(app: &Arc<App>, data: &[u8]) {
                 let percent = (d.got * 100 / d.size.max(1)) as u8;
                 let faster = crate::files::measure(&mut d.speed, &mut d.rate_from, d.got);
                 // the window redraws for each: a new percentage or speed, at most 4 times a second
-                let progress = ((percent != d.shown || faster) && d.shown_at.elapsed() >= Duration::from_millis(250)).then(|| {
+                let progress = (!d.preview && (percent != d.shown || faster) && d.shown_at.elapsed() >= Duration::from_millis(250)).then(|| {
                     d.shown = percent;
                     d.shown_at = Instant::now();
                     (d.offer.clone(), percent, d.speed)

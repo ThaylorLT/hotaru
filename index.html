@@ -184,9 +184,18 @@
   .msg a { color: var(--name); }
   #chatForm { display: flex; align-items: center; gap: 6px; padding: 5px 6px; border-top: 1px solid var(--line); background: var(--panel); backdrop-filter: var(--glass); }
   #chatInput { flex: 1; min-width: 0; }
-  #attach .ic { width: 16px; height: 16px; }
+  /* the emoji picker: just above the message box */
+  #chatForm { position: relative; }
+  #emojiPop { position: absolute; left: 4px; bottom: calc(100% + 4px); z-index: 40; display: grid; grid-template-columns: repeat(8, 32px); gap: 0;
+              padding: 6px; background: var(--popup); border: 1px solid var(--line); border-radius: 4px; box-shadow: 0 4px 14px #0006; }
+  #emojiPop[hidden] { display: none; }
+  #emojiPop button { width: 32px; height: 32px; padding: 0; border: 0; background: none; font-size: 19px; line-height: 1; border-radius: 4px; }
+  #emojiPop button:hover { background: var(--hover); }
+  #attach .ic, #emojiBtn .ic { width: 16px; height: 16px; }
   #chat.dropping { outline: 2px dashed var(--accent); outline-offset: -4px; }
-  .filecard { display: flex; align-items: center; gap: 8px; min-width: 200px; max-width: 320px; padding: 6px 7px; background: var(--panel2); border: 1px solid var(--line); border-radius: 3px; }
+  .filecard { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 200px; max-width: 320px; padding: 6px 7px; background: var(--panel2); border: 1px solid var(--line); border-radius: 3px; }
+  .filecard:has(.pic) { max-width: 336px; } /* room for a 320 px picture */
+  .filecard .pic { flex: 0 0 100%; display: block; max-width: 100%; height: auto; border-radius: 2px; cursor: pointer; }
   .filecard .ic { flex: none; width: 14px; height: 14px; color: var(--accent); }
   .filecard .info { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   .filecard .fname { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -251,6 +260,7 @@
 <div id="themePop" hidden><div class="tp-title">Theme</div><div class="tp-themes"></div><div class="tp-title">Accent</div><div class="tp-accents"></div></div>
 <svg style="display:none" aria-hidden="true">
   <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></symbol>
+  <symbol id="i-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></symbol>
   <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
   <symbol id="i-screen" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8M12 16v4"/></symbol>
   <symbol id="i-speaker" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></symbol>
@@ -303,7 +313,7 @@
     <section id="chat">
       <div id="messages"></div>
       <div id="volPop" hidden><div class="vp-title"></div><div class="vp-row"><button id="vpDown">−</button><span id="vpVal">0%</span><button id="vpUp">+</button><button id="vpReset">Reset</button></div></div>
-      <form id="chatForm"><button type="button" id="attach" class="icon-btn" title="Share files"></button><input id="chatInput" placeholder="Message" maxlength="2000" autocomplete="off"><input type="file" id="filePick" multiple hidden></form>
+      <form id="chatForm"><button type="button" id="attach" class="icon-btn" title="Share files"></button><button type="button" id="emojiBtn" class="icon-btn" title="Emoji"></button><div id="emojiPop" hidden></div><input id="chatInput" placeholder="Message" maxlength="2000" autocomplete="off"><input type="file" id="filePick" multiple hidden></form>
     </section>
   </main>
   <footer id="status">
@@ -1329,12 +1339,20 @@ function addChat(m) {
   const f = m.file;
   const file = f && typeof f.name === 'string' && Number.isSafeInteger(f.size) && f.size >= 0 && typeof f.from === 'string'
     ? { name: safeName(f.name), size: f.size, from: f.from.slice(0, 64) } : null;
+  // a picture's thumbnail: a small JPEG data URL (the app's limits too)
+  if (file && typeof f.thumb === 'string' && f.thumb.startsWith('data:image/jpeg;base64,') && f.thumb.length <= MAX_THUMB_CHARS) {
+    file.thumb = f.thumb;
+    const side = (v) => (Number.isSafeInteger(v) && v > 0 && v <= 100000 ? v : 0);
+    file.w = side(f.w); file.h = side(f.h);
+  }
   if (!text.trim() && !file) return;
   const msg = { id: m.id.slice(0, 64), ts: Number(m.ts) || Date.now(), name: String(m.name || 'anon').slice(0, 32), text };
   if (file) msg.file = file;
   seenIds.add(msg.id);
   insertMessage(msg);
   if (document.hidden && !myIds.has(msg.id)) { unread++; document.title = `(${unread}) hotaru`; }
+  // a small GIF: fetched by itself, to play in the chat
+  if (file && file.from !== cid && isGif(file.name) && file.size <= GIF_AUTO_BYTES) getFile(msg.id, true);
 }
 
 function addSystem(text) {
@@ -1351,6 +1369,38 @@ const CHUNK = 16 * 1024, MAX_BUFFERED = 1024 * 1024;
 const offered = new Map();    // our shared files: message id → File (gone when the page reloads)
 const downloads = new Map();  // transfer id (hex) → { id, from, size, got, parts, name, pct, last }
 const fileStates = new Map(); // message id → { kind: 'downloading'|'done'|'failed', pct, why, url }
+const previews = new Map();   // message id → URL of a GIF fetched to play in the chat (or our own picture)
+const MAX_THUMB_CHARS = 60000, GIF_AUTO_BYTES = 8 * 1024 * 1024;
+const isImage = (name) => /\.(jpe?g|png|gif|webp|bmp)$/i.test(name);
+const isGif = (name) => /\.gif$/i.test(name);
+
+// a picture's thumbnail to send with it: at most 320 px, a JPEG small enough for one chat message
+async function thumbnail(file) {
+  if (!isImage(file.name) || file.size > 40 * 1024 * 1024) return null;
+  try {
+    const bmp = await createImageBitmap(file);
+    for (const side of [320, 240, 160]) {
+      const scale = Math.min(1, side / Math.max(bmp.width, bmp.height));
+      const c = Object.assign(document.createElement('canvas'), { width: Math.max(1, Math.round(bmp.width * scale)), height: Math.max(1, Math.round(bmp.height * scale)) });
+      const g = c.getContext('2d');
+      g.fillStyle = '#fff'; // JPEG has no transparency: see-through parts become white
+      g.fillRect(0, 0, c.width, c.height);
+      g.drawImage(bmp, 0, 0, c.width, c.height);
+      for (const q of [0.8, 0.65, 0.5]) {
+        const url = c.toDataURL('image/jpeg', q);
+        if (url.length <= 48000) return { thumb: url, w: bmp.width, h: bmp.height };
+      }
+    }
+  } catch {}
+  return null;
+}
+
+// how big a picture shows in the chat: at most 320×240, never bigger than it is (same as the app)
+function displaySize(w, h) {
+  if (!w || !h) return null;
+  const k = Math.min(320 / w, 240 / h, 1);
+  return [Math.round(w * k), Math.round(h * k)];
+}
 const sending = new Map();    // transfer id → { stop }
 const hex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 const unhex = (s) => Uint8Array.from(s.match(/../g), (h) => parseInt(h, 16));
@@ -1376,8 +1426,21 @@ function fileCard(m) {
   const name = document.createElement('span'); name.className = 'fname'; name.textContent = m.file.name; name.title = m.file.name;
   const sub = document.createElement('span'); sub.className = 'fsub';
   info.append(name, sub);
-  card.append(icon('attach'), info);
   const st = fileStates.get(m.id);
+  // the picture: a playing GIF or our own picture, the downloaded one, or the thumbnail
+  const pic = previews.get(m.id) || (st?.kind === 'done' && isImage(m.file.name) ? st.url : null) || m.file.thumb;
+  if (pic) {
+    const img = Object.assign(document.createElement('img'), { className: 'pic', src: pic, alt: m.file.name });
+    const size = displaySize(m.file.w, m.file.h);
+    if (size) [img.width, img.height] = size;
+    img.onclick = () => {
+      const url = previews.get(m.id) || (fileStates.get(m.id)?.kind === 'done' ? fileStates.get(m.id).url : null);
+      if (url) window.open(url, '_blank', 'noopener');
+      else if (m.file.from !== cid && !fileStates.get(m.id)) getFile(m.id);
+    };
+    card.append(img);
+  }
+  card.append(icon('attach'), info);
   const size = humanSize(m.file.size);
   const action = (label, primary, onclick) => {
     const b = document.createElement('button');
@@ -1401,11 +1464,14 @@ function setFileState(id, st) {
   if (el) el.replaceWith(fileCard(m));
 }
 
-function shareFiles(list) {
+async function shareFiles(list) {
   if (!joined) return;
-  for (const f of list) {
+  for (const f of [...list]) {
     const name = safeName(f.name);
     const m = { id: crypto.randomUUID(), ts: Date.now(), name: myName, text: `📎 ${name} (${humanSize(f.size)})`, file: { name, size: f.size, from: cid } };
+    const t = await thumbnail(f);
+    if (t) Object.assign(m.file, t);
+    if (t && isGif(name)) previews.set(m.id, URL.createObjectURL(f)); // our own GIF plays too
     offered.set(m.id, f);
     myIds.add(m.id);
     addChat(m);
@@ -1413,15 +1479,16 @@ function shareFiles(list) {
   }
 }
 
-function getFile(id) {
+// preview: a GIF fetched by itself to play in the chat (no progress, not saved)
+function getFile(id, preview = false) {
   const m = chatLog.find((x) => x.id === id);
-  if (!m?.file || [...downloads.values()].some((d) => d.id === id)) return;
+  if (!m?.file || [...downloads.values()].some((d) => d.id === id && d.preview === preview)) return;
   const peer = [...peers.values()].find((p) => p.cid === m.file.from && p.dc?.readyState === 'open');
-  if (!peer) return setFileState(id, { kind: 'failed', why: `${m.name} isn't in the room anymore` });
+  if (!peer) return preview || setFileState(id, { kind: 'failed', why: `${m.name} isn't in the room anymore` });
   const tid = hex(crypto.getRandomValues(new Uint8Array(16)));
   downloads.set(tid, { id, from: m.file.from, size: m.file.size, got: 0, parts: [], name: m.file.name, pct: 0, last: Date.now(),
-    speed: 0, rateFrom: [Date.now(), 0], shownAt: 0 });
-  setFileState(id, { kind: 'downloading', pct: 0 });
+    speed: 0, rateFrom: [Date.now(), 0], shownAt: 0, preview });
+  if (!preview) setFileState(id, { kind: 'downloading', pct: 0 });
   if (m.file.size === 0) return finishDownload(tid);
   dcSend(peer, { type: 'file-get', id, tid });
 }
@@ -1439,13 +1506,18 @@ function failDownload(tid, why) {
   const d = downloads.get(tid);
   if (!d) return;
   downloads.delete(tid);
-  setFileState(d.id, { kind: 'failed', why });
+  if (!d.preview) setFileState(d.id, { kind: 'failed', why });
 }
 
 function finishDownload(tid) {
   const d = downloads.get(tid);
   downloads.delete(tid);
-  const url = URL.createObjectURL(new Blob(d.parts));
+  const type = isGif(d.name) ? 'image/gif' : '';
+  const url = URL.createObjectURL(new Blob(d.parts, { type }));
+  if (d.preview) {
+    previews.set(d.id, url);
+    return setFileState(d.id, fileStates.get(d.id)); // the card again, now playing
+  }
   saveUrl(url, d.name);
   setFileState(d.id, { kind: 'done', url });
 }
@@ -1467,6 +1539,7 @@ function onFileData(buf) {
   d.got += piece.byteLength;
   d.last = Date.now();
   if (d.got >= d.size) return finishDownload(tid);
+  if (d.preview) return;
   const pct = Math.floor((d.got * 100) / d.size);
   // how fast: measured once a second, smoothed with the last measurement
   let faster = false;
@@ -1534,6 +1607,26 @@ async function serveFile(peer, id, tid) {
 
 $('attach').append(icon('attach'));
 $('attach').onclick = () => $('filePick').click();
+// the emoji picker (the same emoji as the app's)
+const EMOJI = ['😀', '😂', '🤣', '😊', '😍', '🥰', '😎', '🤔', '😅', '😭', '😡', '😴', '🤯', '😱', '🥳', '😏',
+  '🙄', '😬', '😳', '🥺', '💀', '🤡', '👀', '🫠', '👍', '👎', '👏', '🙏', '💪', '🤝', '👋', '✌️',
+  '❤️', '💔', '🔥', '✨', '🎉', '💯', '✅', '❌', '🍕', '🍺', '☕', '🎮', '🎧', '🌙', '⭐', '🐸'];
+$('emojiBtn').append(icon('smile'));
+$('emojiPop').append(...EMOJI.map((e) => {
+  const b = Object.assign(document.createElement('button'), { type: 'button', textContent: e, title: e });
+  b.onclick = () => {
+    const input = $('chatInput');
+    const at = input.selectionStart ?? input.value.length;
+    input.setRangeText(e, at, input.selectionEnd ?? at, 'end'); // where the cursor is
+    $('emojiPop').hidden = true;
+    input.focus();
+  };
+  return b;
+}));
+$('emojiBtn').onclick = (e) => { e.stopPropagation(); $('emojiPop').hidden = !$('emojiPop').hidden; };
+document.addEventListener('click', (e) => { if (!$('emojiPop').contains(e.target)) $('emojiPop').hidden = true; });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('emojiPop').hidden = true; });
+
 $('filePick').onchange = () => { shareFiles($('filePick').files); $('filePick').value = ''; };
 // drop files anywhere in the room to share them
 const dragsFiles = (e) => joined && e.dataTransfer?.types.includes('Files');

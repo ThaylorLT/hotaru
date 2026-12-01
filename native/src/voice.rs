@@ -6,6 +6,7 @@
 //! voices are played by incoming.rs; their level meters post the same "level" messages, which
 //! `Meter` turns into speaking / not speaking.
 
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -39,6 +40,18 @@ pub struct MicSettings {
     pub device: String,
     pub noise_suppression: bool,
     pub auto_gain: bool,
+    /// our own volume: 1.0 as the microphone gives it, up to 2.0
+    pub volume: f64,
+}
+
+/// How loud the microphone is right now (0–1, for the settings menu's meter), as f32 bits; and
+/// whether a microphone is open at all.
+static LEVEL: AtomicU32 = AtomicU32::new(0);
+static OPEN: AtomicBool = AtomicBool::new(false);
+
+/// The microphone's level for the settings menu: None when it isn't open (not in voice).
+pub fn level() -> Option<f32> {
+    OPEN.load(Ordering::Relaxed).then(|| f32::from_bits(LEVEL.load(Ordering::Relaxed)))
 }
 
 impl Voice {
@@ -74,6 +87,7 @@ impl Voice {
         }
         let mute = pipeline.by_name("mute").context("mute missing")?;
         mute.set_property("mute", muted);
+        mute.set_property("volume", mic.volume.clamp(0.0, 2.0));
         let source = mic_source(&mic.device)?;
         pipeline.add(&source)?;
         source.link(&pipeline.by_name("micq").context("queue missing")?).context("can't connect the microphone")?;
@@ -98,6 +112,11 @@ impl Voice {
                 }
                 match msg.view() {
                     gst::MessageView::Element(e) => {
+                        if let Some(db) = e.structure().and_then(rms_db) {
+                            // -60 dB (quiet room) to 0 dB (as loud as it gets)
+                            LEVEL.store((((db + 60.0) / 60.0).clamp(0.0, 1.0) as f32).to_bits(), Ordering::Relaxed);
+                            OPEN.store(true, Ordering::Relaxed);
+                        }
                         if let Some(change) = e.structure().and_then(|s| meter.update(s)) {
                             on_speaking(change);
                         }
@@ -109,9 +128,16 @@ impl Voice {
                     _ => {}
                 }
             }
+            OPEN.store(false, Ordering::Relaxed);
+            LEVEL.store(0, Ordering::Relaxed);
             on_speaking(false);
         });
         Ok(Voice { pipeline, outputs, mute, on_speaking })
+    }
+
+    /// Our own volume (the settings menu), right away.
+    pub fn set_volume(&self, volume: f64) {
+        self.mute.set_property("volume", volume.clamp(0.0, 2.0));
     }
 
     /// Silence the microphone (muted or deafened): others get silence, not nothing.
@@ -245,6 +271,14 @@ fn fan_out(pipeline: &gst::Pipeline, outputs: Outputs) -> Result<()> {
 }
 
 /// Speaking or not, from a level meter's messages (RMS of the first channel, in dB).
+/// A "level" message's loudness (dB, the first channel).
+fn rms_db(s: &gst::StructureRef) -> Option<f64> {
+    if s.name() != "level" {
+        return None;
+    }
+    s.get::<gst::glib::ValueArray>("rms").ok()?.first()?.get::<f64>().ok()
+}
+
 #[derive(Default)]
 pub struct Meter {
     speaking: bool,
@@ -254,11 +288,7 @@ pub struct Meter {
 impl Meter {
     /// A "level" message: returns the new state when it changed.
     pub fn update(&mut self, s: &gst::StructureRef) -> Option<bool> {
-        if s.name() != "level" {
-            return None;
-        }
-        let rms = s.get::<gst::glib::ValueArray>("rms").ok()?.first()?.get::<f64>().ok()?;
-        Some(rms).and_then(|db| self.level(db))
+        rms_db(s).and_then(|db| self.level(db))
     }
 
     fn level(&mut self, db: f64) -> Option<bool> {

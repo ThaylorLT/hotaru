@@ -117,6 +117,11 @@ export struct Line {
     file-state: string,
     file-failed: bool,
     file-action: string,
+    // a picture: its thumbnail (or a GIF's frame) and the size it shows at
+    has-preview: bool,
+    preview: image,
+    preview-w: float,
+    preview-h: float,
 }
 
 component Icon inherits Image {
@@ -355,6 +360,12 @@ component Field inherits Rectangle {
     border-color: input.has-focus ? Theme.accent : Theme.line;
     forward-focus: input;
     public function focus-it() { input.focus(); }
+    // an emoji from the picker: at the end, and typing goes on after it
+    public function add(s: string) {
+        input.text = input.text + s;
+        input.focus();
+        input.set-selection-offsets(999999, 999999);
+    }
     Text {
         x: 8px;
         text: root.placeholder;
@@ -810,6 +821,27 @@ component ChatRow inherits Rectangle {
                 border-width: 1px;
                 border-color: Theme.line;
                 border-radius: 3px;
+                VerticalLayout {
+                if line.has-preview: Rectangle {
+                    // the picture: click to open it (or download it first)
+                    height: line.preview-h * 1px + 8px;
+                    HorizontalLayout {
+                        padding-left: 4px;
+                        padding-top: 4px;
+                        padding-right: 4px;
+                        alignment: start;
+                        Image {
+                            source: line.preview;
+                            width: line.preview-w * 1px;
+                            height: line.preview-h * 1px;
+                            image-fit: contain;
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.file-action("Preview"); }
+                            }
+                        }
+                    }
+                }
                 HorizontalLayout {
                     padding: 7px;
                     spacing: 8px;
@@ -843,6 +875,7 @@ component ChatRow inherits Rectangle {
                             clicked => { root.file-action(line.file-action); }
                         }
                     }
+                }
                 }
             }
         }
@@ -1008,6 +1041,16 @@ export component MainWindow inherits Window {
     in property <string> share-status;
     in property <string> notice;
     callback send-chat(string);
+    in-out property <bool> emoji-open;
+    // the emoji picker's (the same as the website's)
+    out property <[string]> emoji: [
+        "😀", "😂", "🤣", "😊", "😍", "🥰", "😎", "🤔",
+        "😅", "😭", "😡", "😴", "🤯", "😱", "🥳", "😏",
+        "🙄", "😬", "😳", "🥺", "💀", "🤡", "👀", "🫠",
+        "👍", "👎", "👏", "🙏", "💪", "🤝", "👋", "✌️",
+        "❤️", "💔", "🔥", "✨", "🎉", "💯", "✅", "❌",
+        "🍕", "🍺", "☕", "🎮", "🎧", "🌙", "⭐", "🐸",
+    ];
     // files: pick one to share; a file line's button ("Download", "Cancel", "Show")
     callback attach-file();
     callback file-action(string, string);
@@ -1044,6 +1087,9 @@ export component MainWindow inherits Window {
     in property <bool> mic-processing; // GStreamer can clean up the microphone (webrtcdsp)
     in property <bool> noise-suppression;
     in property <bool> auto-gain;
+    in property <int> mic-volume; // percent
+    in property <bool> mic-live; // in voice: the meter shows the microphone
+    in property <float> mic-level; // 0–1
     in property <int> resolution-index; // as captured, 1440p, 1080p, 720p
     in property <int> fps-index; // 60, 30
     callback open-settings();
@@ -1339,10 +1385,47 @@ export component MainWindow inherits Window {
                                 icon: @image-url("icons/attach.svg");
                                 clicked => { root.attach-file(); }
                             }
-                            chat-field := Field {
-                                x: 34px;
+                            emoji-btn := IconBtn {
+                                x: 32px;
                                 y: (parent.height - self.height) / 2;
-                                width: parent.width - 40px;
+                                size: 16px;
+                                icon: @image-url("icons/smile.svg");
+                                clicked => { root.emoji-open = !root.emoji-open; }
+                            }
+                            // the emoji picker: just above the message box (drawn over the chat)
+                            if root.emoji-open: Rectangle {
+                                x: 4px;
+                                y: -self.height - 4px;
+                                width: 8 * 32px + 12px;
+                                height: ceil(root.emoji.length / 8) * 32px + 12px;
+                                background: Theme.popup;
+                                border-width: 1px;
+                                border-color: Theme.line;
+                                border-radius: 4px;
+                                drop-shadow-blur: 8px;
+                                drop-shadow-color: #00000060;
+                                TouchArea { } // clicks between the emoji don't reach the chat
+                                for e[i] in root.emoji: Rectangle {
+                                    x: 6px + mod(i, 8) * 32px;
+                                    y: 6px + floor(i / 8) * 32px;
+                                    width: 32px;
+                                    height: 32px;
+                                    border-radius: 4px;
+                                    background: eta.has-hover ? Theme.hover : transparent;
+                                    Text { text: e; font-size: 18px; horizontal-alignment: center; vertical-alignment: center; }
+                                    eta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            chat-field.add(e);
+                                            root.emoji-open = false;
+                                        }
+                                    }
+                                }
+                            }
+                            chat-field := Field {
+                                x: 58px;
+                                y: (parent.height - self.height) / 2;
+                                width: parent.width - 64px;
                                 placeholder: "Message";
                                 accepted(text) => {
                                     if text != "" {
@@ -1518,6 +1601,61 @@ export component MainWindow inherits Window {
                             }
                         }
                     }
+                }
+                HorizontalLayout {
+                    spacing: 4px;
+                    Text {
+                        text: "Mic volume";
+                        color: Theme.text;
+                        font-size: Theme.font;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    Btn {
+                        width: 30px;
+                        text: "−";
+                        clicked => { root.setting("mic-volume", max(0, root.mic-volume - 10)); }
+                    }
+                    Text {
+                        width: 52px;
+                        text: root.mic-volume + "%";
+                        color: root.mic-volume == 100 ? Theme.text : Theme.accent;
+                        font-size: 14px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    Btn {
+                        width: 30px;
+                        text: "+";
+                        clicked => { root.setting("mic-volume", min(200, root.mic-volume + 10)); }
+                    }
+                    Btn {
+                        width: 50px;
+                        text: "Reset";
+                        enabled: root.mic-volume != 100;
+                        clicked => { root.setting("mic-volume", 100); }
+                    }
+                }
+                // how loud you are (while in voice), to set the volume by
+                Rectangle {
+                    height: 8px;
+                    border-radius: 4px;
+                    background: Theme.field;
+                    border-width: 1px;
+                    border-color: Theme.line;
+                    Rectangle {
+                        x: 0;
+                        width: parent.width * (root.mic-live ? root.mic-level : 0);
+                        border-radius: 4px;
+                        background: root.mic-level > 0.92 ? Theme.bad : Theme.ok;
+                        animate width { duration: 70ms; }
+                    }
+                }
+                if !root.mic-live: Text {
+                    text: "Join voice to see how loud you are.";
+                    color: Theme.dim;
+                    font-size: 12px;
                 }
                 Check {
                     text: "Noise suppression";

@@ -108,6 +108,10 @@ The sharer has to still be in the room.
   `{"type":"chat","id":"<uuid>","ts":…,"name":"Lucas","text":"📎 song.mp3 (4.2 MB)","file":{"name":"song.mp3","size":4404019,"from":"<sharer's cid>"}}`.
   `text` is for clients that don't know files. `from` is the sharer's `hello.cid`: history reaches
   people through others, so this says whom to ask. `name` ≤ 200 chars, no path.
+- **Pictures** (jpg, png, gif, webp, bmp): the offer can carry `"thumb":"data:image/jpeg;base64,…"`
+  (at most 320 px, ≤ 60 000 characters; anything else is dropped) and the picture's size `"w"`,
+  `"h"`, so everyone sees it right away. It shows at most 320×240. A GIF of up to 8 MB is fetched
+  by itself (a normal `file-get`) to play in the chat; it isn't saved unless asked for.
 - **Request:** the downloader sends the sharer `{"type":"file-get","id":"<offer id>","tid":"<32 hex chars>"}`.
   `tid` is a new random transfer id per download.
 - **Data:** the sharer answers with binary frames: the 16 bytes of `tid`, then up to 16 KiB of the

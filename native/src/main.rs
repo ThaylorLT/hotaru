@@ -20,6 +20,7 @@ mod incoming;
 mod picker;
 mod titlebar;
 mod update;
+mod preview;
 mod pwcapture;
 mod room;
 mod share;

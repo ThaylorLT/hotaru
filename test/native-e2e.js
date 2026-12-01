@@ -52,7 +52,7 @@ function startGameWindow() {
 function startNative(link, name) {
   // HOTARU_FAKE_SCREEN: /share sends a moving test picture instead of opening the screen picker
   // ('2': every other /share or /switch gets another picture and size, to see a switch happen)
-  const env = { ...process.env, HOTARU_FAKE_SCREEN: '2', XDG_DOWNLOAD_DIR: NATIVE_DOWNLOADS, HOTARU_FAKE_MIC: '1', HOTARU_SHOW_SPEAKING: '1' };
+  const env = { ...process.env, HOTARU_FAKE_SCREEN: '2', XDG_DOWNLOAD_DIR: NATIVE_DOWNLOADS, HOTARU_FAKE_MIC: '1', HOTARU_SHOW_SPEAKING: '1', HOTARU_FETCH_PREVIEWS: '1' };
   if (AUDIO) env.HOTARU_FAKE_AUDIO_PID = String(gameWindow.pid);
   const proc = spawn(BIN, ['join', link, '--name', name], { stdio: ['pipe', 'pipe', 'pipe'], env });
   const lines = [];
@@ -332,6 +332,12 @@ function startNative(link, name) {
       check('native: switches the microphone while in voice', await until(() => native.has(/^\[voice\] microphone switched$/)), native.lines.filter((l) => l.startsWith('[voice]')).join('\n'));
       const bytesBefore = (await nativeVoice(a)).bytes;
       check('browser: still hears the app after the switch', !!(await until(async () => { const v = await nativeVoice(a); return v.level > 0.01 && v.bytes > bytesBefore + 2000; })), JSON.stringify(await nativeVoice(a)));
+      // our own volume (settings menu): right away, without switching anything
+      native.say('/set volume 0');
+      check('browser: hears nothing at mic volume 0%', !!(await until(async () => (await nativeVoice(a)).level < 0.002)), JSON.stringify(await nativeVoice(a)));
+      native.say('/set volume 100');
+      check('browser: hears the app again at 100%', !!(await until(async () => (await nativeVoice(a)).level > 0.01)), JSON.stringify(await nativeVoice(a)));
+      check('native: a volume change is no microphone switch', native.lines.filter((l) => l === '[voice] microphone switched').length === 1, native.lines.filter((l) => l.startsWith('[voice]')).join('\n'));
       native.say('/deaf');
       check('browser: sees the app deafened', !!(await until(async () => (await nativeVoice(a)).state?.deaf)));
       native.say('/undeaf');
@@ -383,6 +389,30 @@ function startNative(link, name) {
       native.say(`/get ${offer?.[1]}`);
       const second = await until(() => native.lines.filter((l) => /^\[file\] \S+: saved to /.test(l)).length >= 2, 30000);
       check('native: downloading again saves "name (1)"', second && fs.existsSync(path.join(NATIVE_DOWNLOADS, 'do navegador (1).bin')), fs.readdirSync(NATIVE_DOWNLOADS).join());
+      // pictures: noisy ones, so the thumbnails come out as big as they're allowed to be
+      require('child_process').execFileSync('python3', ['-c', `
+import random
+from PIL import Image
+random.seed(1)
+for name, size in (('ruido do app.png', (1800, 1200)), ('ruido do navegador.png', (1600, 1600))):
+    im = Image.new('RGB', size); im.putdata([(random.randrange(256), random.randrange(256), random.randrange(256)) for _ in range(size[0] * size[1])]); im.save('${FILES}/' + name)
+frames = [Image.new('RGB', (100, 60), (i * 20, 80, 160)) for i in range(8)]
+frames[0].save('${FILES}/pulo.gif', save_all=True, append_images=frames[1:], duration=90, loop=0)`]);
+      native.say(`/send ${path.join(FILES, 'ruido do app.png')}`);
+      const appPic = await until(() => a.evaluate(() => {
+        const c = [...document.querySelectorAll('.filecard')].find((x) => x.querySelector('.fname').textContent === 'ruido do app.png');
+        const img = c?.querySelector('img.pic');
+        return img && img.complete && img.naturalWidth > 0 && { src: img.src.slice(0, 23), chars: img.src.length, w: img.width, h: img.height };
+      }));
+      check('browser: the app\'s picture shows as a thumbnail', appPic?.src === 'data:image/jpeg;base64,' && appPic.w === 320 && appPic.h === 213, JSON.stringify(appPic));
+      await (await a.$('#filePick')).uploadFile(path.join(FILES, 'ruido do navegador.png'));
+      const bigThumb = await until(() => native.lines.find((l) => l.includes('ruido do navegador.png')));
+      const sentChars = await a.evaluate(() => chatLog.find((m) => m.file?.name === 'ruido do navegador.png')?.file.thumb?.length);
+      check('native: gets a picture offer with a full-size thumbnail', !!bigThumb && sentChars > 30000, `${sentChars} chars; ${bigThumb}`);
+      await (await a.$('#filePick')).uploadFile(path.join(FILES, 'pulo.gif'));
+      const gifLine = await until(() => native.lines.find((l) => /^\[file\] \S+: preview at .*pulo\.gif$/.test(l)), 20000);
+      check('native: a small GIF downloads by itself to play', !!gifLine, native.lines.filter((l) => l.startsWith('[file]')).join('\n'));
+      check('native: the GIF preview isn\'t in Downloads', !fs.existsSync(path.join(NATIVE_DOWNLOADS, 'pulo.gif')), fs.readdirSync(NATIVE_DOWNLOADS).join());
     }
 
     // 11. the native client leaves

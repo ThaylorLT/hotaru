@@ -189,6 +189,31 @@ const tiles = (p) => p.$$eval('.tile', (els) => els.map((t) => {
       check('files: chat kept working during the transfer', (await msgs(a)).some((m) => m.text?.includes('baixando')));
       const after = await b.evaluate(() => [...document.querySelectorAll('.filecard')].pop().querySelector('.fsub').textContent);
       check('files: card says downloaded', after.includes('downloaded'), after);
+      // Pictures: a photo comes with a thumbnail; a small GIF downloads by itself and plays
+      {
+        const { execFileSync } = require('child_process');
+        execFileSync('python3', ['-c', `
+from PIL import Image, ImageDraw
+im = Image.new('RGB', (1600, 1000), (240, 140, 80)); ImageDraw.Draw(im).ellipse((650, 380, 950, 680), fill=(255, 220, 120)); im.save('${dir}/sunset.png')
+frames = [Image.new('RGB', (120, 80), (20, 30, 60 + i * 8)) for i in range(10)]
+frames[0].save('${dir}/dance.gif', save_all=True, append_images=frames[1:], duration=80, loop=0)`]);
+        await (await a.$('#filePick')).uploadFile(path.join(dir, 'sunset.png'));
+        const photo = await until(() => b.evaluate(() => {
+          const c = [...document.querySelectorAll('.filecard')].find((x) => x.querySelector('.fname').textContent === 'sunset.png');
+          const img = c?.querySelector('img.pic');
+          return img && img.complete && img.naturalWidth > 0 && { src: img.src.slice(0, 23), w: img.width, h: img.height, natural: img.naturalWidth };
+        }));
+        check('pictures: a photo shows as a thumbnail (320x200, from the sender)', photo?.src === 'data:image/jpeg;base64,' && photo.w === 320 && photo.h === 200 && photo.natural <= 320, JSON.stringify(photo));
+        await (await a.$('#filePick')).uploadFile(path.join(dir, 'dance.gif'));
+        const gif = await until(() => b.evaluate(() => {
+          const c = [...document.querySelectorAll('.filecard')].find((x) => x.querySelector('.fname').textContent === 'dance.gif');
+          const img = c?.querySelector('img.pic');
+          return img && img.src.startsWith('blob:') && { src: img.src.slice(0, 5), button: c.querySelector('button')?.textContent };
+        }), 15000);
+        check('pictures: a GIF downloads by itself and plays (still offered to download)', gif?.src === 'blob:' && gif.button === 'Download', JSON.stringify(gif));
+        const ownGif = await a.evaluate(() => [...document.querySelectorAll('.filecard')].find((x) => x.querySelector('.fname').textContent === 'dance.gif')?.querySelector('img.pic')?.src.slice(0, 5));
+        check('pictures: the sender sees their own GIF playing', ownGif === 'blob:', ownGif);
+      }
       const rates = await b.evaluate(() => [speedAndEta(0, 5), speedAndEta(2e6, 3e7), speedAndEta(1e6, 3e8), speedAndEta(1e6, 4e9)]);
       check('files: download speed and time left read right', JSON.stringify(rates) === JSON.stringify(['', '2.0 MB/s, 15 s left', '1.0 MB/s, 5 min left', '1.0 MB/s, 1 h 6 min left']), JSON.stringify(rates));
       const refused = await b.evaluate(async () => {
@@ -342,6 +367,20 @@ const tiles = (p) => p.$$eval('.tile', (els) => els.map((t) => {
 
     const self = await a.$eval('.member.self .name', (e) => e.textContent);
     check('own name in the member list', self === 'Lucas (you)', self);
+
+    // Emoji: the picker puts one where the cursor is, then closes
+    const emo = await a.evaluate(() => {
+      const input = $('chatInput');
+      input.value = 'oi tudo bem';
+      input.setSelectionRange(2, 2);
+      $('emojiBtn').click();
+      const open = !$('emojiPop').hidden;
+      [...$('emojiPop').children].find((b) => b.textContent === '🔥').click();
+      const out = { open, value: input.value, closed: $('emojiPop').hidden, count: $('emojiPop').children.length };
+      input.value = '';
+      return out;
+    });
+    check('emoji: the picker puts 🔥 at the cursor and closes', emo.open && emo.value === 'oi🔥 tudo bem' && emo.closed && emo.count === 48, JSON.stringify(emo));
 
     // Themes: the menu behind the sliders button picks a theme and an accent, both remembered
     const theme = await a.evaluate(() => {
