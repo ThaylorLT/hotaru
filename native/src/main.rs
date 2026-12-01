@@ -14,6 +14,7 @@
 
 mod audio;
 mod crypto;
+mod emoji;
 mod events;
 mod files;
 mod incoming;

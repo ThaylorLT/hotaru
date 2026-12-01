@@ -1928,7 +1928,7 @@ fn send_chat(app: &Arc<App>, text: &str) {
         id: uuid::Uuid::new_v4().to_string(),
         ts: now_ms(),
         name: app.name.clone(),
-        text: truncate(text, 2000),
+        text: truncate(&crate::emoji::shortcodes(text), 2000),
         file: None,
     };
     post_chat(app, m);

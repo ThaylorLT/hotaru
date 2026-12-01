@@ -351,6 +351,10 @@ function startNative(link, name) {
       check('browser: the app\'s screen still plays after voice', !!(await until(() => playing(a))));
     }
 
+    // shortcodes: the app sends :fire:, the browser shows 🔥
+    native.say('pronto :fire: :thumbsup:');
+    check('browser: the app\'s :fire: arrives as 🔥', !!(await until(() => a.evaluate(() => chatLog.some((m) => m.text === 'pronto 🔥 👍'))), 10000), JSON.stringify(await a.evaluate(() => chatLog.slice(-3).map((m) => m.text))));
+
     // files between the app and a browser, both ways, byte for byte (while the app shares its screen)
     {
       const crypto = require('crypto');

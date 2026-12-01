@@ -380,6 +380,8 @@ frames[0].save('${dir}/dance.gif', save_all=True, append_images=frames[1:], dura
       input.value = '';
       return out;
     });
+    const codes = await a.evaluate(() => [shortcodes(':smile: oi :fire::fire:'), shortcodes('são 10:30 e :nope: fica'), shortcodes('http://localhost:3600/#abc'), shortcodes(':+1: :THUMBSUP: ::')]);
+    check('emoji: shortcodes become emoji (the same as the app)', JSON.stringify(codes) === JSON.stringify(['😄 oi 🔥🔥', 'são 10:30 e :nope: fica', 'http://localhost:3600/#abc', '👍 👍 ::']), JSON.stringify(codes));
     check('emoji: the picker puts 🔥 at the cursor and closes', emo.open && emo.value === 'oi🔥 tudo bem' && emo.closed && emo.count === 48, JSON.stringify(emo));
 
     // Themes: the menu behind the sliders button picks a theme and an accent, both remembered
