@@ -422,7 +422,7 @@ const cid = crypto.randomUUID(); // who we are across reconnects (hello.cid, see
 const knownCids = new Set();     // everyone we've been connected to: a hello from one of them means they're back
 // keep: everyone we still have a working connection to (see PROTOCOL.md, "Server restarts")
 const alive = (p) => !['failed', 'closed'].includes(p.pc.connectionState);
-const hello = () => ({ hello: { name: myName, cid, keep: [...peers.values()].filter((p) => p.cid && alive(p)).map((p) => p.cid) } });
+const hello = () => ({ hello: { name: myName, cid, reconnect: true, keep: [...peers.values()].filter((p) => p.cid && alive(p) && !p.retired).map((p) => p.cid) } });
 // people the server told us about whose hello hasn't come yet: id -> { initiator, isNew }.
 // Their connection is made once it does: it may be one we keep (adopt).
 const pending = new Map();
@@ -815,11 +815,27 @@ $('copyBtn').onclick = async () => {
 // The newcomer is the "initiator": it opens the chat channel and makes the first offer.
 // Existing peers wait for that offer before adding their own stream, so the first
 // negotiation never collides (a collision there can leave the connection stuck).
+let rebuilds = 0;
+
+// Our connection to someone failed (or stayed disconnected) while the server still reaches them:
+// make a fresh one, as if they'd left and come back, but quietly (PROTOCOL.md: Reconnect). The old
+// one becomes an orphan, which their fresh hello replaces: no "left", no "joined". The same as the app.
+function rebuild(peer) {
+  if (peer.orphan || peer.retired || byId(peer.id) !== peer) return;
+  peer.retired = true;
+  peer.orphan = true;
+  pending.set(peer.id, { initiator: Number(myId) > Number(peer.id), isNew: false }); // the newer of us offers
+  signal(peer.id, { reconnect: true });
+  signal(peer.id, hello());
+}
+
 function createPeer(id, initiator) {
   const pc = new RTCPeerConnection({ iceServers });
   // name arrives in the encrypted "hello" — the server never sees it
-  const key = keyOf(id);
-  const peer = { id, key, cid: null, orphan: false, pc, name: '…', polite: Number(myId) > Number(id), makingOffer: false, ignoreOffer: false, senders: [], streams: new Set() };
+  // "<session>-<id>", unless that's the failed connection this one replaces (rebuild)
+  let key = keyOf(id);
+  if (peers.has(key)) key += `-${++rebuilds}`;
+  const peer = { id, key, cid: null, orphan: false, retired: false, canRebuild: false, made: Date.now(), pc, name: '…', polite: Number(myId) > Number(id), makingOffer: false, ignoreOffer: false, senders: [], streams: new Set() };
   peers.set(key, peer);
   // a connection from before a server restart can't be renegotiated: its id means someone else now
   const send = (data) => { if (!peer.orphan) signal(peer.id, data); };
@@ -835,7 +851,16 @@ function createPeer(id, initiator) {
   pc.onicecandidate = ({ candidate }) => candidate && send({ candidate });
   pc.onconnectionstatechange = () => {
     renderMembers();
-    if (pc.connectionState === 'failed') { if (peer.orphan) dropOrphan(peer); else pc.restartIce(); }
+    if (peer.retired) return;
+    if (pc.connectionState === 'failed') {
+      if (peer.orphan) dropOrphan(peer);
+      else if (peer.canRebuild) rebuild(peer);
+      else pc.restartIce();
+    }
+    // a dropped network often comes back by itself; if it hasn't in 10 s, start over
+    if (pc.connectionState === 'disconnected' && peer.canRebuild) {
+      setTimeout(() => { if (pc.connectionState === 'disconnected') rebuild(peer); }, 10000);
+    }
   };
   pc.ontrack = ({ streams: [stream] }) => {
     if (!stream) return;
@@ -926,7 +951,7 @@ function connectionFor(from, h) {
 // Keep a working connection (from before a server reconnect, ours or theirs) on their new server id:
 // nothing is torn down, their screen and voice play on.
 function adopt(id, theirCid) {
-  const peer = [...peers.values()].find((p) => p.cid === theirCid && alive(p));
+  const peer = [...peers.values()].find((p) => p.cid === theirCid && alive(p) && !p.retired);
   if (!peer) return null;
   peer.id = id;
   peer.orphan = false;
@@ -945,9 +970,13 @@ async function onSignal(from, data) {
   const peer = byId(from) || (data.hello ? connectionFor(from, data.hello) : null);
   if (!peer) return;
   const { pc } = peer;
+  // their connection to us failed: they're making a fresh one; so do we (once: a second request
+  // for the same trouble comes while the fresh one is young)
+  if (data.reconnect) { if (Date.now() - peer.made > 5000) rebuild(peer); return; }
   try {
     if (data.hello) {
       peer.name = String(data.hello.name || 'anon').slice(0, 32);
+      peer.canRebuild = data.hello.reconnect === true;
       if (data.hello.rollback === false) peer.polite = true; // the native app can't take back offers: we do
       if (typeof data.hello.cid === 'string') {
         peer.cid = data.hello.cid;

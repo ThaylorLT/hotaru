@@ -11,7 +11,7 @@
 //! /quit to leave. HOTARU_DEBUG=1 logs negotiation, HOTARU_DEBUG=sdp also prints every SDP.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -118,6 +118,8 @@ struct App {
     /// people the server told us about whose hello hasn't come yet: (we're the newcomer, they're
     /// new). Their connection is made once it does: it may be one we keep (see `adopt`).
     pending: Mutex<HashMap<String, (bool, bool)>>,
+    /// connections rebuilt so far (their keys get the count)
+    rebuilds: AtomicU64,
     chat: Mutex<Chat>,
     /// files we share and download (files.rs)
     files: crate::files::Files,
@@ -212,6 +214,12 @@ struct Peer {
     key: String,
     /// from before a server reconnect (see `App::orphans`)
     orphan: AtomicBool,
+    /// given up on (it failed): a fresh connection to them is on its way (`rebuild`)
+    retired: AtomicBool,
+    /// they rebuild a failed connection with us (their hello says "reconnect": true)
+    can_rebuild: AtomicBool,
+    /// when it was made: a second "reconnect" for the same trouble isn't acted on
+    made: Instant,
     /// who they are across reconnects (their hello.cid)
     cid: Mutex<String>,
     /// perfect negotiation: on colliding offers, the polite side takes its own back. webrtcbin
@@ -327,6 +335,7 @@ pub async fn join(args: impl Iterator<Item = String>) -> Result<()> {
                 "/undeaf" => Command::Deafen(false),
                 cmd if cmd.starts_with("/send ") => Command::SendFile(cmd[6..].trim().into()),
                 cmd if cmd.starts_with("/get ") => Command::GetFile(cmd[5..].trim().into()),
+                cmd if cmd.starts_with("/rebuild ") => Command::Rebuild(cmd[9..].trim().into()),
                 cmd if cmd.starts_with("/set ") => match set(&mut media, cmd[5..].trim()) {
                     Ok(()) => Command::Settings(media.clone()),
                     Err(e) => {
@@ -371,6 +380,7 @@ pub async fn run(opts: Options, ui: Arc<dyn Frontend>, mut commands: mpsc::Unbou
         cid: uuid::Uuid::new_v4().simple().to_string(),
         orphans: Mutex::default(),
         pending: Mutex::default(),
+        rebuilds: AtomicU64::new(0),
         gone: Mutex::default(),
         out: out_tx.clone(),
         peers: Mutex::default(),
@@ -421,6 +431,12 @@ pub async fn run(opts: Options, ui: Arc<dyn Frontend>, mut commands: mpsc::Unbou
                 Command::Stop => stop_share(&worker, "stopped sharing"),
                 Command::Leave => break,
                 Command::Settings(media) => change_settings(&worker, media),
+                Command::Rebuild(name) => {
+                    if let Some(peer) = worker.all_peers().into_iter().find(|p| p.name() == name) {
+                        let w = worker.clone();
+                        worker.runtime.spawn_blocking(move || rebuild(&w, &peer));
+                    }
+                }
                 Command::Volume { id, volume, muted } => {
                     let Some(peer) = worker.peer_by_key(&id) else {
                         debug(format!("volume {volume:.2} muted={muted}: nobody with key {id}"));
@@ -536,6 +552,34 @@ fn orphan_everyone(app: &Arc<App>) {
         peer.orphan.store(true, Ordering::SeqCst);
     }
     app.orphans.lock().unwrap().extend(peers);
+}
+
+/// Our connection to someone failed (or stayed disconnected), while the server still reaches
+/// them: make a fresh one, as if they'd left and come back, but quietly (PROTOCOL.md: Reconnect).
+/// The old one becomes an orphan, which their fresh hello replaces: no "left", no "joined".
+fn rebuild(app: &Arc<App>, peer: &Arc<Peer>) {
+    if peer.orphan.load(Ordering::SeqCst) || peer.retired.swap(true, Ordering::SeqCst) {
+        return; // already being rebuilt, or from before a server reconnect (handled there)
+    }
+    let id = peer.id();
+    let current = {
+        let mut peers = app.peers.lock().unwrap();
+        match peers.get(&id) {
+            Some(p) if Arc::ptr_eq(p, peer) => peers.remove(&id),
+            _ => None,
+        }
+    };
+    if current.is_none() {
+        return;
+    }
+    debug(format!("peer {id}: connection failed, making a fresh one"));
+    peer.orphan.store(true, Ordering::SeqCst);
+    app.orphans.lock().unwrap().push(peer.clone());
+    // the newer of us (higher id) offers, as when they joined
+    let number = |s: &str| s.parse::<u64>().unwrap_or(0);
+    app.pending.lock().unwrap().insert(id.clone(), (number(&app.my_id()) > number(&id), false));
+    app.signal_id(&id, json!({ "reconnect": true }));
+    app.signal_id(&id, hello(app));
 }
 
 /// An old connection ends: replaced by a new one to the same person, or they're gone.
@@ -687,8 +731,14 @@ fn on_server_message(app: &Arc<App>, v: Value) -> Result<()> {
 
 /// "keep": everyone we still have a working connection to (PROTOCOL.md: Server restarts)
 fn hello(app: &App) -> Value {
-    let keep: Vec<String> = app.all_peers().iter().map(|p| p.cid.lock().unwrap().clone()).filter(|c| !c.is_empty()).collect();
-    json!({ "hello": { "name": app.name, "rollback": false, "cid": app.cid, "keep": keep } })
+    let keep: Vec<String> = app
+        .all_peers()
+        .iter()
+        .filter(|p| !p.retired.load(Ordering::SeqCst))
+        .map(|p| p.cid.lock().unwrap().clone())
+        .filter(|c| !c.is_empty())
+        .collect();
+    json!({ "hello": { "name": app.name, "rollback": false, "cid": app.cid, "keep": keep, "reconnect": true } })
 }
 
 /// Their hello, on a server id we have no connection for yet: keep the connection we already have
@@ -717,7 +767,7 @@ fn connection_for(app: &Arc<App>, from: &str, hello: &Value) -> Option<Arc<Peer>
 /// Keep a working connection to this person (from before a server reconnect, ours or theirs) on
 /// their new server id: nothing is torn down, their screen and voice play on.
 fn adopt(app: &Arc<App>, id: &str, cid: &str) -> Option<Arc<Peer>> {
-    let same = |p: &Arc<Peer>| *p.cid.lock().unwrap() == cid && !peer_dead(p);
+    let same = |p: &Arc<Peer>| *p.cid.lock().unwrap() == cid && !peer_dead(p) && !p.retired.load(Ordering::SeqCst);
     let peer = {
         let mut orphans = app.orphans.lock().unwrap();
         match orphans.iter().position(same) {
@@ -763,8 +813,17 @@ fn on_signal(app: &Arc<App>, from: &str, data: Value) {
         },
         (None, None) => return,
     };
+    if data.get("reconnect").is_some() {
+        // their connection to us failed: they're making a fresh one; so do we (once: a second
+        // request for the same trouble comes while the fresh one is young)
+        if peer.made.elapsed() > Duration::from_secs(5) {
+            rebuild(app, &peer);
+        }
+        return;
+    }
     if let Some(hello) = data.get("hello") {
         let name = truncate(hello["name"].as_str().unwrap_or("anon"), 32);
+        peer.can_rebuild.store(hello["reconnect"] == true, Ordering::SeqCst);
         *peer.name.lock().unwrap() = name.clone();
         if hello["rollback"] != false {
             peer.polite.store(false, Ordering::SeqCst); // a browser: it rolls back, we don't
@@ -1081,6 +1140,11 @@ fn negotiate_if_wanted(app: &Arc<App>, peer: &Arc<Peer>) {
 // peers
 
 fn create_peer(app: &Arc<App>, id: &str, initiator: bool) -> Result<Arc<Peer>> {
+    // "<session>-<id>", unless that's the failed connection this one replaces (`rebuild`)
+    let mut key = format!("{}-{id}", app.session.load(Ordering::SeqCst));
+    if app.all_peers().iter().any(|p| p.key == key) || app.orphans.lock().unwrap().iter().any(|p| p.key == key) {
+        key = format!("{key}-{}", app.rebuilds.fetch_add(1, Ordering::SeqCst) + 1);
+    }
     let pipeline = gst::Pipeline::with_name(&format!("peer-{id}"));
     crate::util::use_shared_clock(&pipeline);
     let webrtc = gst::ElementFactory::make("webrtcbin")
@@ -1100,8 +1164,11 @@ fn create_peer(app: &Arc<App>, id: &str, initiator: bool) -> Result<Arc<Peer>> {
     let number = |s: &str| s.parse::<u64>().unwrap_or(0);
     let peer = Arc::new(Peer {
         id: Mutex::new(id.to_string()),
-        key: format!("{}-{id}", app.session.load(Ordering::SeqCst)),
+        key,
         orphan: AtomicBool::new(false),
+        retired: AtomicBool::new(false),
+        can_rebuild: AtomicBool::new(false),
+        made: Instant::now(),
         cid: Mutex::default(),
         polite: AtomicBool::new(number(&app.my_id()) > number(id)),
         pipeline: pipeline.clone(),
@@ -1163,12 +1230,32 @@ fn create_peer(app: &Arc<App>, id: &str, initiator: bool) -> Result<Arc<Peer>> {
             }
             return;
         }
+        if peer.retired.load(Ordering::SeqCst) {
+            return;
+        }
         let change = match state {
             WebRTCPeerConnectionState::Connected => PeerChange::Connected,
             WebRTCPeerConnectionState::Failed => PeerChange::Failed,
+            WebRTCPeerConnectionState::Disconnected => {
+                // a dropped network often comes back by itself; if it hasn't in 10 s, start over
+                let (app2, peer2) = (app.clone(), peer.clone());
+                app.runtime.spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                    let still = peer2.webrtc.property::<WebRTCPeerConnectionState>("connection-state") == WebRTCPeerConnectionState::Disconnected;
+                    if still && peer2.can_rebuild.load(Ordering::SeqCst) {
+                        let app3 = app2.clone();
+                        app2.runtime.spawn_blocking(move || rebuild(&app3, &peer2));
+                    }
+                });
+                return;
+            }
             _ => return,
         };
         app.ui.event(Event::Peer { id: peer.key.clone(), name: peer.name(), change });
+        if change == PeerChange::Failed && peer.can_rebuild.load(Ordering::SeqCst) {
+            let app2 = app.clone();
+            app.runtime.spawn_blocking(move || rebuild(&app2, &peer));
+        }
     });
     // incoming media (someone shares their screen): the window shows the picture and plays the
     // sound (see incoming.rs); the terminal sends both to a sink that drops them

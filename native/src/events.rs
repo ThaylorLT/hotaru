@@ -174,6 +174,8 @@ pub enum Command {
     /// the microphone and stream settings changed (a running mic switches at once; the stream
     /// settings apply to the next share or switch)
     Settings(MediaSettings),
+    /// tests (the terminal's /rebuild NAME): act as if our connection to them failed
+    Rebuild(String),
 }
 
 /// The settings menu's audio and stream choices.

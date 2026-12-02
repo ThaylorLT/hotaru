@@ -126,6 +126,16 @@ The sharer has to still be in the room.
 - The server sees only `roomId`, peer ids, timing, sizes and IPs. It cannot read names, SDP or candidates, and it can't forge them, so it can't swap DTLS fingerprints to man-in-the-middle the media. Media and data channels are therefore end-to-end encrypted (DTLS-SRTP) between peers.
 - Anyone holding the link is a full member. Rotate by creating a new room.
 
+## Reconnect
+
+When the connection between two people fails (or stays disconnected for 10 s) while the server
+still reaches both, it's rebuilt without them leaving the room. Both say they can (`hello.reconnect:
+true`). The side that notices sends `{"reconnect": true}` and its hello again, keeps the failed
+connection as an old one (an orphan, left out of `keep`), and makes a fresh one when the other's
+hello comes, with the higher id offering. The other side, on `reconnect`, does the same (unless its
+connection is less than 5 s old: that's the fresh one). The fresh hello replaces the old connection
+as after a server restart: no "left", no "joined".
+
 ## Server restarts
 
 The server only introduces people; once connected, video, sound and chat go directly between them. Free hosts restart servers now and then, so the website and the native app keep every connection when the server goes away, and reconnect in the background (backoff 2, 4, 8, 15, 30 s; new id, as a newcomer):

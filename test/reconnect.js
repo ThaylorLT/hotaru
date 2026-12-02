@@ -156,6 +156,31 @@ function startNative(link, name) {
     const noise2 = (await texts(b)).slice(textsBefore).filter((t) => / (left|joined)$/.test(t));
     check('no "left"/"joined" for Lucas', noise2.length === 0, noise2.join(' | '));
 
+    // a connection between two people fails while the server's fine: it's rebuilt, quietly
+    {
+      const textsA = (await texts(a)).length;
+      const nativoReplaced = n1.count(/^\[peer\] Lucas: reconnected/);
+      await a.evaluate(() => rebuild([...peers.values()].find((p) => p.name === 'Nativo' && !p.orphan)));
+      check('rebuild (browser ↔ app): Nativo swaps in the fresh connection from Lucas', !!(await until(() => n1.count(/^\[peer\] Lucas: reconnected/) > nativoReplaced, 20000)), n1.lines.slice(-15).join('\n'));
+      check('rebuild (browser ↔ app): Lucas is connected to Nativo again, once', !!(await until(() => a.evaluate(() => {
+        const ps = [...peers.values()].filter((p) => p.name === 'Nativo');
+        return ps.length === 1 && ps[0].pc.connectionState === 'connected';
+      }), 25000)), JSON.stringify(await a.evaluate(() => [...peers.values()].map((p) => [p.key, p.name, p.orphan, p.pc.connectionState]))));
+      check('rebuild (browser ↔ app): Lucas plays Nativo\'s screen again', !!(await until(() => playing(a, 'Nativo'), 25000)));
+      const noise3 = (await texts(a)).slice(textsA).filter((t) => / (left|joined)$/.test(t));
+      check('rebuild (browser ↔ app): no "left"/"joined"', noise3.length === 0, noise3.join(' | '));
+
+      const n2got = n2.count(/^\[media\] receiving video from Nativo$/);
+      const n1replaced = n1.count(/^\[peer\] Nativo2: reconnected/);
+      const [n1at, n2at] = [n1.lines.length, n2.lines.length];
+      n2.say('/rebuild Nativo');
+      check('rebuild (app ↔ app): both swap in a fresh connection', !!(await until(() => n1.count(/^\[peer\] Nativo2: reconnected/) > n1replaced && n2.has(/^\[peer\] Nativo: reconnected/), 20000)),
+        n2.lines.slice(-15).join('\n'));
+      check('rebuild (app ↔ app): Nativo2 gets Nativo\'s screen again', !!(await until(() => n2.count(/^\[media\] receiving video from Nativo$/) > n2got, 25000)), n2.lines.slice(-15).join('\n'));
+      const noise4 = n1.lines.slice(n1at).concat(n2.lines.slice(n2at)).filter((l) => / (left|joined)/.test(l) && !l.startsWith('[debug]'));
+      check('rebuild (app ↔ app): no "left"/"joined"', noise4.length === 0, noise4.join('\n'));
+    }
+
     // leaving still works
     await a.close();
     check('Nativo notices Lucas left', !!(await until(() => n1.has(/^\[peer\] Lucas left/), 20000)), n1.lines.join('\n'));
