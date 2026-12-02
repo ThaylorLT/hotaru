@@ -32,11 +32,10 @@ impl Branch {
             let _ = e.set_state(gst::State::Null);
             let _ = pipeline.remove(e);
         }
-        if let Ok(sink) = gst::ElementFactory::make("fakesink").property("sync", false).property("async", false).build() {
-            if pipeline.add(&sink).is_ok() && sink.sync_state_with_parent().is_ok() {
+        if let Ok(sink) = gst::ElementFactory::make("fakesink").property("sync", false).property("async", false).build()
+            && pipeline.add(&sink).is_ok() && sink.sync_state_with_parent().is_ok() {
                 let _ = self.pad.link(&sink.static_pad("sink").expect("fakesink has a sink pad"));
             }
-        }
     }
 }
 
@@ -57,13 +56,11 @@ pub fn show_video(pipeline: &gst::Pipeline, pad: &gst::Pad, on_frame: impl Fn(Fr
     let convert_weak = convert.downgrade();
     decode.connect_pad_added(move |_, src| {
         let is_video = src.current_caps().and_then(|c| c.structure(0).map(|s| s.name().starts_with("video/"))).unwrap_or(false);
-        if let (true, Some(convert)) = (is_video, convert_weak.upgrade()) {
-            if let Some(sink) = convert.static_pad("sink") {
-                if !sink.is_linked() {
+        if let (true, Some(convert)) = (is_video, convert_weak.upgrade())
+            && let Some(sink) = convert.static_pad("sink")
+                && !sink.is_linked() {
                     let _ = src.link(&sink);
                 }
-            }
-        }
     });
 
     sink.set_callbacks(
@@ -154,13 +151,11 @@ fn play(pipeline: &gst::Pipeline, pad: &gst::Pad, volume: f64, muted: bool, mete
     let convert_weak = convert.downgrade();
     decode.connect_pad_added(move |_, src| {
         let is_audio = src.current_caps().and_then(|c| c.structure(0).map(|s| s.name().starts_with("audio/"))).unwrap_or(false);
-        if let (true, Some(convert)) = (is_audio, convert_weak.upgrade()) {
-            if let Some(sink) = convert.static_pad("sink") {
-                if !sink.is_linked() {
+        if let (true, Some(convert)) = (is_audio, convert_weak.upgrade())
+            && let Some(sink) = convert.static_pad("sink")
+                && !sink.is_linked() {
                     let _ = src.link(&sink);
                 }
-            }
-        }
     });
     for element in &elements {
         element.sync_state_with_parent()?;

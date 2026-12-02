@@ -121,7 +121,7 @@ mod tests {
         // a big noisy picture: the worst case for JPEG size
         let mut img = RgbaImage::new(2400, 1600);
         for (x, y, p) in img.enumerate_pixels_mut() {
-            *p = image::Rgba([(x * 7 ^ y * 13) as u8, (x * y) as u8, (x + y * 3) as u8, if x < 100 { 0 } else { 255 }]);
+            *p = image::Rgba([((x * 7) ^ (y * 13)) as u8, (x * y) as u8, (x + y * 3) as u8, if x < 100 { 0 } else { 255 }]);
         }
         let path = dir.join("big.png");
         img.save(&path).unwrap();

@@ -1,5 +1,5 @@
 //! Sharing files (PROTOCOL.md: Files): what we offer, what we're downloading, and where
-//! downloads go. The sending and receiving over the chat channel is in room.rs.
+//! downloads go. The sending and receiving over the chat channel is in room/transfer.rs.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

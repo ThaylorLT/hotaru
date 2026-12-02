@@ -95,7 +95,7 @@ pub fn attach(ui: &MainWindow, close: impl Fn() + 'static) {
             }
         }
     });
-    // the maximize/restore button follows Windows maximizing too (Win+Up, snapping): ui.rs's
+    // the maximize/restore button follows Windows maximizing too (Win+Up, snapping): src/ui's
     // window_events, since a window has one winit event hook
 }
 

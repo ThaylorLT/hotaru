@@ -1,4 +1,4 @@
-//! Which audio goes with what you share (step 4c, part 3).
+//! Which audio goes with what you share.
 //!
 //! The desktop's share dialog never tells the app *what* was picked: Hyprland's portal only
 //! reports a size and whether it's a screen or a window. So `hotaru setup` puts a small wrapper
@@ -8,6 +8,7 @@
 //!   - a window    → that app's audio (its process, and processes it started)
 //!   - a screen    → every app with a window visible on that screen, except voice chat
 //!   - a workspace → every app with a window on that workspace, except voice chat
+//!
 //! Without the wrapper (or on other desktops), you pick the app in the terminal instead.
 //! (Hyprland is Linux only: on other systems, `setup` and the Hyprland queries just say so.)
 
@@ -27,7 +28,7 @@ use anyhow::Context;
 use anyhow::{Result, bail};
 use serde_json::Value;
 
-use crate::audio::AppStream;
+use super::app_audio::AppStream;
 
 /// What the picker wrapper wrote down.
 #[derive(Debug, Clone, PartialEq)]

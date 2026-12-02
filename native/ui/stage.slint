@@ -1,0 +1,170 @@
+// The stage: someone's screen (a tile), the tabs above it, and the Windows share picker's rows.
+
+import { Theme } from "theme.slint";
+import { Tile, ShareSource } from "types.slint";
+import { Icon, IconBtn, VolumeSlider } from "widgets.slint";
+
+export component TileView inherits Rectangle {
+    in property <Tile> tile;
+    in property <bool> focused;
+    in property <bool> fullscreen;
+    callback toggle-focus();
+    callback toggle-fullscreen();
+    callback volume-changed(float);
+    callback toggle-mute();
+    // the picture keeps its shape inside the cell; label and controls stick to the picture
+    property <float> ar: tile.aspect > 0 ? tile.aspect : 16 / 9;
+    property <length> fw: min(root.width, root.height * ar);
+    property <length> fh: fw / ar;
+    frame := Rectangle {
+        x: (root.width - root.fw) / 2;
+        y: (root.height - root.fh) / 2;
+        width: root.fw;
+        height: root.fh;
+        background: #000;
+        clip: true;
+        if tile.has-frame: Image {
+            width: parent.width;
+            height: parent.height;
+            source: tile.frame;
+            image-fit: contain;
+        }
+        if !tile.has-frame: Text {
+            text: tile.note;
+            color: #ffffffb0;
+            font-size: Theme.font;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            width: parent.width;
+            height: parent.height;
+        }
+        Rectangle {
+            x: 6px;
+            y: 6px;
+            width: label.preferred-width + 12px;
+            height: label.preferred-height + 2px;
+            background: #000000aa;
+            label := Text { text: tile.name; color: #fff; font-size: 12px; }
+        }
+        // click: just this screen / everyone; double-click: fullscreen. The controls live inside,
+        // so hovering them still counts as hovering the picture.
+        ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.toggle-focus(); }
+            double-clicked => { root.toggle-fullscreen(); }
+            Rectangle {
+                y: parent.height - self.height;
+                height: 36px;
+                opacity: ta.has-hover ? 1 : 0;
+                animate opacity { duration: 150ms; }
+                background: @linear-gradient(180deg, #00000000 0%, #000000bb 100%);
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    padding-top: 10px;
+                    padding-bottom: 4px;
+                    spacing: 8px;
+                    if tile.has-audio: VerticalLayout {
+                        alignment: center;
+                        IconBtn {
+                            icon: tile.muted || tile.volume == 0 ? @image-url("icons/speaker-off.svg") : @image-url("icons/speaker.svg");
+                            size: 17px;
+                            tint: #ffffffd9;
+                            hover-tint: #fff;
+                            clicked => { root.toggle-mute(); }
+                        }
+                    }
+                    if tile.has-audio: VerticalLayout {
+                        alignment: center;
+                        VolumeSlider {
+                            width: 90px;
+                            value: tile.volume;
+                            muted: tile.muted;
+                            changed(v) => { root.volume-changed(v); }
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    VerticalLayout {
+                        alignment: center;
+                        IconBtn {
+                            icon: root.fullscreen ? @image-url("icons/minimize.svg") : @image-url("icons/maximize.svg");
+                            size: 17px;
+                            tint: #ffffffd9;
+                            hover-tint: #fff;
+                            clicked => { root.toggle-fullscreen(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component TabButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    callback clicked();
+    width: t.preferred-width + 24px;
+    background: active ? Theme.bg : transparent;
+    t := Text {
+        text: root.label;
+        color: root.active || ta.has-hover ? Theme.text : Theme.dim;
+        font-size: Theme.font;
+        vertical-alignment: center;
+    }
+    if active: Rectangle { y: 0; height: 2px; background: Theme.accent; }
+    Rectangle { x: parent.width - 1px; width: 1px; background: Theme.line; }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// one screen or window in the share picker
+export component SourceRow inherits Rectangle {
+    in property <ShareSource> source;
+    callback clicked();
+    height: 40px;
+    border-radius: 2px;
+    background: ta.has-hover ? Theme.hover : transparent;
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            if root.source.has-icon: Image {
+                source: root.source.icon;
+                width: 24px;
+                height: 24px;
+                image-fit: contain;
+            }
+            if !root.source.has-icon: Icon {
+                source: @image-url("icons/screen.svg");
+                width: 24px;
+                height: 24px;
+                tint: root.source.screen ? Theme.accent : Theme.dim;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: 1px;
+            Text {
+                text: root.source.title;
+                color: Theme.text;
+                overflow: elide;
+            }
+            if root.source.detail != "": Text {
+                text: root.source.detail;
+                color: Theme.dim;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}

@@ -1,5 +1,5 @@
 //! What the room tells whoever shows it (the terminal or the window), and what they can ask of
-//! it. The room code (room.rs, share.rs) never prints: it sends `Event`s to a `Frontend`.
+//! it. The room code (room/, share/) never prints: it sends `Event`s to a `Frontend`.
 
 use std::io::Write;
 use std::sync::Mutex;

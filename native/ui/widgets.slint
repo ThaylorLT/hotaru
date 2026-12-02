@@ -1,0 +1,275 @@
+// Small building blocks: buttons, checkboxes, segmented choices, the volume slider, text fields.
+
+import { Theme } from "theme.slint";
+
+export component Icon inherits Image {
+    in property <color> tint: Theme.dim;
+    width: 14px;
+    height: 14px;
+    colorize: tint;
+}
+
+// an icon centered vertically in a row
+export component RowIcon inherits VerticalLayout {
+    in property <image> source;
+    in property <color> tint: Theme.dim;
+    in property <length> size: 14px;
+    alignment: center;
+    Icon { source: root.source; tint: root.tint; width: root.size; height: root.size; }
+}
+
+export component Btn inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary;
+    in property <bool> danger; // red: ends something
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 26px;
+    border-width: 1px;
+    border-radius: Theme.radius;
+    border-color: danger ? Theme.danger : primary ? Theme.accent : Theme.line;
+    background: !enabled ? Theme.button-bg
+        : danger ? (ta.has-hover ? Theme.danger-hover : transparent)
+        : primary ? (ta.has-hover ? Theme.accent-hover-bg : Theme.accent-bg)
+        : (ta.has-hover ? Theme.button-hover-bg : Theme.button-bg);
+    opacity: enabled ? 1 : 0.6;
+    Text {
+        text: root.text;
+        color: danger ? Theme.danger : primary ? Theme.on-accent : Theme.text;
+        font-size: Theme.font;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// one of a few choices, as a row of buttons (the settings menu)
+export component Segments inherits HorizontalLayout {
+    in property <[string]> options;
+    in property <int> selected;
+    callback chosen(int);
+    spacing: 4px;
+    for o[i] in root.options: Rectangle {
+        height: 26px;
+        width: (root.width - root.spacing * (root.options.length - 1)) / max(1, root.options.length); // all the same
+        border-width: 1px;
+        border-radius: Theme.radius;
+        border-color: i == root.selected ? Theme.accent : Theme.line;
+        background: i == root.selected ? Theme.accent-bg : (ta.has-hover ? Theme.button-hover-bg : Theme.button-bg);
+        Text {
+            text: o;
+            color: i == root.selected ? Theme.on-accent : Theme.text;
+            font-size: Theme.font;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.chosen(i); }
+        }
+    }
+}
+
+// a setting that's on or off
+export component Check inherits Rectangle {
+    in property <string> text;
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled();
+    height: 24px;
+    opacity: enabled ? 1 : 0.5;
+    HorizontalLayout {
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 14px;
+                height: 14px;
+                border-width: 1px;
+                border-radius: 2px;
+                border-color: root.checked ? Theme.accent : Theme.dim;
+                background: root.checked ? Theme.accent : transparent;
+                if root.checked: Rectangle {
+                    width: 6px;
+                    height: 6px;
+                    border-radius: 1px;
+                    background: Theme.on-accent;
+                }
+            }
+        }
+        Text { text: root.text; color: Theme.text; font-size: Theme.font; vertical-alignment: center; }
+    }
+    TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
+}
+
+// colors to pick one from (the settings menu's accent)
+export component Swatches inherits HorizontalLayout {
+    in property <[color]> colors;
+    in property <int> selected;
+    callback chosen(int);
+    spacing: 6px;
+    alignment: start;
+    for c[i] in root.colors: Rectangle {
+        width: 24px;
+        height: 24px;
+        border-radius: 12px;
+        border-width: i == root.selected ? 2px : 1px;
+        border-color: i == root.selected ? Theme.text : (ta.has-hover ? Theme.dim : Theme.line);
+        Rectangle {
+            width: 16px;
+            height: 16px;
+            border-radius: 8px;
+            background: c;
+        }
+        ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.chosen(i); }
+        }
+    }
+}
+
+// a row in a list to pick one from (the settings menu's microphones)
+export component PickRow inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    callback clicked();
+    height: 26px;
+    border-radius: 2px;
+    background: selected ? Theme.accent : (ta.has-hover ? Theme.hover : transparent);
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        Text {
+            text: root.text;
+            color: root.selected ? Theme.on-accent : Theme.text;
+            font-size: Theme.font;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component IconBtn inherits Rectangle {
+    in property <image> icon;
+    in property <length> size: 14px;
+    in property <color> tint: Theme.dim;
+    in property <color> hover-tint: Theme.text;
+    callback clicked();
+    width: size + 6px;
+    height: size + 6px;
+    Icon {
+        source: root.icon;
+        width: root.size;
+        height: root.size;
+        tint: ta.has-hover ? root.hover-tint : root.tint;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// someone's volume, on their screen: a thin track from edge to edge, filled up to the knob.
+// Click or drag anywhere on it; all the way left is silent.
+export component VolumeSlider inherits Rectangle {
+    in property <float> value; // 0–1
+    in property <bool> muted;
+    callback changed(float);
+    property <float> shown: root.muted ? 0 : root.value;
+    height: 16px;
+    Rectangle {
+        y: (root.height - self.height) / 2;
+        height: 4px;
+        border-radius: 2px;
+        background: #ffffff40;
+    }
+    Rectangle {
+        x: 0;
+        y: (root.height - self.height) / 2;
+        width: knob.x + knob.width / 2;
+        height: 4px;
+        border-radius: 2px;
+        background: #ffffffd9;
+    }
+    knob := Rectangle {
+        width: 10px;
+        height: 10px;
+        border-radius: 5px;
+        x: (root.width - self.width) * root.shown;
+        y: (root.height - self.height) / 2;
+        background: #fff;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                root.changed(clamp((self.mouse-x - knob.width / 2) / (root.width - knob.width), 0, 1));
+            }
+        }
+        moved => {
+            if self.pressed {
+                root.changed(clamp((self.mouse-x - knob.width / 2) / (root.width - knob.width), 0, 1));
+            }
+        }
+    }
+}
+
+export component Field inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> placeholder;
+    callback accepted(string);
+    callback edited(string);
+    height: 26px;
+    background: Theme.field;
+    border-width: 1px;
+    border-radius: 2px;
+    border-color: input.has-focus ? Theme.accent : Theme.line;
+    forward-focus: input;
+    public function focus-it() { input.focus(); }
+    // a shortcode suggestion taken: the message with the emoji in it, typing goes on after it
+    public function set-text(s: string) {
+        input.text = s;
+        input.focus();
+        input.set-selection-offsets(999999, 999999);
+    }
+    // an emoji from the picker: at the end, and typing goes on after it
+    public function add(s: string) {
+        input.text = input.text + s;
+        input.focus();
+        input.set-selection-offsets(999999, 999999);
+    }
+    Text {
+        x: 8px;
+        text: root.placeholder;
+        color: Theme.dim;
+        font-size: Theme.font;
+        visible: input.text == "";
+        vertical-alignment: center;
+        height: parent.height;
+    }
+    input := TextInput {
+        x: 8px;
+        width: parent.width - 16px;
+        height: parent.height;
+        single-line: true;
+        color: Theme.text;
+        font-size: Theme.font;
+        vertical-alignment: center;
+        selection-background-color: Theme.accent;
+        selection-foreground-color: Theme.on-accent;
+        accepted => { root.accepted(self.text); }
+        edited => { root.edited(self.text); }
+    }
+}

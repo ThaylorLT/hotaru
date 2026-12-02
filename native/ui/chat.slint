@@ -1,0 +1,126 @@
+// One line of the chat: a message, a system line, a picture or a file card.
+
+import { Theme } from "theme.slint";
+import { Line } from "types.slint";
+import { Icon, Btn } from "widgets.slint";
+
+export component ChatRow inherits Rectangle {
+    in property <Line> line;
+    callback file-action(string);
+    background: ta.has-hover ? Theme.panel : transparent;
+    // the row's contents inside it: hovering the (selectable) text counts as hovering the row
+    ta := TouchArea {
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 12px;
+        padding-top: line.cont ? 1px : 5px;
+        padding-bottom: 1px;
+        // time column: on every first line; on the others only while hovering
+        Text {
+            width: 38px;
+            text: line.time;
+            color: Theme.dim;
+            font-size: 11px;
+            opacity: !line.cont || ta.has-hover ? 1 : 0;
+            vertical-alignment: top;
+        }
+        if !line.sys: Text {
+            // kept (invisible) on following lines, so their text lines up with the first one
+            text: line.name;
+            color: line.me ? Theme.name-me : Theme.name;
+            font-weight: 600;
+            font-size: Theme.font;
+            opacity: line.cont ? 0 : 1;
+            max-width: 180px;
+            overflow: elide;
+            vertical-alignment: top;
+        }
+        if !line.sys: Rectangle { width: 7px; }
+        // a shared file: a small card with its name, size, how it's going, and a button
+        if line.file: HorizontalLayout {
+            horizontal-stretch: 1;
+            alignment: start;
+            Rectangle {
+                min-width: 200px;
+                max-width: 320px;
+                horizontal-stretch: 1;
+                background: Theme.panel2;
+                border-width: 1px;
+                border-color: Theme.line;
+                border-radius: 3px;
+                VerticalLayout {
+                if line.has-preview: Rectangle {
+                    // the picture: click to open it (or download it first)
+                    height: line.preview-h * 1px + 8px;
+                    HorizontalLayout {
+                        padding-left: 4px;
+                        padding-top: 4px;
+                        padding-right: 4px;
+                        alignment: start;
+                        Image {
+                            source: line.preview;
+                            width: line.preview-w * 1px;
+                            height: line.preview-h * 1px;
+                            image-fit: contain;
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.file-action("Preview"); }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    padding: 7px;
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: center;
+                        Icon { source: @image-url("icons/attach.svg"); width: 14px; height: 14px; tint: Theme.accent; }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 1px;
+                        Text {
+                            text: line.file-name;
+                            color: Theme.text;
+                            font-size: Theme.font;
+                            font-weight: 600;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: line.file-state != "" ? line.file-size + " · " + line.file-state : line.file-size;
+                            color: line.file-failed ? Theme.bad : Theme.dim;
+                            font-size: 11px;
+                            wrap: word-wrap;
+                        }
+                    }
+                    if line.file-action != "": VerticalLayout {
+                        alignment: center;
+                        Btn {
+                            width: 76px;
+                            text: line.file-action;
+                            primary: line.file-action == "Download";
+                            clicked => { root.file-action(line.file-action); }
+                        }
+                    }
+                }
+                }
+            }
+        }
+        // a read-only text box, so words can be selected and copied (Ctrl+C)
+        if !line.file: TextInput {
+            text: line.text;
+            read-only: true;
+            single-line: false;
+            text-cursor-width: 0px; // read-only: no typing cursor where you click
+            color: line.sys ? Theme.dim : Theme.text;
+            selection-background-color: Theme.accent.with-alpha(0.4);
+            selection-foreground-color: Theme.text;
+            font-italic: line.sys;
+            font-size: Theme.font;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+            vertical-alignment: top;
+        }
+    }
+    }
+}

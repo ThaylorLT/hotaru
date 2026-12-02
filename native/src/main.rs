@@ -1,10 +1,10 @@
 //! Hotaru native client.
 //!
-//!   cargo run --release                     the app window (step 4d)
-//!   cargo run --release -- capture-test …   screen capture + GPU encoding (step 4a)
-//!   cargo run --release -- audio-test …     one app's audio, captured and encoded (step 4b)
-//!   cargo run --release -- join LINK …      join a room: chat, receive screens, /share yours (step 4c)
-//!   cargo run --release -- setup            once, on Hyprland: shared audio follows what you pick
+//!   hotaru                  the app window
+//!   hotaru join LINK …      join a room in the terminal: chat, receive screens, /share yours (tests)
+//!   hotaru setup            once, on Hyprland: shared audio follows what you pick
+//!   hotaru update           update this copy (packaged builds)
+//!   hotaru selftest         check that GStreamer and its plugins load
 //!
 //! Runs on Linux (Hyprland: PipeWire portal, per-app audio via PipeWire) and Windows (own picker,
 //! Windows Graphics Capture, per-app audio via WASAPI process loopback).
@@ -13,28 +13,20 @@
 #![cfg_attr(all(target_os = "windows", feature = "packaged"), windows_subsystem = "windows")]
 
 mod attention;
-mod audio;
 mod crypto;
 mod emoji;
 mod events;
 mod files;
 mod incoming;
-mod picker;
-mod titlebar;
-mod update;
 mod preview;
-mod pwcapture;
 mod room;
 mod share;
 mod themes;
+mod titlebar;
 mod ui;
+mod update;
 mod util;
 mod voice;
-mod video;
-#[cfg(target_os = "windows")]
-mod wasapi;
-#[cfg(target_os = "windows")]
-mod wincapture;
 
 use anyhow::{Result, bail};
 use gstreamer as gst;
@@ -60,16 +52,12 @@ fn main() -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     runtime.block_on(async move {
         match args.next().as_deref() {
-            Some("capture-test") => video::capture_test(args).await,
-            Some("audio-test") => audio::audio_test(args).await,
             Some("join") => room::join(args).await,
-            Some("setup") => picker::setup(),
+            Some("setup") => share::picker::setup(),
             Some("update") => update::update_command(),
             _ => bail!(
-                "usage:\n  hotaru               (the app window)\n  hotaru {}\n  hotaru setup\n  hotaru update\n  hotaru selftest\n  hotaru {}\n  hotaru {}",
-                room::USAGE,
-                video::USAGE,
-                audio::USAGE
+                "usage:\n  hotaru               (the app window)\n  hotaru {}\n  hotaru setup\n  hotaru update\n  hotaru selftest",
+                room::USAGE
             ),
         }
     })

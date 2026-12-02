@@ -1,0 +1,75 @@
+// What src/ui fills the window's models with.
+
+export struct Suggestion {
+    emoji: string,
+    name: string,
+    completed: string, // the message with this emoji in place of ":fi"
+}
+
+export struct Member {
+    name: string,
+    me: bool,
+    state: int, // 0 connecting, 1 connected, 2 failed
+    sharing: bool,
+    // voice: in it, mic off, hearing nobody, talking right now
+    voice: bool,
+    muted: bool,
+    deaf: bool,
+    speaking: bool,
+    // their key, and how much louder or quieter we play their voice: dB (0 = as it comes,
+    // -100 = muted), and that written out ("+10 dB") and as loudness ("+100%")
+    id: string,
+    voice-gain: int,
+    voice-db: string,
+    voice-louder: string,
+}
+
+export struct Tile {
+    id: string,
+    name: string,
+    me: bool,
+    frame: image,
+    has-frame: bool,
+    aspect: float, // width / height of the picture
+    note: string, // shown instead of a picture ("Sharing your screen", "Connecting…")
+    has-audio: bool,
+    volume: float, // 0–1
+    muted: bool,
+}
+
+export struct Tab {
+    id: string, // "" = everyone
+    label: string,
+}
+
+// something to share, in our own picker (Windows)
+export struct ShareSource {
+    title: string,
+    detail: string, // the app, the size
+    icon: image,
+    has-icon: bool,
+    screen: bool,
+}
+
+export struct Line {
+    time: string,
+    name: string,
+    text: string,
+    me: bool,
+    sys: bool,
+    cont: bool, // same person, a few minutes later: no time or name, text lines up
+    // a shared file (then `text` isn't shown): its message id, name and size, how its download
+    // is going ("" = not started), and the button ("Download", "Cancel", "Show", "" = none)
+    id: string,
+    file: bool,
+    file-name: string,
+    file-size: string,
+    file-state: string,
+    file-failed: bool,
+    file-action: string,
+    // a picture: its thumbnail (or a GIF's frame) and the size it shows at
+    has-preview: bool,
+    preview: image,
+    preview-w: float,
+    preview-h: float,
+}

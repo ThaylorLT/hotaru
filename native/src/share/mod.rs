@@ -1,16 +1,17 @@
-//! Sending our screen and its audio to the room (step 4c, parts 2 and 3).
+//! Sending our screen and its audio to the room.
 //!
 //! One capture and one encoder per kind, whatever the number of viewers: the encoded H.264 and
 //! Opus are handed to every peer's connection (`add_outputs`).
 //!
-//! Video: same path as `capture-test`. PipeWire hands over GPU buffers, OpenGL converts them to
+//! Video: PipeWire hands over GPU buffers, OpenGL converts them to
 //! NV12, NVENC encodes. Frames above 60 fps, and frames OpenGL couldn't upload (see
 //! `filter_frames`), are dropped before any work is done on them.
 //! Browsers only all agree on H.264 "constrained baseline" (Firefox's decoder needs it).
 //!
-//! Audio: the apps that go with what you picked (see picker.rs) are captured one PipeWire stream
-//! each, mixed, and encoded as stereo Opus. A silent source keeps the mix running, so viewers get
-//! an audio track even when nothing plays, and apps can come and go without renegotiating.
+//! Audio: the apps that go with what you picked (see picker.rs, app_audio.rs) are captured one
+//! PipeWire stream each, mixed, and encoded as stereo Opus. A silent source keeps the mix
+//! running, so viewers get an audio track even when nothing plays, and apps can come and go
+//! without renegotiating.
 //! Every 2 s the list of apps is checked again: a game that restarts its audio, or a new app on
 //! the shared screen, is picked up on its own.
 //!
@@ -31,12 +32,22 @@ use gstreamer as gst;
 use gstreamer_app as gst_app;
 use gstreamer_video as gst_video;
 
-use crate::audio::{AppStream, list_app_streams};
 use crate::events::{Event, Frontend};
-use crate::picker::{Hypr, Target, parent_from_proc, wanted};
-use crate::pwcapture;
 use crate::util::set_if_supported;
-use crate::video::{Portal, configure_encoder, pick_encoder, takes_gpu_frames, webrtc_profile};
+use app_audio::{AppStream, list_app_streams};
+use encoder::{configure_encoder, pick_encoder, takes_gpu_frames, webrtc_profile};
+use picker::{Hypr, Target, parent_from_proc, wanted};
+use portal::Portal;
+
+pub mod app_audio;
+mod encoder;
+pub mod picker;
+mod portal;
+pub mod pwcapture;
+#[cfg(target_os = "windows")]
+pub mod wasapi;
+#[cfg(target_os = "windows")]
+pub mod wincapture;
 
 /// The most frames a second we ever send (the settings can ask for fewer: `Quality`).
 pub const MAX_FPS: u64 = 60;
@@ -92,7 +103,7 @@ pub struct Share {
     portal: Option<Portal>,
     /// Windows: whose sound goes with what was picked (`start_audio`)
     #[cfg(target_os = "windows")]
-    loopback: Option<crate::wasapi::Loopback>,
+    loopback: Option<wasapi::Loopback>,
     /// what we're sending, for the terminal ("1920×1080, up to 60 fps, …")
     pub description: String,
 }
@@ -251,7 +262,7 @@ impl Share {
         std::thread::Builder::new()
             .name("audio-loopback".into())
             .spawn(move || match source {
-                crate::wasapi::Loopback::Screen => mix.follow_screen_apps(generation),
+                wasapi::Loopback::Screen => mix.follow_screen_apps(generation),
                 source => mix.follow_loopback(source, generation),
             })
             .expect("could not start a thread");
@@ -457,12 +468,12 @@ impl Running for pwcapture::Capture {
 }
 
 #[cfg(target_os = "windows")]
-impl Running for crate::wasapi::Capture {
+impl Running for wasapi::Capture {
     fn failed(&self) -> bool {
-        crate::wasapi::Capture::failed(self)
+        wasapi::Capture::failed(self)
     }
     fn buffers(&self) -> Option<u64> {
-        Some(crate::wasapi::Capture::buffers(self))
+        Some(wasapi::Capture::buffers(self))
     }
 }
 
@@ -544,10 +555,10 @@ impl Mix {
         // gone (or failed: recaptured below if the stream is still there)
         captures.retain(|serial, c| !c._capture.failed() && wanted.iter().any(|s| s.serial == *serial));
         for s in wanted {
-            if !captures.contains_key(&s.serial) {
+            if let std::collections::hash_map::Entry::Vacant(e) = captures.entry(s.serial) {
                 match self.capture(s) {
                     Ok(c) => {
-                        captures.insert(s.serial, c);
+                        e.insert(c);
                     }
                     Err(e) => self.ui.event(Event::Audio(format!("could not capture {}: {e:#}", s.app))),
                 }
@@ -564,7 +575,7 @@ impl Mix {
     /// Windows: capture the loopback source until we stop sharing; if it fails (the app closed
     /// its audio, the device changed), try again every 2 s.
     #[cfg(target_os = "windows")]
-    fn follow_loopback(&self, source: crate::wasapi::Loopback, generation: u64) {
+    fn follow_loopback(&self, source: wasapi::Loopback, generation: u64) {
         let say = |text: String| self.ui.event(Event::Audio(text));
         let name = source.describe();
         let mut warned = false;
@@ -575,7 +586,7 @@ impl Mix {
             if !running {
                 self.captures.lock().unwrap().remove(&key);
                 let attached = self.attach(&name, |appsrc| {
-                    let capture = crate::wasapi::spawn(&source, appsrc)?;
+                    let capture = wasapi::spawn(&source, appsrc)?;
                     // a start that fails right away shows up as an error message, not a result
                     std::thread::sleep(Duration::from_millis(300));
                     match capture.failed() {
@@ -612,20 +623,20 @@ impl Mix {
     #[cfg(target_os = "windows")]
     fn follow_screen_apps(&self, generation: u64) {
         let say = |text: String| self.ui.event(Event::Audio(text));
-        say(format!("audio: {}", crate::wasapi::Loopback::Screen.describe()));
+        say(format!("audio: {}", wasapi::Loopback::Screen.describe()));
         // this follower's captures: its generation in the top half of the key, the pid below
         let key = |pid: u32| (generation << 32) | pid as u64;
         let mine = |k: u64| k >> 32 == generation;
         let mut shown: Option<BTreeSet<String>> = None;
         let mut refused: HashSet<u32> = HashSet::new(); // couldn't be captured: not retried while it lasts
         while self.current(generation) {
-            let apps = match crate::wasapi::audio_apps() {
+            let apps = match wasapi::audio_apps() {
                 Ok(apps) => apps,
                 Err(e) => {
                     // can't tell the apps apart: the old way, everything but hotaru
                     say(format!("audio: couldn't list the apps playing sound ({e:#}); sending everything except hotaru"));
                     self.captures.lock().unwrap().retain(|k, _| !mine(*k));
-                    return self.follow_loopback(crate::wasapi::Loopback::AllButUs, generation);
+                    return self.follow_loopback(wasapi::Loopback::AllButUs, generation);
                 }
             };
             refused.retain(|pid| apps.iter().any(|(p, _)| p == pid));
@@ -638,9 +649,9 @@ impl Mix {
                 if refused.contains(pid) || self.captures.lock().unwrap().contains_key(&key(*pid)) {
                     continue;
                 }
-                let source = crate::wasapi::Loopback::App { pid: *pid, name: name.clone() };
+                let source = wasapi::Loopback::App { pid: *pid, name: name.clone() };
                 let attached = self.attach(name, |appsrc| {
-                    let capture = crate::wasapi::spawn(&source, appsrc)?;
+                    let capture = wasapi::spawn(&source, appsrc)?;
                     std::thread::sleep(Duration::from_millis(300)); // a start that fails right away
                     match capture.failed() {
                         true => Err(anyhow!(capture.error().unwrap_or_else(|| "capture failed".into()))),
@@ -764,11 +775,10 @@ fn filter_frames(src: &gst::Element, fps: u64, counts: Arc<Counts>) {
         if buffer.n_memory() == 0 || buffer.size() == 0 || buffer.flags().contains(gst::BufferFlags::CORRUPTED) {
             return failed.skip();
         }
-        if let (Some(meta), Some(size)) = (buffer.meta::<gst_video::VideoMeta>(), *size.lock().unwrap()) {
-            if (meta.width(), meta.height()) != size {
+        if let (Some(meta), Some(size)) = (buffer.meta::<gst_video::VideoMeta>(), *size.lock().unwrap())
+            && (meta.width(), meta.height()) != size {
                 return stale.skip();
             }
-        }
         let Some(pts) = buffer.pts() else { return gst::PadProbeReturn::Ok };
         let mut next = next.lock().unwrap();
         match *next {
@@ -802,7 +812,7 @@ pub struct Source {
     portal: Option<Portal>,
     /// Windows: whose sound goes with it
     #[cfg(target_os = "windows")]
-    loopback: Option<crate::wasapi::Loopback>,
+    loopback: Option<wasapi::Loopback>,
 }
 
 impl Source {
@@ -833,12 +843,12 @@ impl Source {
                 loopback: std::env::var("HOTARU_FAKE_AUDIO_PID") // tests: this process's sound
                     .ok()
                     .and_then(|pid| pid.parse().ok())
-                    .map(|pid| crate::wasapi::Loopback::App { pid, name: "test app".into() }),
+                    .map(|pid| wasapi::Loopback::App { pid, name: "test app".into() }),
             });
         }
         #[cfg(target_os = "windows")]
         {
-            let picked = crate::wincapture::pick(ui).await?;
+            let picked = wincapture::pick(ui).await?;
             // D3D11 textures → NV12 (and scaled, if asked) on the GPU; a CPU encoder gets them copied out
             let to_encoder = if gpu_frames { "" } else { " ! d3d11download ! videoconvert" };
             let scaled = quality.scaled(picked.size);
@@ -858,8 +868,11 @@ impl Source {
         #[cfg(not(target_os = "windows"))]
         {
             let _ = ui; // the desktop's portal shows its own picker
-            let p = crate::video::open_portal().await.context("screen-share portal failed")?;
-            // see video.rs: GPU buffers → OpenGL NV12 (this also hands PipeWire its buffer back)
+            let p = portal::open_portal().await.context("screen-share portal failed")?;
+            // PipeWire hands over GPU buffers (DMA-BUF), imported into OpenGL and converted to NV12
+            // on the GPU. That conversion writes into our own textures, which hands PipeWire its
+            // buffer back right away: it only has a few in rotation, and the compositor skips frames
+            // when they're all held. (If DMA-BUF isn't offered, glupload uploads normal memory.)
             let to_encoder = if gpu_frames { "" } else { " ! gldownload ! videoconvert" };
             // scaled down (if asked) on the GPU too, before the conversion
             let scaled = quality.scaled(p.size);
@@ -940,7 +953,7 @@ impl Skipped {
 
     fn skip(&self) -> gst::PadProbeReturn {
         let n = self.count.fetch_add(1, Ordering::Relaxed) + 1;
-        if n == 1 || n % 300 == 0 {
+        if n == 1 || n.is_multiple_of(300) {
             eprintln!("[share] skipped {n} {}", self.what);
         }
         gst::PadProbeReturn::Drop

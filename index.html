@@ -284,8 +284,6 @@
   <symbol id="i-speaker-off" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="m16 9 6 6m0-6-6 6"/></symbol>
   <symbol id="i-maximize" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
   <symbol id="i-minimize" viewBox="0 0 24 24"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></symbol>
-  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
-  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></symbol>
   <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4"/></symbol>
   <symbol id="i-mic-off" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4M3 3l18 18"/></symbol>
   <symbol id="i-headphones" viewBox="0 0 24 24"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1v-6h3zM3 19a2 2 0 0 0 2 2h1v-6H3z"/></symbol>
@@ -1448,6 +1446,167 @@ function addSystem(text) {
   insertMessage(msg);
 }
 
+// ---- emoji: :shortcodes:, suggestions while typing, the picker ----
+// Discord-style shortcodes: :fire: becomes 🔥 when sent (the same list as the app's, native/src/emoji.rs)
+const SHORTCODES = new Map([["smile", "😄"], ["smiley", "😃"], ["grinning", "😀"], ["grin", "😁"], ["joy", "😂"], ["rofl", "🤣"], ["laughing", "😆"], ["sweat_smile", "😅"], ["blush", "😊"], ["slight_smile", "🙂"], ["upside_down", "🙃"], ["wink", "😉"], ["heart_eyes", "😍"], ["smiling_face_with_hearts", "🥰"], ["kissing_heart", "😘"], ["yum", "😋"], ["stuck_out_tongue", "😛"], ["zany_face", "🤪"], ["sunglasses", "😎"], ["nerd", "🤓"], ["thinking", "🤔"], ["hmm", "🤔"], ["shush", "🤫"], ["neutral_face", "😐"], ["expressionless", "😑"], ["no_mouth", "😶"], ["smirk", "😏"], ["unamused", "😒"], ["rolling_eyes", "🙄"], ["grimacing", "😬"], ["relieved", "😌"], ["pensive", "😔"], ["sleepy", "😪"], ["sleeping", "😴"], ["mask", "😷"], ["nauseated_face", "🤢"], ["vomiting", "🤮"], ["hot_face", "🥵"], ["cold_face", "🥶"], ["dizzy_face", "😵"], ["exploding_head", "🤯"], ["cowboy", "🤠"], ["partying_face", "🥳"], ["confused", "😕"], ["worried", "😟"], ["open_mouth", "😮"], ["astonished", "😲"], ["flushed", "😳"], ["pleading_face", "🥺"], ["cry", "😢"], ["sob", "😭"], ["scream", "😱"], ["sweat", "😓"], ["tired_face", "😫"], ["yawning_face", "🥱"], ["triumph", "😤"], ["rage", "😡"], ["angry", "😠"], ["cursing", "🤬"], ["smiling_imp", "😈"], ["skull", "💀"], ["poop", "💩"], ["clown", "🤡"], ["ghost", "👻"], ["alien", "👽"], ["robot", "🤖"], ["melting_face", "🫠"], ["salute", "🫡"], ["eyes", "👀"], ["thumbsup", "👍"], ["+1", "👍"], ["thumbsdown", "👎"], ["-1", "👎"], ["ok_hand", "👌"], ["pinched_fingers", "🤌"], ["v", "✌️"], ["crossed_fingers", "🤞"], ["call_me", "🤙"], ["point_up", "☝️"], ["point_down", "👇"], ["wave", "👋"], ["clap", "👏"], ["raised_hands", "🙌"], ["pray", "🙏"], ["handshake", "🤝"], ["muscle", "💪"], ["facepalm", "🤦"], ["shrug", "🤷"], ["heart", "❤️"], ["orange_heart", "🧡"], ["yellow_heart", "💛"], ["green_heart", "💚"], ["blue_heart", "💙"], ["purple_heart", "💜"], ["black_heart", "🖤"], ["white_heart", "🤍"], ["broken_heart", "💔"], ["sparkling_heart", "💖"], ["fire", "🔥"], ["sparkles", "✨"], ["star", "⭐"], ["star2", "🌟"], ["zap", "⚡"], ["boom", "💥"], ["100", "💯"], ["tada", "🎉"], ["confetti_ball", "🎊"], ["gift", "🎁"], ["trophy", "🏆"], ["crown", "👑"], ["gem", "💎"], ["moneybag", "💰"], ["check", "✅"], ["white_check_mark", "✅"], ["x", "❌"], ["warning", "⚠️"], ["question", "❓"], ["exclamation", "❗"], ["zzz", "💤"], ["speech_balloon", "💬"], ["bulb", "💡"], ["pizza", "🍕"], ["hamburger", "🍔"], ["fries", "🍟"], ["taco", "🌮"], ["popcorn", "🍿"], ["cake", "🍰"], ["cookie", "🍪"], ["beer", "🍺"], ["beers", "🍻"], ["wine_glass", "🍷"], ["coffee", "☕"], ["tea", "🍵"], ["video_game", "🎮"], ["joystick", "🕹️"], ["headphones", "🎧"], ["musical_note", "🎵"], ["tv", "📺"], ["computer", "💻"], ["desktop", "🖥️"], ["phone", "📱"], ["camera", "📷"], ["rocket", "🚀"], ["car", "🚗"], ["airplane", "✈️"], ["sun", "☀️"], ["moon", "🌙"], ["crescent_moon", "🌙"], ["rainbow", "🌈"], ["cloud", "☁️"], ["snowflake", "❄️"], ["umbrella", "☔"], ["frog", "🐸"], ["cat", "🐱"], ["dog", "🐶"], ["fox", "🦊"], ["bear", "🐻"], ["panda", "🐼"], ["monkey", "🐒"], ["see_no_evil", "🙈"], ["bug", "🐛"], ["butterfly", "🦋"], ["firefly", "✨"], ["goat", "🐐"], ["snake", "🐍"], ["turtle", "🐢"], ["penguin", "🐧"], ["unicorn", "🦄"], ["flag_br", "🇧🇷"]]);
+const shortcodes = (text) => text.replace(/:([a-z0-9_+-]+):/gi, (all, name) => SHORTCODES.get(name.toLowerCase()) ?? all);
+
+// while typing ":fi": the shortcodes it could be, closest first (the same rule as the app's)
+function suggest(before) {
+  const m = before.match(/(^|\s):([a-z0-9_+-]{2,})$/i);
+  if (!m) return [];
+  const typed = m[2].toLowerCase();
+  const all = [...SHORTCODES];
+  const starts = all.filter(([n]) => n.startsWith(typed)).sort((x, y) => x[0].length - y[0].length);
+  const contains = all.filter(([n]) => !n.startsWith(typed) && n.includes(typed));
+  const seen = new Set();
+  return [...starts, ...contains].filter(([, e]) => !seen.has(e) && seen.add(e)).slice(0, 6)
+    .map(([name, emoji]) => ({ name, emoji, cut: m[2].length + 1 }));
+}
+let suggestions = [], suggestionAt = 0;
+function showSuggestions() {
+  const input = $('chatInput');
+  suggestions = input.selectionStart === input.selectionEnd ? suggest(input.value.slice(0, input.selectionStart)) : [];
+  suggestionAt = 0;
+  drawSuggestions();
+}
+function drawSuggestions() {
+  $('suggestPop').hidden = !suggestions.length;
+  $('suggestPop').replaceChildren(...suggestions.map((s, i) => {
+    const row = document.createElement('div');
+    row.className = i === suggestionAt ? 'on' : '';
+    const e = Object.assign(document.createElement('span'), { className: 'e', textContent: s.emoji });
+    row.append(e, `:${s.name}:`);
+    row.onmousedown = (ev) => { ev.preventDefault(); takeSuggestion(i); }; // before the box loses focus
+    return row;
+  }));
+}
+function takeSuggestion(i) {
+  const s = suggestions[i], input = $('chatInput');
+  const at = input.selectionStart;
+  input.setRangeText(s.emoji + ' ', at - s.cut, at, 'end');
+  suggestions = [];
+  drawSuggestions();
+  input.focus();
+}
+$('chatInput').addEventListener('input', showSuggestions);
+$('chatInput').addEventListener('blur', () => { suggestions = []; drawSuggestions(); });
+$('chatInput').addEventListener('keydown', (e) => {
+  if (!suggestions.length) return;
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    suggestionAt = (suggestionAt + (e.key === 'ArrowDown' ? 1 : suggestions.length - 1)) % suggestions.length;
+    drawSuggestions();
+  } else if (e.key === 'Enter' || e.key === 'Tab') takeSuggestion(suggestionAt);
+  else if (e.key === 'Escape') { suggestions = []; drawSuggestions(); }
+  else return;
+  e.preventDefault();
+});
+
+// the emoji picker (the same emoji as the app's)
+const EMOJI = ['😀', '😂', '🤣', '😊', '😍', '🥰', '😎', '🤔', '😅', '😭', '😡', '😴', '🤯', '😱', '🥳', '😏',
+  '🙄', '😬', '😳', '🥺', '💀', '🤡', '👀', '🫠', '👍', '👎', '👏', '🙏', '💪', '🤝', '👋', '✌️',
+  '❤️', '💔', '🔥', '✨', '🎉', '💯', '✅', '❌', '🍕', '🍺', '☕', '🎮', '🎧', '🌙', '⭐', '🐸'];
+$('emojiBtn').append(icon('smile'));
+$('emojiPop').append(...EMOJI.map((e) => {
+  const b = Object.assign(document.createElement('button'), { type: 'button', textContent: e, title: e });
+  b.onclick = () => {
+    const input = $('chatInput');
+    const at = input.selectionStart ?? input.value.length;
+    input.setRangeText(e, at, input.selectionEnd ?? at, 'end'); // where the cursor is
+    $('emojiPop').hidden = true;
+    input.focus();
+  };
+  return b;
+}));
+$('emojiBtn').onclick = (e) => { e.stopPropagation(); $('emojiPop').hidden = !$('emojiPop').hidden; };
+document.addEventListener('click', (e) => { if (!$('emojiPop').contains(e.target)) $('emojiPop').hidden = true; });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('emojiPop').hidden = true; });
+
+$('filePick').onchange = () => { shareFiles($('filePick').files); $('filePick').value = ''; };
+// ---- new messages while we look elsewhere: a chime, a count in the title, a dot on the icon ----
+const away = () => document.hidden || !document.hasFocus();
+function seen() {
+  if (away() || !unread) return;
+  unread = 0; document.title = 'hotaru'; setUnreadDot(false);
+}
+document.addEventListener('visibilitychange', seen);
+window.addEventListener('focus', seen);
+
+let messageSound = localStorage.getItem('hotaru-message-sound') !== 'off';
+$('msgSound').checked = messageSound;
+$('msgSound').onchange = () => {
+  messageSound = $('msgSound').checked;
+  localStorage.setItem('hotaru-message-sound', messageSound ? 'on' : 'off');
+};
+// two soft notes going up (the app plays the same ones)
+function chime() {
+  if (!messageSound || audioCtx.state !== 'running') return;
+  const t = audioCtx.currentTime + 0.02;
+  for (const [freq, at] of [[880, 0], [1320, 0.09]]) {
+    const osc = audioCtx.createOscillator(), gain = audioCtx.createGain();
+    osc.frequency.value = freq;
+    gain.gain.setValueAtTime(0, t + at);
+    gain.gain.linearRampToValueAtTime(0.18, t + at + 0.01);
+    gain.gain.setTargetAtTime(0, t + at + 0.01, 1 / 14);
+    osc.connect(gain).connect(audioCtx.destination);
+    osc.start(t + at); osc.stop(t + at + 0.5);
+  }
+}
+const icons = [...document.querySelectorAll('link[rel=icon]')].map((link) => [link, link.href]);
+function setUnreadDot(on) {
+  for (const [link, href] of icons) {
+    if (!on) { link.href = href; continue; }
+    const img = new Image();
+    img.onload = () => {
+      const s = img.width, c = Object.assign(document.createElement('canvas'), { width: s, height: s }), g = c.getContext('2d');
+      g.drawImage(img, 0, 0);
+      const r = s * 0.25;
+      g.beginPath(); g.arc(s - r - 0.5, s - r - 0.5, r, 0, 2 * Math.PI);
+      g.fillStyle = '#ffc928'; g.fill(); g.lineWidth = Math.max(1, s / 16); g.strokeStyle = '#3c2d00'; g.stroke();
+      if (unread) link.href = c.toDataURL();
+    };
+    img.src = href;
+  }
+}
+
+// ---- who is typing: they say so every few seconds while typing; shown for 5 ----
+const typers = new Map(); // name → until (ms)
+let typedAt = 0;
+$('chatInput').addEventListener('input', () => {
+  if (!$('chatInput').value.trim() || Date.now() - typedAt < 3000) return;
+  typedAt = Date.now();
+  for (const p of peers.values()) dcSend(p, { type: 'typing' });
+});
+function onTyping(peer) {
+  if (!peer.name) return;
+  typers.set(peer.name, Date.now() + 5000);
+  drawTyping();
+}
+function typingText(names) {
+  if (names.length > 3) return 'Several people are typing';
+  if (names.length === 1) return `${names[0]} is typing`;
+  return names.slice(0, -1).join(', ') + ` and ${names.at(-1)} are typing`;
+}
+function drawTyping() {
+  for (const [name, until] of typers) if (until <= Date.now()) typers.delete(name);
+  const names = [...typers.keys()].sort();
+  $('typing').hidden = !names.length;
+  if (names.length) $('typing').firstChild.textContent = typingText(names);
+}
+setInterval(() => { if (typers.size) drawTyping(); }, 1000);
+
+$('chatForm').onsubmit = (e) => {
+  e.preventDefault();
+  const text = shortcodes($('chatInput').value.trim());
+  if (!text) return;
+  $('chatInput').value = '';
+  typedAt = 0; // the next message says so again
+  const m = { id: crypto.randomUUID(), ts: Date.now(), name: myName, text };
+  myIds.add(m.id);
+  addChat(m);
+  for (const p of peers.values()) dcSend(p, { type: 'chat', ...m });
+};
+
 // ---------- files (PROTOCOL.md: Files) ----------
 // Files go straight from whoever shares them to each person who downloads them, over the same
 // encrypted channel as chat: 16-byte transfer id + up to 16 KiB per binary frame, paced so chat
@@ -1694,82 +1853,6 @@ async function serveFile(peer, id, tid) {
 
 $('attach').append(icon('attach'));
 $('attach').onclick = () => $('filePick').click();
-// Discord-style shortcodes: :fire: becomes 🔥 when sent (the same list as the app's, native/src/emoji.rs)
-const SHORTCODES = new Map([["smile", "😄"], ["smiley", "😃"], ["grinning", "😀"], ["grin", "😁"], ["joy", "😂"], ["rofl", "🤣"], ["laughing", "😆"], ["sweat_smile", "😅"], ["blush", "😊"], ["slight_smile", "🙂"], ["upside_down", "🙃"], ["wink", "😉"], ["heart_eyes", "😍"], ["smiling_face_with_hearts", "🥰"], ["kissing_heart", "😘"], ["yum", "😋"], ["stuck_out_tongue", "😛"], ["zany_face", "🤪"], ["sunglasses", "😎"], ["nerd", "🤓"], ["thinking", "🤔"], ["hmm", "🤔"], ["shush", "🤫"], ["neutral_face", "😐"], ["expressionless", "😑"], ["no_mouth", "😶"], ["smirk", "😏"], ["unamused", "😒"], ["rolling_eyes", "🙄"], ["grimacing", "😬"], ["relieved", "😌"], ["pensive", "😔"], ["sleepy", "😪"], ["sleeping", "😴"], ["mask", "😷"], ["nauseated_face", "🤢"], ["vomiting", "🤮"], ["hot_face", "🥵"], ["cold_face", "🥶"], ["dizzy_face", "😵"], ["exploding_head", "🤯"], ["cowboy", "🤠"], ["partying_face", "🥳"], ["confused", "😕"], ["worried", "😟"], ["open_mouth", "😮"], ["astonished", "😲"], ["flushed", "😳"], ["pleading_face", "🥺"], ["cry", "😢"], ["sob", "😭"], ["scream", "😱"], ["sweat", "😓"], ["tired_face", "😫"], ["yawning_face", "🥱"], ["triumph", "😤"], ["rage", "😡"], ["angry", "😠"], ["cursing", "🤬"], ["smiling_imp", "😈"], ["skull", "💀"], ["poop", "💩"], ["clown", "🤡"], ["ghost", "👻"], ["alien", "👽"], ["robot", "🤖"], ["melting_face", "🫠"], ["salute", "🫡"], ["eyes", "👀"], ["thumbsup", "👍"], ["+1", "👍"], ["thumbsdown", "👎"], ["-1", "👎"], ["ok_hand", "👌"], ["pinched_fingers", "🤌"], ["v", "✌️"], ["crossed_fingers", "🤞"], ["call_me", "🤙"], ["point_up", "☝️"], ["point_down", "👇"], ["wave", "👋"], ["clap", "👏"], ["raised_hands", "🙌"], ["pray", "🙏"], ["handshake", "🤝"], ["muscle", "💪"], ["facepalm", "🤦"], ["shrug", "🤷"], ["heart", "❤️"], ["orange_heart", "🧡"], ["yellow_heart", "💛"], ["green_heart", "💚"], ["blue_heart", "💙"], ["purple_heart", "💜"], ["black_heart", "🖤"], ["white_heart", "🤍"], ["broken_heart", "💔"], ["sparkling_heart", "💖"], ["fire", "🔥"], ["sparkles", "✨"], ["star", "⭐"], ["star2", "🌟"], ["zap", "⚡"], ["boom", "💥"], ["100", "💯"], ["tada", "🎉"], ["confetti_ball", "🎊"], ["gift", "🎁"], ["trophy", "🏆"], ["crown", "👑"], ["gem", "💎"], ["moneybag", "💰"], ["check", "✅"], ["white_check_mark", "✅"], ["x", "❌"], ["warning", "⚠️"], ["question", "❓"], ["exclamation", "❗"], ["zzz", "💤"], ["speech_balloon", "💬"], ["bulb", "💡"], ["pizza", "🍕"], ["hamburger", "🍔"], ["fries", "🍟"], ["taco", "🌮"], ["popcorn", "🍿"], ["cake", "🍰"], ["cookie", "🍪"], ["beer", "🍺"], ["beers", "🍻"], ["wine_glass", "🍷"], ["coffee", "☕"], ["tea", "🍵"], ["video_game", "🎮"], ["joystick", "🕹️"], ["headphones", "🎧"], ["musical_note", "🎵"], ["tv", "📺"], ["computer", "💻"], ["desktop", "🖥️"], ["phone", "📱"], ["camera", "📷"], ["rocket", "🚀"], ["car", "🚗"], ["airplane", "✈️"], ["sun", "☀️"], ["moon", "🌙"], ["crescent_moon", "🌙"], ["rainbow", "🌈"], ["cloud", "☁️"], ["snowflake", "❄️"], ["umbrella", "☔"], ["frog", "🐸"], ["cat", "🐱"], ["dog", "🐶"], ["fox", "🦊"], ["bear", "🐻"], ["panda", "🐼"], ["monkey", "🐒"], ["see_no_evil", "🙈"], ["bug", "🐛"], ["butterfly", "🦋"], ["firefly", "✨"], ["goat", "🐐"], ["snake", "🐍"], ["turtle", "🐢"], ["penguin", "🐧"], ["unicorn", "🦄"], ["flag_br", "🇧🇷"]]);
-const shortcodes = (text) => text.replace(/:([a-z0-9_+-]+):/gi, (all, name) => SHORTCODES.get(name.toLowerCase()) ?? all);
-
-// while typing ":fi": the shortcodes it could be, closest first (the same rule as the app's)
-function suggest(before) {
-  const m = before.match(/(^|\s):([a-z0-9_+-]{2,})$/i);
-  if (!m) return [];
-  const typed = m[2].toLowerCase();
-  const all = [...SHORTCODES];
-  const starts = all.filter(([n]) => n.startsWith(typed)).sort((x, y) => x[0].length - y[0].length);
-  const contains = all.filter(([n]) => !n.startsWith(typed) && n.includes(typed));
-  const seen = new Set();
-  return [...starts, ...contains].filter(([, e]) => !seen.has(e) && seen.add(e)).slice(0, 6)
-    .map(([name, emoji]) => ({ name, emoji, cut: m[2].length + 1 }));
-}
-let suggestions = [], suggestionAt = 0;
-function showSuggestions() {
-  const input = $('chatInput');
-  suggestions = input.selectionStart === input.selectionEnd ? suggest(input.value.slice(0, input.selectionStart)) : [];
-  suggestionAt = 0;
-  drawSuggestions();
-}
-function drawSuggestions() {
-  $('suggestPop').hidden = !suggestions.length;
-  $('suggestPop').replaceChildren(...suggestions.map((s, i) => {
-    const row = document.createElement('div');
-    row.className = i === suggestionAt ? 'on' : '';
-    const e = Object.assign(document.createElement('span'), { className: 'e', textContent: s.emoji });
-    row.append(e, `:${s.name}:`);
-    row.onmousedown = (ev) => { ev.preventDefault(); takeSuggestion(i); }; // before the box loses focus
-    return row;
-  }));
-}
-function takeSuggestion(i) {
-  const s = suggestions[i], input = $('chatInput');
-  const at = input.selectionStart;
-  input.setRangeText(s.emoji + ' ', at - s.cut, at, 'end');
-  suggestions = [];
-  drawSuggestions();
-  input.focus();
-}
-$('chatInput').addEventListener('input', showSuggestions);
-$('chatInput').addEventListener('blur', () => { suggestions = []; drawSuggestions(); });
-$('chatInput').addEventListener('keydown', (e) => {
-  if (!suggestions.length) return;
-  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-    suggestionAt = (suggestionAt + (e.key === 'ArrowDown' ? 1 : suggestions.length - 1)) % suggestions.length;
-    drawSuggestions();
-  } else if (e.key === 'Enter' || e.key === 'Tab') takeSuggestion(suggestionAt);
-  else if (e.key === 'Escape') { suggestions = []; drawSuggestions(); }
-  else return;
-  e.preventDefault();
-});
-
-// the emoji picker (the same emoji as the app's)
-const EMOJI = ['😀', '😂', '🤣', '😊', '😍', '🥰', '😎', '🤔', '😅', '😭', '😡', '😴', '🤯', '😱', '🥳', '😏',
-  '🙄', '😬', '😳', '🥺', '💀', '🤡', '👀', '🫠', '👍', '👎', '👏', '🙏', '💪', '🤝', '👋', '✌️',
-  '❤️', '💔', '🔥', '✨', '🎉', '💯', '✅', '❌', '🍕', '🍺', '☕', '🎮', '🎧', '🌙', '⭐', '🐸'];
-$('emojiBtn').append(icon('smile'));
-$('emojiPop').append(...EMOJI.map((e) => {
-  const b = Object.assign(document.createElement('button'), { type: 'button', textContent: e, title: e });
-  b.onclick = () => {
-    const input = $('chatInput');
-    const at = input.selectionStart ?? input.value.length;
-    input.setRangeText(e, at, input.selectionEnd ?? at, 'end'); // where the cursor is
-    $('emojiPop').hidden = true;
-    input.focus();
-  };
-  return b;
-}));
-$('emojiBtn').onclick = (e) => { e.stopPropagation(); $('emojiPop').hidden = !$('emojiPop').hidden; };
-document.addEventListener('click', (e) => { if (!$('emojiPop').contains(e.target)) $('emojiPop').hidden = true; });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('emojiPop').hidden = true; });
-
-$('filePick').onchange = () => { shareFiles($('filePick').files); $('filePick').value = ''; };
 // drop files anywhere in the room to share them
 const dragsFiles = (e) => joined && e.dataTransfer?.types.includes('Files');
 document.addEventListener('dragover', (e) => { if (dragsFiles(e)) { e.preventDefault(); $('chat').classList.add('dropping'); } });
@@ -1791,89 +1874,6 @@ document.addEventListener('drop', (e) => {
   shareFiles(e.dataTransfer.files);
 });
 
-// ---- new messages while we look elsewhere: a chime, a count in the title, a dot on the icon ----
-const away = () => document.hidden || !document.hasFocus();
-function seen() {
-  if (away() || !unread) return;
-  unread = 0; document.title = 'hotaru'; setUnreadDot(false);
-}
-document.addEventListener('visibilitychange', seen);
-window.addEventListener('focus', seen);
-
-let messageSound = localStorage.getItem('hotaru-message-sound') !== 'off';
-$('msgSound').checked = messageSound;
-$('msgSound').onchange = () => {
-  messageSound = $('msgSound').checked;
-  localStorage.setItem('hotaru-message-sound', messageSound ? 'on' : 'off');
-};
-// two soft notes going up (the app plays the same ones)
-function chime() {
-  if (!messageSound || audioCtx.state !== 'running') return;
-  const t = audioCtx.currentTime + 0.02;
-  for (const [freq, at] of [[880, 0], [1320, 0.09]]) {
-    const osc = audioCtx.createOscillator(), gain = audioCtx.createGain();
-    osc.frequency.value = freq;
-    gain.gain.setValueAtTime(0, t + at);
-    gain.gain.linearRampToValueAtTime(0.18, t + at + 0.01);
-    gain.gain.setTargetAtTime(0, t + at + 0.01, 1 / 14);
-    osc.connect(gain).connect(audioCtx.destination);
-    osc.start(t + at); osc.stop(t + at + 0.5);
-  }
-}
-const icons = [...document.querySelectorAll('link[rel=icon]')].map((link) => [link, link.href]);
-function setUnreadDot(on) {
-  for (const [link, href] of icons) {
-    if (!on) { link.href = href; continue; }
-    const img = new Image();
-    img.onload = () => {
-      const s = img.width, c = Object.assign(document.createElement('canvas'), { width: s, height: s }), g = c.getContext('2d');
-      g.drawImage(img, 0, 0);
-      const r = s * 0.25;
-      g.beginPath(); g.arc(s - r - 0.5, s - r - 0.5, r, 0, 2 * Math.PI);
-      g.fillStyle = '#ffc928'; g.fill(); g.lineWidth = Math.max(1, s / 16); g.strokeStyle = '#3c2d00'; g.stroke();
-      if (unread) link.href = c.toDataURL();
-    };
-    img.src = href;
-  }
-}
-
-// ---- who is typing: they say so every few seconds while typing; shown for 5 ----
-const typers = new Map(); // name → until (ms)
-let typedAt = 0;
-$('chatInput').addEventListener('input', () => {
-  if (!$('chatInput').value.trim() || Date.now() - typedAt < 3000) return;
-  typedAt = Date.now();
-  for (const p of peers.values()) dcSend(p, { type: 'typing' });
-});
-function onTyping(peer) {
-  if (!peer.name) return;
-  typers.set(peer.name, Date.now() + 5000);
-  drawTyping();
-}
-function typingText(names) {
-  if (names.length > 3) return 'Several people are typing';
-  if (names.length === 1) return `${names[0]} is typing`;
-  return names.slice(0, -1).join(', ') + ` and ${names.at(-1)} are typing`;
-}
-function drawTyping() {
-  for (const [name, until] of typers) if (until <= Date.now()) typers.delete(name);
-  const names = [...typers.keys()].sort();
-  $('typing').hidden = !names.length;
-  if (names.length) $('typing').firstChild.textContent = typingText(names);
-}
-setInterval(() => { if (typers.size) drawTyping(); }, 1000);
-
-$('chatForm').onsubmit = (e) => {
-  e.preventDefault();
-  const text = shortcodes($('chatInput').value.trim());
-  if (!text) return;
-  $('chatInput').value = '';
-  typedAt = 0; // the next message says so again
-  const m = { id: crypto.randomUUID(), ts: Date.now(), name: myName, text };
-  myIds.add(m.id);
-  addChat(m);
-  for (const p of peers.values()) dcSend(p, { type: 'chat', ...m });
-};
 layout();
 </script>
 </body>

@@ -252,4 +252,14 @@ mod tests {
         assert_eq!(thumbs.iter().filter(|t| t.0 == "👍").count(), 1);
         assert_eq!(suggest(":heart")[0].1, "heart");
     }
+
+    /// The website has the same list (index.html), so everyone sees the same emoji.
+    #[test]
+    fn same_list_as_the_website() {
+        let html = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../index.html")).unwrap();
+        let start = html.find("const SHORTCODES = new Map(").unwrap() + "const SHORTCODES = new Map(".len();
+        let list: Vec<(String, String)> = serde_json::from_str(&html[start..start + html[start..].find(");").unwrap()]).unwrap();
+        let ours: Vec<(String, String)> = SHORTCODES.iter().map(|(n, e)| (n.to_string(), e.to_string())).collect();
+        assert_eq!(list, ours);
+    }
 }

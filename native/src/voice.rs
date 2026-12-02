@@ -2,7 +2,7 @@
 //!
 //! One pipeline for everyone: microphone → noise suppression and automatic gain (webrtcdsp, when
 //! the settings want them and GStreamer has it) → mute → level meter → Opus → appsink, and every
-//! connection gets a copy (`add_output`, like the screen share's fan-out in share.rs). Incoming
+//! connection gets a copy (`add_output`, like the screen share's fan-out in share/). Incoming
 //! voices are played by incoming.rs; their level meters post the same "level" messages, which
 //! `Meter` turns into speaking / not speaking.
 
@@ -96,12 +96,11 @@ impl Voice {
         let bus = pipeline.bus().context("no bus")?;
         pipeline.set_state(gst::State::Playing).context("can't open the microphone")?;
         // a microphone that can't open says so right away (no device, no permission)
-        if let Some(msg) = bus.timed_pop_filtered(gst::ClockTime::from_mseconds(500), &[gst::MessageType::Error]) {
-            if let gst::MessageView::Error(e) = msg.view() {
+        if let Some(msg) = bus.timed_pop_filtered(gst::ClockTime::from_mseconds(500), &[gst::MessageType::Error])
+            && let gst::MessageView::Error(e) = msg.view() {
                 let _ = pipeline.set_state(gst::State::Null);
                 anyhow::bail!("{}", e.error());
             }
-        }
         let speaking = on_speaking.clone();
         std::thread::spawn(move || {
             let on_speaking = speaking;
@@ -242,7 +241,7 @@ fn processing(mic: &MicSettings) -> String {
 }
 
 /// Every Opus packet to every connection, stamped with its running time (all pipelines share one
-/// clock, see util::use_shared_clock), as share.rs does for the screen's sound.
+/// clock, see util::use_shared_clock), as share/ does for the screen's sound.
 fn fan_out(pipeline: &gst::Pipeline, outputs: Outputs) -> Result<()> {
     let appsink = pipeline.by_name("out").context("output missing")?.downcast::<gst_app::AppSink>().unwrap();
     let outs = outputs.clone();

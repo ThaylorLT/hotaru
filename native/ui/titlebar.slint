@@ -1,0 +1,51 @@
+// Windows: our own title bar (the system one doesn't match the app).
+
+import { Theme } from "theme.slint";
+
+// a caption button: minimize, maximize/restore, close (red on hover, like Windows)
+export component CaptionButton inherits Rectangle {
+    in property <string> kind; // min, max, restore, close
+    callback clicked();
+    width: 46px;
+    background: ta.has-hover ? (kind == "close" ? #c42b1c : Theme.hover) : transparent;
+    property <brush> ink: ta.has-hover && kind == "close" ? #ffffff : Theme.dim;
+    if kind == "min": Path { width: 10px; height: 10px; commands: "M 0 5 L 10 5"; stroke: root.ink; stroke-width: 1px; viewbox-width: 10; viewbox-height: 10; }
+    if kind == "max": Path { width: 10px; height: 10px; commands: "M 0.5 0.5 L 9.5 0.5 L 9.5 9.5 L 0.5 9.5 Z"; stroke: root.ink; stroke-width: 1px; viewbox-width: 10; viewbox-height: 10; }
+    if kind == "restore": Path { width: 10px; height: 10px; commands: "M 0.5 2.5 L 7.5 2.5 L 7.5 9.5 L 0.5 9.5 Z M 2.5 2.5 L 2.5 0.5 L 9.5 0.5 L 9.5 7.5 L 7.5 7.5"; stroke: root.ink; stroke-width: 1px; viewbox-width: 10; viewbox-height: 10; }
+    if kind == "close": Path { width: 10px; height: 10px; commands: "M 0 0 L 10 10 M 10 0 L 0 10"; stroke: root.ink; stroke-width: 1px; viewbox-width: 10; viewbox-height: 10; }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+// the window's title bar (Windows): the app's colors, its name in the middle, greyish
+export component TitleBar inherits Rectangle {
+    in property <string> text;
+    in property <bool> is-maximized;
+    callback drag();
+    callback minimize();
+    callback maximize();
+    callback close();
+    height: 30px;
+    background: Theme.titlebar-bg;
+    TouchArea {
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left { root.drag(); }
+        }
+    }
+    Text {
+        text: root.text;
+        color: Theme.dim;
+        font-size: 12px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        width: parent.width - 3 * 46px * 2;
+        x: (parent.width - self.width) / 2;
+        overflow: elide;
+    }
+    HorizontalLayout {
+        alignment: end;
+        CaptionButton { kind: "min"; clicked => { root.minimize(); } }
+        CaptionButton { kind: root.is-maximized ? "restore" : "max"; clicked => { root.maximize(); } }
+        CaptionButton { kind: "close"; clicked => { root.close(); } }
+    }
+}

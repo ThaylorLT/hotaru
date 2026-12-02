@@ -6,6 +6,7 @@
 //! - Linux: download the new package, put its program in place of ours (Linux lets a running
 //!   program's file be replaced) and start it;
 //! - portable copies on Windows: open the release's page to download it by hand.
+//!
 //! `hotaru update` does the same from a terminal.
 //!
 //! HOTARU_NO_UPDATE=1 turns the check off. HOTARU_UPDATE_TEST=0.0.1 checks even in a build from
@@ -132,7 +133,7 @@ fn download(url: &str, path: &std::path::Path, progress: impl Fn(u8)) -> Result<
         .and_then(|v| v.to_str().ok()?.parse().ok())
         .unwrap_or(0);
     let mut body = response.into_body().into_reader();
-    let mut file = std::fs::File::create(&path).with_context(|| format!("couldn't write {}", path.display()))?;
+    let mut file = std::fs::File::create(path).with_context(|| format!("couldn't write {}", path.display()))?;
     let (mut done, mut shown) = (0u64, 0u8);
     let mut buf = vec![0u8; 64 * 1024];
     loop {

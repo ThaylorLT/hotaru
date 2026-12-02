@@ -1,7 +1,10 @@
-//! The window (step 4d): the room as in the website, drawn with Slint (ui/app.slint): everyone's
+//! The window: the room as in the website, drawn with Slint (ui/app.slint): everyone's
 //! screens with their sound (volume per person, remembered by name), chat, sharing, fullscreen.
 //!
-//! Slint runs on the main thread; the room (room.rs) runs on a tokio runtime next to it. The room
+//! Here: starting the window, the room's events, and the screens (tiles). The rest, one file each:
+//! chat.rs, settings.rs, volume.rs (voice volume per person), updater.rs.
+//!
+//! Slint runs on the main thread; the room (room/) runs on a tokio runtime next to it. The room
 //! sends `Event`s (`Window::event`), which are applied on the main thread; the window sends
 //! `Command`s back. Pictures from others' screens come in as frames: only the newest frame per
 //! person is kept until the window draws it, so a busy window skips frames instead of falling
@@ -23,8 +26,19 @@ use tokio::sync::{mpsc, oneshot};
 use crate::crypto::Room;
 use crate::events::{ChatMsg, Command, Event, FileInfo, FileState, Frame, Frontend, ME, MediaSettings, PeerChange, SHARE_CANCELLED, VoiceState, hhmm};
 use crate::room::{Options, run, truncate};
+use crate::util::now_ms;
 
 slint::include_modules!();
+
+mod chat;
+mod settings;
+mod updater;
+mod volume;
+
+use chat::*;
+use settings::*;
+use updater::*;
+use volume::*;
 
 /// Where "Create room" makes new rooms (the same server as the website).
 pub const DEFAULT_SERVER: &str = "https://hotaru-1.onrender.com";
@@ -162,11 +176,10 @@ pub fn run_window() -> Result<()> {
     ui.on_copy_link({
         let (view, ui) = (view.clone(), ui.as_weak());
         move || {
-            if view.borrow_mut().copy_link() {
-                if let Some(ui) = ui.upgrade() {
+            if view.borrow_mut().copy_link()
+                && let Some(ui) = ui.upgrade() {
                     ui.invoke_show_copied();
                 }
-            }
         }
     });
     ui.on_chat_edited({
@@ -332,29 +345,6 @@ struct PeerView {
     /// their voice state (None until they've told us), and whether they're talking
     voice: Option<VoiceState>,
     speaking: bool,
-}
-
-#[derive(Clone)]
-/// A GIF playing in the chat: its frames, the one showing, and when the next one's due; and
-/// where it was saved (clicking it opens that).
-struct Gif {
-    frames: Vec<(slint::Image, Duration)>,
-    at: usize,
-    next: Instant,
-    path: std::path::PathBuf,
-}
-
-struct ChatEntry {
-    ts: i64,
-    name: String,
-    text: String,
-    me: bool,
-    sys: bool,
-    /// the message's id (files need it)
-    id: String,
-    /// a shared file, and whether we shared it
-    file: Option<FileInfo>,
-    own_file: bool,
 }
 
 /// What the window shows, kept on the main thread.
@@ -572,12 +562,11 @@ impl View {
                 if kind != "video" && kind != "audio" {
                     return;
                 }
-                if let Some((_, p)) = self.peers.iter_mut().find(|(p, _)| *p == id) {
-                    if !p.sharing {
+                if let Some((_, p)) = self.peers.iter_mut().find(|(p, _)| *p == id)
+                    && !p.sharing {
                         p.sharing = true;
                         self.system(&format!("{name} started sharing"));
                     }
-                }
                 self.ensure_tile(&id, &name, false, "Connecting…");
                 if kind == "audio" {
                     self.update_tile(&id, |t| t.has_audio = true);
@@ -730,11 +719,10 @@ impl View {
         if self.fullscreen_id.as_deref() == Some(id) {
             self.fullscreen(None);
         }
-        if let Some(ui) = self.ui.upgrade() {
-            if ui.get_focused_id() == id {
+        if let Some(ui) = self.ui.upgrade()
+            && ui.get_focused_id() == id {
                 ui.set_focused_id("".into());
             }
-        }
     }
 
     fn show_frame(&mut self, id: &str, frame: Frame) {
@@ -752,11 +740,10 @@ impl View {
         let Some(i) = self.tiles.iter().position(|t| t.id == id) else { return };
         let mut tile = self.tiles.row_data(i).unwrap();
         change(&mut tile);
-        if self.fullscreen_id.as_deref() == Some(id) {
-            if let Some(ui) = self.ui.upgrade() {
+        if self.fullscreen_id.as_deref() == Some(id)
+            && let Some(ui) = self.ui.upgrade() {
                 ui.set_big_tile(tile.clone());
             }
-        }
         self.tiles.set_row_data(i, tile);
     }
 
@@ -810,81 +797,6 @@ impl View {
             file: None,
             own_file: false,
         });
-    }
-
-    fn add_chat(&mut self, msg: ChatMsg, mine: bool) {
-        if let Some(thumb) = msg.file.as_ref().and_then(|f| f.thumb.as_deref()).and_then(crate::preview::decode_thumb) {
-            self.thumbs.insert(msg.id.clone(), thumb);
-        }
-        let me = mine || msg.name == self.my_name;
-        let own_file = mine && msg.file.is_some();
-        if !me {
-            if self.typing.remove(&msg.name).is_some() {
-                self.show_typing();
-            }
-            // new (not history from before we came), and we're looking elsewhere
-            if !self.focused && msg.ts > now_ms() - 60_000 {
-                if self.settings.message_sound {
-                    crate::attention::chime();
-                }
-                if !self.unread {
-                    self.unread = true;
-                    if let Some(ui) = self.ui.upgrade() {
-                        crate::attention::set_unread_dot(ui.window(), true);
-                    }
-                }
-            }
-        }
-        self.insert_chat(ChatEntry { ts: msg.ts, name: msg.name, text: msg.text, me, sys: false, id: msg.id, file: msg.file, own_file });
-    }
-
-    /// The window came to the front or went behind others.
-    fn window_focused(&mut self, focused: bool) {
-        self.focused = focused;
-        if focused && self.unread {
-            self.unread = false;
-            if let Some(ui) = self.ui.upgrade() {
-                crate::attention::set_unread_dot(ui.window(), false);
-            }
-        }
-    }
-
-    /// "Dani is typing", cleared 5 seconds after they last said so.
-    fn show_typing(&mut self) {
-        let now = Instant::now();
-        self.typing.retain(|_, until| *until > now);
-        let mut names: Vec<&str> = self.typing.keys().map(String::as_str).collect();
-        names.sort_unstable();
-        if let Some(ui) = self.ui.upgrade() {
-            ui.set_typing(typing_text(&names).into());
-        }
-        if self.typing.is_empty() {
-            self.typing_timer.stop();
-        } else if !self.typing_timer.running() {
-            self.typing_timer.start(slint::TimerMode::Repeated, Duration::from_secs(1), || with_view(|v| v.show_typing()));
-        }
-    }
-
-    /// Keep the log sorted by time (history arrives out of order) and the grouping right.
-    fn insert_chat(&mut self, entry: ChatEntry) {
-        let Some(ui) = self.ui.upgrade() else { return };
-        let at_bottom = ui.invoke_chat_at_bottom();
-        let i = self.chat.partition_point(|e| e.ts <= entry.ts);
-        self.chat.insert(i, entry);
-        if self.chat.len() > 400 {
-            self.chat.remove(0);
-        }
-        let lines: Vec<Line> = (0..self.chat.len()).map(|j| self.line(j)).collect();
-        self.lines.set_vec(lines);
-        if at_bottom {
-            // after the new line has been laid out
-            let weak = self.ui.clone();
-            slint::Timer::single_shot(Duration::from_millis(15), move || {
-                if let Some(ui) = weak.upgrade() {
-                    ui.invoke_scroll_chat_to_bottom();
-                }
-            });
-        }
     }
 
     // --- members, tabs, status bar
@@ -987,489 +899,14 @@ fn window_events(ui: &MainWindow, view: &Rc<RefCell<View>>) {
     });
 }
 
-/// Who is typing, for the line over the message box (the dots are drawn after it).
-fn typing_text(names: &[&str]) -> String {
-    match names {
-        [] => String::new(),
-        [a] => format!("{a} is typing"),
-        [a, b] => format!("{a} and {b} are typing"),
-        [a, b, c] => format!("{a}, {b} and {c} are typing"),
-        _ => "Several people are typing".into(),
-    }
-}
-
-/// Someone's voice volume: dB, from -40 to +20 (ears hear in dB: +10 dB sounds twice as loud);
-/// below -40, muted.
-const MUTED_DB: i32 = -100;
-const MAX_DB: i32 = 20;
-
-fn clamp_db(db: i32) -> i32 {
-    if db < -40 { MUTED_DB } else { db.min(MAX_DB) }
-}
-
-/// The factor its volume element plays at.
-fn voice_gain(db: i32) -> f64 {
-    match clamp_db(db) {
-        MUTED_DB => 0.0,
-        db => 10f64.powf(db as f64 / 20.0),
-    }
-}
-
-/// "+10 dB", "-6 dB", "Muted"
-fn db_text(db: i32) -> String {
-    match clamp_db(db) {
-        MUTED_DB => "Muted".into(),
-        db if db > 0 => format!("+{db} dB"),
-        db => format!("{db} dB"),
-    }
-}
-
-/// How much louder it sounds: +10 dB is twice as loud, "+100%". Empty for as it comes.
-fn louder_text(db: i32) -> String {
-    let p = match clamp_db(db) {
-        0 => return String::new(),
-        MUTED_DB => -100,
-        db => ((2f64.powf(db as f64 / 10.0) - 1.0) * 100.0).round() as i32,
-    };
-    if p > 0 { format!("+{p}%") } else { format!("{p}%") }
-}
-
-/// A volume saved by an older version (percent of the signal, -100 to +200) in dB, to 2 dB.
-fn db_from_percent(percent: i64) -> i32 {
-    let gain = 1.0 + percent.clamp(-100, 200) as f64 / 100.0;
-    if gain <= 0.0 { return MUTED_DB }
-    clamp_db(((20.0 * gain.log10()) / 2.0).round() as i32 * 2)
-}
-
-impl View {
-    /// The settings menu: shown at once with what's known, the microphones filled in when listed
-    /// (asking the system can take a moment).
-    fn open_settings(&mut self) {
-        let Some(ui) = self.ui.upgrade() else { return };
-        ui.set_mic_processing(crate::voice::processing_available());
-        self.show_settings(&ui);
-        ui.set_settings_open(true);
-        // the microphone's meter, while the menu is open
-        let weak = ui.as_weak();
-        self.level_timer.start(slint::TimerMode::Repeated, Duration::from_millis(80), move || {
-            let Some(ui) = weak.upgrade() else { return };
-            if !ui.get_settings_open() {
-                return;
-            }
-            let level = crate::voice::level();
-            ui.set_mic_live(level.is_some());
-            ui.set_mic_level(level.unwrap_or(0.0));
-        });
-        std::thread::spawn(|| {
-            let mics = crate::voice::microphones();
-            let _ = slint::invoke_from_event_loop(move || {
-                VIEW.with(|v| {
-                    if let Some(view) = v.borrow().as_ref() {
-                        let mut view = view.borrow_mut();
-                        view.mics = mics;
-                        if let Some(ui) = view.ui.upgrade() {
-                            view.show_settings(&ui);
-                        }
-                    }
-                })
-            });
-        });
-    }
-
-    fn show_settings(&self, ui: &MainWindow) {
-        let m = &self.settings.media;
-        let mut names = vec!["System default".to_string()];
-        names.extend(self.mics.iter().cloned());
-        let mut index = 0;
-        if !m.mic.is_empty() {
-            index = match self.mics.iter().position(|n| *n == m.mic) {
-                Some(i) => i + 1,
-                None => {
-                    names.push(format!("{} (not connected)", m.mic));
-                    names.len() - 1
-                }
-            };
-        }
-        let names: Vec<SharedString> = names.into_iter().map(Into::into).collect();
-        ui.set_mics(ModelRc::new(VecModel::from(names)));
-        ui.set_theme_index(crate::themes::index(&self.settings.theme) as i32);
-        ui.set_accents(ModelRc::new(VecModel::from(crate::themes::swatches(&self.settings.theme))));
-        let choices = crate::themes::accent_choices(&self.settings.theme);
-        ui.set_accent_index(choices.iter().position(|a| *a == self.settings.accent).unwrap_or(0) as i32);
-        ui.set_mic_index(index as i32);
-        ui.set_message_sound(self.settings.message_sound);
-        ui.set_noise_suppression(m.noise_suppression);
-        ui.set_auto_gain(m.auto_gain);
-        ui.set_mic_volume(m.mic_volume as i32);
-        ui.set_resolution_index(RESOLUTIONS.iter().position(|h| *h == m.max_height).unwrap_or(0) as i32);
-        ui.set_fps_index(FRAME_RATES.iter().position(|f| *f == m.fps).unwrap_or(0) as i32);
-    }
-
-    /// One choice in the settings menu: saved, and the room told (a microphone in use switches
-    /// at once).
-    fn change_setting(&mut self, key: &str, value: i32) {
-        if key == "message-sound" {
-            self.settings.message_sound = value != 0;
-            self.settings.save();
-            if let Some(ui) = self.ui.upgrade() {
-                ui.set_message_sound(self.settings.message_sound);
-            }
-            return;
-        }
-        if key == "theme" || key == "accent" {
-            let i = value.max(0) as usize;
-            if key == "theme" {
-                self.settings.theme = crate::themes::THEMES.get(i).map(|t| t.id).unwrap_or("dark").to_string();
-            } else {
-                self.settings.accent = crate::themes::accent_choices(&self.settings.theme).get(i).copied().unwrap_or("").to_string();
-            }
-            self.settings.save();
-            if let Some(ui) = self.ui.upgrade() {
-                crate::themes::apply(&ui, &self.settings.theme, &self.settings.accent);
-                self.show_settings(&ui);
-            }
-            return;
-        }
-        let mut m = self.settings.media.clone();
-        match key {
-            "mic" => {
-                let i = value.max(0) as usize;
-                if i == 0 {
-                    m.mic.clear();
-                } else if let Some(name) = self.mics.get(i - 1) {
-                    m.mic = name.clone();
-                } // else: the saved one that isn't connected, kept
-            }
-            "noise-suppression" => m.noise_suppression = value != 0,
-            "auto-gain" => m.auto_gain = value != 0,
-            "mic-volume" => m.mic_volume = value.clamp(0, 200) as u32,
-            "resolution" => m.max_height = RESOLUTIONS.get(value.max(0) as usize).copied().unwrap_or(0),
-            "fps" => m.fps = FRAME_RATES.get(value.max(0) as usize).copied().unwrap_or(60),
-            _ => return,
-        }
-        if m == self.settings.media {
-            return;
-        }
-        self.settings.media = m.clone();
-        self.settings.save();
-        self.command(Command::Settings(m));
-        if let Some(ui) = self.ui.upgrade() {
-            self.show_settings(&ui);
-        }
-    }
-
-    /// Ctrl+V in the room: files copied in a file manager, or a copied picture (a screenshot), are
-    /// shared like files. Anything else (text) is left to the chat box: returns false.
-    fn paste_files(&mut self) -> bool {
-        let Ok(mut clipboard) = arboard::Clipboard::new() else { return false };
-        let files: Vec<_> = clipboard.get().file_list().unwrap_or_default().into_iter().filter(|p| p.is_file()).collect();
-        if !files.is_empty() {
-            for path in files {
-                self.command(Command::SendFile(path));
-            }
-            return true;
-        }
-        let Ok(image) = clipboard.get().image() else { return false };
-        match save_pasted_image(&image) {
-            Ok(path) => self.command(Command::SendFile(path)),
-            Err(e) => self.system(&format!("Couldn't share the pasted picture: {e:#}")),
-        }
-        true
-    }
-
-    /// How loud someone's voice plays (remembered by their name).
-    fn set_voice_volume(&mut self, id: &str, db: i32) {
-        let db = clamp_db(db);
-        let Some(name) = self.peers.iter().find(|(p, _)| p == id).map(|(_, p)| p.name.clone()) else { return };
-        if db == 0 {
-            self.settings.voice_volumes.remove(&name);
-        } else {
-            self.settings.voice_volumes.insert(name, db);
-        }
-        self.settings.save();
-        self.command(Command::VoiceVolume { id: id.to_string(), gain: voice_gain(db) });
-        self.refresh();
-    }
-
-    /// Chat entry `j` as the window shows it.
-    fn line(&self, j: usize) -> Line {
-        let e = &self.chat[j];
-        let cont = j > 0 && same_run(&self.chat[j - 1], e);
-        let mut line = Line {
-            time: hhmm(e.ts).into(),
-            name: e.name.clone().into(),
-            text: e.text.clone().into(),
-            me: e.me,
-            sys: e.sys,
-            cont,
-            id: e.id.clone().into(),
-            ..Default::default()
-        };
-        if let Some(f) = &e.file {
-            line.file = true;
-            line.file_name = f.name.clone().into();
-            line.file_size = crate::files::human_size(f.size).into();
-            let (state, action, failed) = match (e.own_file, self.files.get(&e.id)) {
-                (true, _) => ("you shared this".to_string(), "", false),
-                (false, None | Some(FileState::Cancelled)) => (String::new(), "Download", false),
-                (false, Some(FileState::Downloading { percent, speed })) => {
-                    let left = f.size - f.size * (*percent as u64) / 100;
-                    let rate = crate::files::speed_and_eta(*speed, left);
-                    let rate = if rate.is_empty() { rate } else { format!(" · {rate}") };
-                    (format!("downloading… {percent}%{rate}"), "Cancel", false)
-                }
-                (false, Some(FileState::Done(_))) => ("saved to Downloads".to_string(), "Show", false),
-                (false, Some(FileState::Failed(why))) => (format!("failed: {why}"), "Retry", true),
-            };
-            line.file_state = state.into();
-            line.file_action = action.into();
-            line.file_failed = failed;
-            let picture = self.gifs.get(&e.id).map(|g| g.frames[g.at].0.clone()).or_else(|| self.thumbs.get(&e.id).cloned());
-            if let Some(picture) = picture {
-                let size = picture.size();
-                let (w, h) = if f.w > 0 && f.h > 0 { (f.w, f.h) } else { (size.width, size.height) };
-                let (w, h) = crate::preview::display_size(w, h);
-                line.preview = picture;
-                line.has_preview = w > 0.0;
-                line.preview_w = w;
-                line.preview_h = h;
-            }
-        }
-        line
-    }
-
-    /// A download moved on: update its line.
-    fn file_state(&mut self, id: String, state: FileState) {
-        self.files.insert(id.clone(), state);
-        if let Some(j) = self.chat.iter().position(|e| e.id == id) {
-            self.lines.set_row_data(j, self.line(j));
-        }
-    }
-
-    /// A GIF from the chat, downloaded: play it on its line.
-    fn play_gif(&mut self, id: String, path: std::path::PathBuf, frames: Vec<(slint::SharedPixelBuffer<slint::Rgba8Pixel>, Duration)>) {
-        let frames: Vec<_> = frames.into_iter().map(|(b, d)| (slint::Image::from_rgba8(b), d)).collect();
-        let next = std::time::Instant::now() + frames[0].1;
-        self.gifs.insert(id.clone(), Gif { frames, at: 0, next, path });
-        if let Some(j) = self.chat.iter().position(|e| e.id == id) {
-            self.lines.set_row_data(j, self.line(j));
-        }
-        if !self.gif_timer.running() {
-            self.gif_timer.start(slint::TimerMode::Repeated, Duration::from_millis(20), || {
-                VIEW.with(|v| {
-                    if let Some(view) = v.borrow().as_ref() {
-                        view.borrow_mut().next_gif_frames();
-                    }
-                })
-            });
-        }
-    }
-
-    fn next_gif_frames(&mut self) {
-        let now = std::time::Instant::now();
-        let mut due = Vec::new();
-        for (id, g) in self.gifs.iter_mut() {
-            if g.frames.len() > 1 && now >= g.next {
-                g.at = (g.at + 1) % g.frames.len();
-                g.next = now + g.frames[g.at].1;
-                due.push(id.clone());
-            }
-        }
-        for id in due {
-            if let Some(j) = self.chat.iter().position(|e| e.id == id) {
-                self.lines.set_row_data(j, self.line(j));
-            }
-        }
-    }
-
-    /// A file line's button.
-    fn file_action(&self, id: &str, action: &str) {
-        match action {
-            // its picture: open it, if we have it; otherwise download it
-            "Preview" => match (self.files.get(id), self.gifs.get(id)) {
-                (Some(FileState::Done(path)), _) => crate::files::open(path),
-                (_, Some(gif)) => crate::files::open(&gif.path),
-                (Some(FileState::Downloading { .. }), _) => {}
-                _ if self.chat.iter().any(|e| e.id == id && e.own_file) => {}
-                _ => self.command(Command::GetFile(id.to_string())),
-            },
-            "Download" | "Retry" => self.command(Command::GetFile(id.to_string())),
-            "Cancel" => self.command(Command::CancelFile(id.to_string())),
-            "Show" => {
-                if let Some(FileState::Done(path)) = self.files.get(id) {
-                    crate::files::show(path);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-fn same_run(prev: &ChatEntry, e: &ChatEntry) -> bool {
-    !prev.sys && !e.sys && prev.name == e.name && e.ts - prev.ts < 5 * 60_000
-}
-
 fn upper_first(s: &str) -> String {
     let mut c = s.chars();
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
-fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
-}
-
-// ---------------------------------------------------------------------------------------------
-// settings: ~/.config/hotaru/settings.json (Windows: %APPDATA%\hotaru\settings.json; a
-// portable copy: settings.json next to hotaru.exe)
-
-/// The settings menu's stream choices, in its order (0: as captured).
-const RESOLUTIONS: [u32; 4] = [0, 1440, 1080, 720];
-const FRAME_RATES: [u32; 2] = [60, 30];
-
-struct Settings {
-    name: String,
-    /// themes.rs: "dark", "light", "oled", "night", "aero"
-    theme: String,
-    /// "": the theme's own; otherwise one of themes::ACCENTS
-    accent: String,
-    last_link: String,
-    /// someone's sound, by their name: (volume 0–1, muted)
-    volumes: HashMap<String, (f64, bool)>,
-    /// how loud someone's voice plays, by their name: dB (see voice_gain)
-    voice_volumes: HashMap<String, i32>,
-    /// the settings menu: microphone and stream
-    media: MediaSettings,
-    /// chime for new messages while the window is behind others
-    message_sound: bool,
-}
-
-impl Settings {
-    fn path() -> Option<std::path::PathBuf> {
-        if let Some(dir) = crate::util::portable_dir() {
-            return Some(dir.join("settings.json"));
-        }
-        Some(Self::config_dir()?.join("hotaru").join("settings.json"))
-    }
-
-    /// Where the app was called Telinha: read once when there are no Hotaru settings yet, so
-    /// nobody loses their name and volumes to the rename.
-    fn old_path() -> Option<std::path::PathBuf> {
-        Some(Self::config_dir()?.join("telinha").join("settings.json"))
-    }
-
-    fn config_dir() -> Option<std::path::PathBuf> {
-        Some(if cfg!(windows) {
-            std::path::PathBuf::from(std::env::var_os("APPDATA")?)
-        } else {
-            std::env::var_os("XDG_CONFIG_HOME")
-                .map(std::path::PathBuf::from)
-                .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))?
-        })
-    }
-
-    fn load() -> Settings {
-        let path = Self::path();
-        let from = match &path {
-            Some(p) if !p.exists() && crate::util::portable_dir().is_none() => Self::old_path(),
-            _ => path,
-        };
-        let saved: Value = from
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or(Value::Null);
-        Settings {
-            name: saved["name"].as_str().map(String::from).unwrap_or_else(|| crate::util::user_name().unwrap_or_default()),
-            theme: crate::themes::THEMES[crate::themes::index(saved["theme"].as_str().unwrap_or("dark"))].id.to_string(),
-            accent: saved["accent"].as_str().filter(|a| crate::themes::ACCENTS.contains(a)).unwrap_or("").to_string(),
-            last_link: saved["lastRoom"].as_str().unwrap_or("").to_string(),
-            volumes: saved["volumes"]
-                .as_object()
-                .map(|m| {
-                    m.iter()
-                        .filter_map(|(name, v)| Some((name.clone(), (v["volume"].as_f64()?.clamp(0.0, 1.0), v["muted"].as_bool().unwrap_or(false)))))
-                        .collect()
-                })
-                .unwrap_or_default(),
-            // dB now ("voiceDb"); older versions saved percent of the signal ("voiceVolumes")
-            voice_volumes: match saved["voiceDb"].as_object() {
-                Some(m) => m.iter().filter_map(|(name, v)| Some((name.clone(), clamp_db(v.as_i64()? as i32)))).collect(),
-                None => saved["voiceVolumes"]
-                    .as_object()
-                    .map(|m| m.iter().filter_map(|(name, v)| Some((name.clone(), db_from_percent(v.as_i64()?)))).filter(|(_, db)| *db != 0).collect())
-                    .unwrap_or_default(),
-            },
-            message_sound: saved["messageSound"].as_bool().unwrap_or(true),
-            media: {
-                let d = MediaSettings::default();
-                let m = &saved["media"];
-                MediaSettings {
-                    mic: m["mic"].as_str().unwrap_or("").to_string(),
-                    noise_suppression: m["noiseSuppression"].as_bool().unwrap_or(d.noise_suppression),
-                    auto_gain: m["autoGain"].as_bool().unwrap_or(d.auto_gain),
-                    mic_volume: m["micVolume"].as_u64().map(|v| v.min(200) as u32).unwrap_or(d.mic_volume),
-                    max_height: m["maxHeight"].as_u64().map(|h| h as u32).filter(|h| RESOLUTIONS.contains(h)).unwrap_or(d.max_height),
-                    fps: m["fps"].as_u64().map(|f| f as u32).filter(|f| FRAME_RATES.contains(f)).unwrap_or(d.fps),
-                }
-            },
-        }
-    }
-
-    fn save(&self) {
-        let Some(path) = Self::path() else { return };
-        let _ = std::fs::create_dir_all(path.parent().unwrap());
-        let volumes: serde_json::Map<String, Value> =
-            self.volumes.iter().map(|(name, (v, m))| (name.clone(), json!({ "volume": v, "muted": m }))).collect();
-        let body = json!({
-            "name": self.name,
-            "theme": self.theme,
-            "accent": self.accent,
-            "lastRoom": self.last_link,
-            "volumes": volumes,
-            "voiceDb": self.voice_volumes,
-            "messageSound": self.message_sound,
-            "media": {
-                "mic": self.media.mic,
-                "noiseSuppression": self.media.noise_suppression,
-                "autoGain": self.media.auto_gain,
-                "micVolume": self.media.mic_volume,
-                "maxHeight": self.media.max_height,
-                "fps": self.media.fps,
-            },
-        });
-        let _ = std::fs::write(path, serde_json::to_string_pretty(&body).unwrap_or_default());
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn who_is_typing() {
-        assert_eq!(typing_text(&[]), "");
-        assert_eq!(typing_text(&["Dani"]), "Dani is typing");
-        assert_eq!(typing_text(&["Dani", "Lucas"]), "Dani and Lucas are typing");
-        assert_eq!(typing_text(&["Ana", "Dani", "Lucas"]), "Ana, Dani and Lucas are typing");
-        assert_eq!(typing_text(&["Ana", "Bia", "Dani", "Lucas"]), "Several people are typing");
-    }
-
-    #[test]
-    fn voice_volume_percent_to_factor() {
-        assert_eq!(voice_gain(0), 1.0);
-        assert!((voice_gain(20) - 10.0).abs() < 1e-9);
-        assert!((voice_gain(-6) - 0.501).abs() < 0.001);
-        assert_eq!(voice_gain(-42), 0.0, "below -40 dB: muted");
-        assert!((voice_gain(90) - 10.0).abs() < 1e-9, "capped at +20 dB");
-        assert_eq!((db_text(10), louder_text(10)), ("+10 dB".to_string(), "+100%".to_string()));
-        assert_eq!((db_text(20), louder_text(20)), ("+20 dB".to_string(), "+300%".to_string()));
-        assert_eq!((db_text(-10), louder_text(-10)), ("-10 dB".to_string(), "-50%".to_string()));
-        assert_eq!((db_text(-100), louder_text(-100)), ("Muted".to_string(), "-100%".to_string()));
-        assert_eq!(louder_text(0), "");
-        // older saves: +100% of the signal was +6 dB, -100% muted
-        assert_eq!(db_from_percent(100), 6);
-        assert_eq!(db_from_percent(-100), MUTED_DB);
-        assert_eq!(db_from_percent(0), 0);
-    }
 
     #[test]
     fn new_links_work_like_the_website() {
@@ -1486,101 +923,5 @@ mod tests {
         assert!(looks_like_link("https://hotaru-1.onrender.com/#a.b"));
         assert!(!looks_like_link("game night"));
     }
-
-    #[test]
-    fn chat_runs() {
-        let e = |name: &str, ts: i64, sys: bool| ChatEntry {
-            ts,
-            name: name.into(),
-            text: "x".into(),
-            me: false,
-            sys,
-            id: String::new(),
-            file: None,
-            own_file: false,
-        };
-        assert!(same_run(&e("a", 0, false), &e("a", 60_000, false)));
-        assert!(!same_run(&e("a", 0, false), &e("a", 6 * 60_000, false)));
-        assert!(!same_run(&e("a", 0, false), &e("b", 1, false)));
-        assert!(!same_run(&e("", 0, true), &e("a", 1, false)));
-    }
 }
 
-/// The updater (update.rs): ask GitHub in the background; a newer release shows on the start
-/// screen. "Update" installs it (installed on Windows) or opens its download page.
-fn updater(ui: &MainWindow) {
-    if !crate::update::enabled() {
-        return;
-    }
-    let found: Arc<Mutex<Option<crate::update::Release>>> = Arc::default();
-    std::thread::spawn({
-        let ui = ui.as_weak();
-        let found = found.clone();
-        move || match crate::update::check() {
-            Ok(Some(release)) => {
-                let version = release.version.clone();
-                *found.lock().unwrap() = Some(release);
-                let _ = ui.upgrade_in_event_loop(move |ui| ui.set_update_version(version.into()));
-            }
-            Ok(None) => {}
-            Err(e) => eprintln!("update check: {e:#}"),
-        }
-    });
-    ui.on_update_now({
-        let ui = ui.as_weak();
-        move || {
-            let (Some(release), Some(window)) = (found.lock().unwrap().clone(), ui.upgrade()) else { return };
-            if !crate::update::installs_itself(&release) {
-                crate::update::open_page(&release);
-                window.set_update_status(format!("Opened hotaru {}'s download page in your browser.", release.version).into());
-                return;
-            }
-            window.set_update_busy(true);
-            window.set_update_status("Downloading the update…".into());
-            let ui = ui.clone();
-            std::thread::spawn(move || {
-                let progress = {
-                    let ui = ui.clone();
-                    move |p: u8| {
-                        let _ = ui.upgrade_in_event_loop(move |ui| {
-                            ui.set_update_status(format!("Downloading the update… {p}%").into())
-                        });
-                    }
-                };
-                match crate::update::install(&release, progress, true) {
-                    // Windows: the installer takes it from here, and opens hotaru again when it's
-                    // done; Linux: the new version is already starting
-                    Ok(()) => std::process::exit(0),
-                    Err(e) => {
-                        let text = format!("Update failed: {e:#}");
-                        let _ = ui.upgrade_in_event_loop(move |ui| {
-                            ui.set_update_busy(false);
-                            ui.set_update_status(text.into());
-                        });
-                    }
-                }
-            });
-        }
-    });
-}
-
-/// A pasted picture, as a PNG file to share: "pasted 20-42-11.png" in a temporary folder (it's
-/// read again each time someone downloads it, so it stays until the system clears it).
-fn save_pasted_image(image: &arboard::ImageData) -> anyhow::Result<std::path::PathBuf> {
-    let dir = std::env::temp_dir().join("hotaru-pasted");
-    std::fs::create_dir_all(&dir)?;
-    let name = format!("pasted {}.png", hhmm(now_ms()).replace(':', "-") + &chrono_seconds());
-    let path = crate::files::free_path(&dir, &name);
-    let file = std::io::BufWriter::new(std::fs::File::create(&path)?);
-    let mut encoder = png::Encoder::new(file, image.width as u32, image.height as u32);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    encoder.write_header()?.write_image_data(&image.bytes)?;
-    Ok(path)
-}
-
-/// "-SS": seconds, for pasted pictures' names.
-fn chrono_seconds() -> String {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    format!("-{:02}", secs % 60)
-}

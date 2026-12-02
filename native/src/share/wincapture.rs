@@ -47,10 +47,10 @@ pub struct Picked {
 
 impl Picked {
     /// Whose sound goes with it: a window's app, or for a whole screen everything but us.
-    pub fn audio(&self) -> crate::wasapi::Loopback {
+    pub fn audio(&self) -> super::wasapi::Loopback {
         match self.kind {
-            Kind::Window { pid, .. } => crate::wasapi::Loopback::App { pid, name: self.app.clone() },
-            Kind::Screen { .. } => crate::wasapi::Loopback::Screen,
+            Kind::Window { pid, .. } => super::wasapi::Loopback::App { pid, name: self.app.clone() },
+            Kind::Screen { .. } => super::wasapi::Loopback::Screen,
         }
     }
 }

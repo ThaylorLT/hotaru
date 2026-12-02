@@ -1,0 +1,156 @@
+// The start screen: your name, create a room or join one, and the update banner.
+
+import { Theme } from "theme.slint";
+import { Btn, IconBtn, Field } from "widgets.slint";
+
+export component JoinView inherits Rectangle {
+    in-out property <string> name;
+    in-out property <string> room;
+    in property <string> error;
+    in property <bool> busy;
+    in property <bool> is-link;
+    // a newer release: its version ("" = none), what's happening ("" = just found), and whether
+    // the button works right now (not while downloading)
+    in property <string> update-version;
+    in property <string> update-status;
+    in property <bool> update-busy;
+    callback join();
+    callback open-settings();
+    callback room-edited(string);
+    callback update-now();
+    callback update-later();
+    background: Theme.start-bg;
+
+    // Aero: soap bubbles floating in the sky
+    for b in [
+        { x: 0.12, y: 0.22, r: 70px }, { x: 0.2, y: 0.7, r: 38px }, { x: 0.82, y: 0.18, r: 46px },
+        { x: 0.88, y: 0.62, r: 90px }, { x: 0.7, y: 0.86, r: 28px }, { x: 0.35, y: 0.9, r: 20px },
+    ]: Rectangle {
+        visible: Theme.glossy;
+        x: root.width * b.x - b.r;
+        y: root.height * b.y - b.r;
+        width: b.r * 2;
+        height: b.r * 2;
+        border-radius: b.r;
+        border-width: 1px;
+        border-color: #ffffff99;
+        background: @radial-gradient(circle, #ffffff00 0%, #ffffff10 60%, #ffffff55 100%);
+        // the shine
+        Rectangle {
+            x: b.r * 0.35;
+            y: b.r * 0.25;
+            width: b.r * 0.7;
+            height: b.r * 0.45;
+            border-radius: b.r * 0.25;
+            background: @linear-gradient(180deg, #ffffffb0 0%, #ffffff00 100%);
+        }
+    }
+
+    panel := Rectangle {
+                x: (root.width - self.width) / 2;
+                y: max(20px, root.height * 0.18);
+                width: 320px;
+                height: content.preferred-height;
+                background: Theme.popup;
+                border-width: 1px;
+                border-color: Theme.line;
+                content := VerticalLayout {
+                    // title bar
+                    Rectangle {
+                        height: 28px;
+                        background: Theme.panel2;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 6px;
+                            spacing: 6px;
+                            alignment: stretch;
+                            VerticalLayout {
+                                alignment: center;
+                                Image { source: @image-url("icons/hotaru-mark.png"); width: 20px; height: 20px; }
+                            }
+                            Text {
+                                text: "hotaru";
+                                font-weight: 600;
+                                color: Theme.text;
+                                font-size: Theme.font;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                IconBtn {
+                                    icon: @image-url("icons/settings.svg");
+                                    clicked => { root.open-settings(); }
+                                }
+                            }
+                        }
+                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+                    }
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 6px;
+                        Text { text: "Your name"; color: Theme.dim; font-size: 12px; }
+                        name-field := Field {
+                            text <=> root.name;
+                            accepted => { room-field.focus-it(); }
+                        }
+                        Text { text: "Room name (optional), or paste a room link"; color: Theme.dim; font-size: 12px; }
+                        room-field := Field {
+                            text <=> root.room;
+                            accepted => { if !root.busy { root.join(); } }
+                            edited(text) => { root.room-edited(text); }
+                        }
+                        Rectangle { height: 2px; }
+                        Btn {
+                            text: root.busy ? "Joining…" : root.is-link ? "Join room" : "Create room";
+                            primary: true;
+                            enabled: !root.busy;
+                            clicked => { root.join(); }
+                        }
+                        Text {
+                            text: root.error != "" ? root.error
+                                : root.is-link ? "Joins the room in this link."
+                                : "Creates a new room with an encrypted link. Anyone with the link can join, so only share it with friends.";
+                            color: root.error != "" ? Theme.bad : Theme.dim;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+
+    // a newer hotaru is out: a small card under the main one
+    if root.update-version != "": Rectangle {
+        x: panel.x;
+        y: panel.y + panel.height + 10px;
+        width: panel.width;
+        height: update-box.preferred-height;
+        background: Theme.popup;
+        border-width: 1px;
+        border-color: Theme.accent;
+        update-box := HorizontalLayout {
+            padding: 10px;
+            spacing: 8px;
+            Text {
+                text: root.update-status != "" ? root.update-status : "hotaru " + root.update-version + " is out.";
+                color: Theme.text;
+                font-size: 12px;
+                vertical-alignment: center;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+            }
+            if !root.update-busy: Btn {
+                width: 60px;
+                text: "Later";
+                clicked => { root.update-later(); }
+            }
+            Btn {
+                width: 70px;
+                text: "Update";
+                primary: true;
+                enabled: !root.update-busy;
+                clicked => { root.update-now(); }
+            }
+        }
+    }
+}

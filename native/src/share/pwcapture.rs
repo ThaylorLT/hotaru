@@ -52,7 +52,7 @@ mod pipewire_capture {
     impl Capture {
         /// PipeWire gave up on this stream (e.g. "defined target not found": the app replaced its
         /// audio stream with a new one, as browsers do when a video goes fullscreen). A new capture
-        /// of the new stream is the fix; that's the follower's job (share.rs).
+        /// of the new stream is the fix; that's the follower's job (share/mod.rs).
         pub fn failed(&self) -> bool {
             self.failed.load(Ordering::SeqCst)
         }

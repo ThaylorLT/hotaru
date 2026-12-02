@@ -300,4 +300,32 @@ mod tests {
         assert!(!accent_choices("light").contains(&"#f2b631"));
         assert_eq!(accent_choices("dark")[0], "");
     }
+
+    /// The website has the same themes (index.html): the same colors, the same accents.
+    #[test]
+    fn same_colors_as_the_website() {
+        let html = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../index.html")).unwrap();
+        for t in &THEMES {
+            let start = html.find(&format!("[data-theme=\"{}\"] {{", t.id)).unwrap_or_else(|| panic!("{} missing", t.id));
+            let block = &html[start..start + html[start..].find('}').unwrap()];
+            let css = |var: &str| {
+                let at = block.find(&format!("--{var}: ")).unwrap_or_else(|| panic!("{}: --{var} missing", t.id)) + var.len() + 4;
+                block[at..at + block[at..].find(';').unwrap()].to_string()
+            };
+            let pairs = [
+                ("bg", t.bg), ("panel", t.panel), ("popup", t.popup), ("panel2", t.panel2), ("hover", t.hover),
+                ("line", t.line), ("text", t.text), ("dim", t.dim), ("accent", t.accent), ("danger", t.danger),
+                ("danger-hover", t.danger_hover), ("field", t.field), ("stage", t.stage), ("name", t.name),
+                ("name-me", t.name_me), ("ok", t.ok), ("warn", t.warn), ("bad", t.bad),
+            ];
+            for (var, ours) in pairs {
+                // the same color; how see-through it is may differ (Aero on Linux is see-through)
+                let theirs = css(var);
+                assert_eq!(&ours[..7], &theirs[..7], "{} --{var}: app {ours}, website {theirs}", t.id);
+            }
+        }
+        let accents = &html[html.find("const ACCENTS = [").unwrap()..];
+        let accents: Vec<&str> = accents[17..accents.find(']').unwrap()].split(", ").map(|a| a.trim_matches('\'')).collect();
+        assert_eq!(accents, ACCENTS);
+    }
 }

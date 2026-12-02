@@ -1,0 +1,157 @@
+// The sidebar: who's in the room, and the voice buttons.
+
+import { Theme } from "theme.slint";
+import { Member } from "types.slint";
+import { Icon, RowIcon, Btn } from "widgets.slint";
+
+export component MemberRow inherits Rectangle {
+    in property <Member> member;
+    // set how loud their voice plays (percent change, -100 to +200)
+    callback voice-volume(int);
+    height: 22px;
+    background: ta.has-hover && !member.me ? Theme.panel2 : transparent;
+    ta := TouchArea {
+        mouse-cursor: root.member.me ? default : pointer;
+        clicked => {
+            if !root.member.me { volume-popup.show(); }
+        }
+    }
+    // click someone: how loud their voice plays
+    volume-popup := PopupWindow {
+        x: 8px;
+        y: root.height + 2px;
+        width: 196px;
+        close-policy: close-on-click-outside;
+        Rectangle {
+            background: Theme.popup;
+            border-width: 1px;
+            border-color: Theme.line;
+            border-radius: 3px;
+            drop-shadow-blur: 8px;
+            drop-shadow-color: #00000060;
+            VerticalLayout {
+                padding: 8px;
+                spacing: 6px;
+                // the title, with Reset over the percentage
+                HorizontalLayout {
+                    spacing: 4px;
+                    Text {
+                        text: "Voice volume: " + root.member.name;
+                        color: Theme.dim;
+                        font-size: 11px;
+                        overflow: elide;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    Btn {
+                        width: 50px;
+                        height: 22px;
+                        text: "Reset";
+                        enabled: root.member.voice-gain != 0;
+                        clicked => { root.voice-volume(0); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 4px;
+                    Btn {
+                        width: 30px;
+                        text: "−";
+                        // 2 dB a step; below -40 dB: muted
+                        clicked => { root.voice-volume(root.member.voice-gain <= -40 ? -100 : root.member.voice-gain - 2); }
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.member.voice-db;
+                        color: root.member.voice-gain == 0 ? Theme.text : Theme.accent;
+                        font-size: 14px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    Btn {
+                        width: 30px;
+                        text: "+";
+                        enabled: root.member.voice-gain < 20;
+                        clicked => { root.voice-volume(root.member.voice-gain <= -100 ? -40 : min(20, root.member.voice-gain + 2)); }
+                    }
+                    // how much louder it sounds (+10 dB: twice as loud, +100%)
+                    Text {
+                        width: 50px;
+                        text: root.member.voice-louder;
+                        color: Theme.dim;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 10px;
+        spacing: 7px;
+        VerticalLayout {
+            alignment: center;
+            // the dot, with a green ring while they talk
+            Rectangle {
+                width: 8px;
+                height: 8px;
+                Rectangle {
+                    width: 14px;
+                    height: 14px;
+                    border-radius: 7px;
+                    background: member.speaking && member.voice && !member.muted ? Theme.ok.with-alpha(0.45) : transparent;
+                }
+                Rectangle {
+                    border-radius: 4px;
+                    background: member.state == 1 ? Theme.ok : member.state == 2 ? Theme.bad : Theme.warn;
+                }
+            }
+        }
+        Text {
+            text: member.me ? member.name + " (you)" : member.name;
+            color: Theme.text;
+            font-size: Theme.font;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        if member.voice-gain != 0: Text {
+            text: member.voice-db;
+            color: Theme.dim;
+            font-size: 10px;
+            vertical-alignment: center;
+        }
+        if member.sharing: RowIcon { source: @image-url("icons/screen.svg"); size: 13px; }
+        if member.voice: RowIcon {
+            source: member.deaf ? @image-url("icons/headphones-off.svg") : member.muted ? @image-url("icons/mic-off.svg") : @image-url("icons/headphones.svg");
+            tint: member.deaf || member.muted ? Theme.danger : Theme.dim;
+            size: 13px;
+        }
+    }
+}
+
+// mute / deafen: an icon in a button, red while it's on
+export component VoiceToggle inherits Rectangle {
+    in property <image> icon;
+    in property <bool> off;
+    in property <string> tip;
+    callback clicked();
+    width: 34px;
+    height: 26px;
+    border-width: 1px;
+    border-radius: 2px;
+    border-color: off ? Theme.danger : Theme.line;
+    background: ta.has-hover ? (off ? Theme.danger-hover : Theme.button-hover-bg) : (off ? transparent : Theme.button-bg);
+    Icon {
+        source: root.icon;
+        width: 15px;
+        height: 15px;
+        tint: root.off ? Theme.danger : Theme.text;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}

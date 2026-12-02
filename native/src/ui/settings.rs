@@ -1,0 +1,241 @@
+//! The settings menu, and the settings file: ~/.config/hotaru/settings.json (Windows:
+//! %APPDATA%\hotaru\settings.json; a portable copy: settings.json next to hotaru.exe).
+
+use super::*;
+
+impl View {
+    /// The settings menu: shown at once with what's known, the microphones filled in when listed
+    /// (asking the system can take a moment).
+    pub(super) fn open_settings(&mut self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        ui.set_mic_processing(crate::voice::processing_available());
+        self.show_settings(&ui);
+        ui.set_settings_open(true);
+        // the microphone's meter, while the menu is open
+        let weak = ui.as_weak();
+        self.level_timer.start(slint::TimerMode::Repeated, Duration::from_millis(80), move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if !ui.get_settings_open() {
+                return;
+            }
+            let level = crate::voice::level();
+            ui.set_mic_live(level.is_some());
+            ui.set_mic_level(level.unwrap_or(0.0));
+        });
+        std::thread::spawn(|| {
+            let mics = crate::voice::microphones();
+            let _ = slint::invoke_from_event_loop(move || {
+                VIEW.with(|v| {
+                    if let Some(view) = v.borrow().as_ref() {
+                        let mut view = view.borrow_mut();
+                        view.mics = mics;
+                        if let Some(ui) = view.ui.upgrade() {
+                            view.show_settings(&ui);
+                        }
+                    }
+                })
+            });
+        });
+    }
+
+    pub(super) fn show_settings(&self, ui: &MainWindow) {
+        let m = &self.settings.media;
+        let mut names = vec!["System default".to_string()];
+        names.extend(self.mics.iter().cloned());
+        let mut index = 0;
+        if !m.mic.is_empty() {
+            index = match self.mics.iter().position(|n| *n == m.mic) {
+                Some(i) => i + 1,
+                None => {
+                    names.push(format!("{} (not connected)", m.mic));
+                    names.len() - 1
+                }
+            };
+        }
+        let names: Vec<SharedString> = names.into_iter().map(Into::into).collect();
+        ui.set_mics(ModelRc::new(VecModel::from(names)));
+        ui.set_theme_index(crate::themes::index(&self.settings.theme) as i32);
+        ui.set_accents(ModelRc::new(VecModel::from(crate::themes::swatches(&self.settings.theme))));
+        let choices = crate::themes::accent_choices(&self.settings.theme);
+        ui.set_accent_index(choices.iter().position(|a| *a == self.settings.accent).unwrap_or(0) as i32);
+        ui.set_mic_index(index as i32);
+        ui.set_message_sound(self.settings.message_sound);
+        ui.set_noise_suppression(m.noise_suppression);
+        ui.set_auto_gain(m.auto_gain);
+        ui.set_mic_volume(m.mic_volume as i32);
+        ui.set_resolution_index(RESOLUTIONS.iter().position(|h| *h == m.max_height).unwrap_or(0) as i32);
+        ui.set_fps_index(FRAME_RATES.iter().position(|f| *f == m.fps).unwrap_or(0) as i32);
+    }
+
+    /// One choice in the settings menu: saved, and the room told (a microphone in use switches
+    /// at once).
+    pub(super) fn change_setting(&mut self, key: &str, value: i32) {
+        if key == "message-sound" {
+            self.settings.message_sound = value != 0;
+            self.settings.save();
+            if let Some(ui) = self.ui.upgrade() {
+                ui.set_message_sound(self.settings.message_sound);
+            }
+            return;
+        }
+        if key == "theme" || key == "accent" {
+            let i = value.max(0) as usize;
+            if key == "theme" {
+                self.settings.theme = crate::themes::THEMES.get(i).map(|t| t.id).unwrap_or("dark").to_string();
+            } else {
+                self.settings.accent = crate::themes::accent_choices(&self.settings.theme).get(i).copied().unwrap_or("").to_string();
+            }
+            self.settings.save();
+            if let Some(ui) = self.ui.upgrade() {
+                crate::themes::apply(&ui, &self.settings.theme, &self.settings.accent);
+                self.show_settings(&ui);
+            }
+            return;
+        }
+        let mut m = self.settings.media.clone();
+        match key {
+            "mic" => {
+                let i = value.max(0) as usize;
+                if i == 0 {
+                    m.mic.clear();
+                } else if let Some(name) = self.mics.get(i - 1) {
+                    m.mic = name.clone();
+                } // else: the saved one that isn't connected, kept
+            }
+            "noise-suppression" => m.noise_suppression = value != 0,
+            "auto-gain" => m.auto_gain = value != 0,
+            "mic-volume" => m.mic_volume = value.clamp(0, 200) as u32,
+            "resolution" => m.max_height = RESOLUTIONS.get(value.max(0) as usize).copied().unwrap_or(0),
+            "fps" => m.fps = FRAME_RATES.get(value.max(0) as usize).copied().unwrap_or(60),
+            _ => return,
+        }
+        if m == self.settings.media {
+            return;
+        }
+        self.settings.media = m.clone();
+        self.settings.save();
+        self.command(Command::Settings(m));
+        if let Some(ui) = self.ui.upgrade() {
+            self.show_settings(&ui);
+        }
+    }
+}
+
+/// The settings menu's stream choices, in its order (0: as captured).
+pub(super) const RESOLUTIONS: [u32; 4] = [0, 1440, 1080, 720];
+
+pub(super) const FRAME_RATES: [u32; 2] = [60, 30];
+
+pub(super) struct Settings {
+    pub(super) name: String,
+    /// themes.rs: "dark", "light", "oled", "night", "aero"
+    pub(super) theme: String,
+    /// "": the theme's own; otherwise one of themes::ACCENTS
+    pub(super) accent: String,
+    pub(super) last_link: String,
+    /// someone's sound, by their name: (volume 0–1, muted)
+    pub(super) volumes: HashMap<String, (f64, bool)>,
+    /// how loud someone's voice plays, by their name: dB (see voice_gain)
+    pub(super) voice_volumes: HashMap<String, i32>,
+    /// the settings menu: microphone and stream
+    pub(super) media: MediaSettings,
+    /// chime for new messages while the window is behind others
+    pub(super) message_sound: bool,
+}
+
+impl Settings {
+    pub(super) fn path() -> Option<std::path::PathBuf> {
+        if let Some(dir) = crate::util::portable_dir() {
+            return Some(dir.join("settings.json"));
+        }
+        Some(Self::config_dir()?.join("hotaru").join("settings.json"))
+    }
+
+    /// Where the app was called Telinha: read once when there are no Hotaru settings yet, so
+    /// nobody loses their name and volumes to the rename.
+    pub(super) fn old_path() -> Option<std::path::PathBuf> {
+        Some(Self::config_dir()?.join("telinha").join("settings.json"))
+    }
+
+    pub(super) fn config_dir() -> Option<std::path::PathBuf> {
+        Some(if cfg!(windows) {
+            std::path::PathBuf::from(std::env::var_os("APPDATA")?)
+        } else {
+            std::env::var_os("XDG_CONFIG_HOME")
+                .map(std::path::PathBuf::from)
+                .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))?
+        })
+    }
+
+    pub(super) fn load() -> Settings {
+        let path = Self::path();
+        let from = match &path {
+            Some(p) if !p.exists() && crate::util::portable_dir().is_none() => Self::old_path(),
+            _ => path,
+        };
+        let saved: Value = from
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or(Value::Null);
+        Settings {
+            name: saved["name"].as_str().map(String::from).unwrap_or_else(|| crate::util::user_name().unwrap_or_default()),
+            theme: crate::themes::THEMES[crate::themes::index(saved["theme"].as_str().unwrap_or("dark"))].id.to_string(),
+            accent: saved["accent"].as_str().filter(|a| crate::themes::ACCENTS.contains(a)).unwrap_or("").to_string(),
+            last_link: saved["lastRoom"].as_str().unwrap_or("").to_string(),
+            volumes: saved["volumes"]
+                .as_object()
+                .map(|m| {
+                    m.iter()
+                        .filter_map(|(name, v)| Some((name.clone(), (v["volume"].as_f64()?.clamp(0.0, 1.0), v["muted"].as_bool().unwrap_or(false)))))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            // dB now ("voiceDb"); older versions saved percent of the signal ("voiceVolumes")
+            voice_volumes: match saved["voiceDb"].as_object() {
+                Some(m) => m.iter().filter_map(|(name, v)| Some((name.clone(), clamp_db(v.as_i64()? as i32)))).collect(),
+                None => saved["voiceVolumes"]
+                    .as_object()
+                    .map(|m| m.iter().filter_map(|(name, v)| Some((name.clone(), db_from_percent(v.as_i64()?)))).filter(|(_, db)| *db != 0).collect())
+                    .unwrap_or_default(),
+            },
+            message_sound: saved["messageSound"].as_bool().unwrap_or(true),
+            media: {
+                let d = MediaSettings::default();
+                let m = &saved["media"];
+                MediaSettings {
+                    mic: m["mic"].as_str().unwrap_or("").to_string(),
+                    noise_suppression: m["noiseSuppression"].as_bool().unwrap_or(d.noise_suppression),
+                    auto_gain: m["autoGain"].as_bool().unwrap_or(d.auto_gain),
+                    mic_volume: m["micVolume"].as_u64().map(|v| v.min(200) as u32).unwrap_or(d.mic_volume),
+                    max_height: m["maxHeight"].as_u64().map(|h| h as u32).filter(|h| RESOLUTIONS.contains(h)).unwrap_or(d.max_height),
+                    fps: m["fps"].as_u64().map(|f| f as u32).filter(|f| FRAME_RATES.contains(f)).unwrap_or(d.fps),
+                }
+            },
+        }
+    }
+
+    pub(super) fn save(&self) {
+        let Some(path) = Self::path() else { return };
+        let _ = std::fs::create_dir_all(path.parent().unwrap());
+        let volumes: serde_json::Map<String, Value> =
+            self.volumes.iter().map(|(name, (v, m))| (name.clone(), json!({ "volume": v, "muted": m }))).collect();
+        let body = json!({
+            "name": self.name,
+            "theme": self.theme,
+            "accent": self.accent,
+            "lastRoom": self.last_link,
+            "volumes": volumes,
+            "voiceDb": self.voice_volumes,
+            "messageSound": self.message_sound,
+            "media": {
+                "mic": self.media.mic,
+                "noiseSuppression": self.media.noise_suppression,
+                "autoGain": self.media.auto_gain,
+                "micVolume": self.media.mic_volume,
+                "maxHeight": self.media.max_height,
+                "fps": self.media.fps,
+            },
+        });
+        let _ = std::fs::write(path, serde_json::to_string_pretty(&body).unwrap_or_default());
+    }
+}

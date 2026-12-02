@@ -112,14 +112,9 @@ pub fn set_if_supported(element: &gst::Element, name: &str, value: &str) {
     }
 }
 
-/// Ctrl+C sends end-of-stream, so files are finalized and the pipeline stops cleanly.
-pub fn install_ctrl_c(pipeline: &gst::Pipeline) {
-    let p = pipeline.clone();
-    tokio::spawn(async move {
-        if tokio::signal::ctrl_c().await.is_ok() {
-            p.send_event(gst::event::Eos::new());
-        }
-    });
+/// Milliseconds since 1970 (chat timestamps, as in the website's `Date.now()`).
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
 /// Name of the message that ends a thread watching a pipeline's bus (see `release_bus_watch`).

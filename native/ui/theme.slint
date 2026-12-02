@@ -1,0 +1,56 @@
+// The colors, set by src/ui from its themes (themes.rs): Dark, Light, OLED, Night, Aero, and the
+// accent the person picked. The *-bg brushes are where a theme can use gradients (Aero's gloss
+// and sky); in the flat themes they're plain colors.
+
+export global Theme {
+    in-out property <bool> dark: true;
+    in-out property <color> bg: #1b1b1b;
+    in-out property <color> panel: #222222;
+    // dialogs and pop-ups: like panel, but never see-through
+    in-out property <color> popup: #222222;
+    in-out property <color> panel2: #2a2a2a;
+    in-out property <color> hover: #343434;
+    in-out property <color> line: #363636;
+    in-out property <color> text: #dcdcdc;
+    in-out property <color> dim: #8e8e8e;
+    // the firefly's yellow (or the accent picked); text on it: on-accent
+    in-out property <color> accent: #f2b631;
+    in-out property <color> accent-hover: #ffc54a;
+    in-out property <color> on-accent: #1b1b1b;
+    // for buttons that end something (Stop sharing): red outline and red text
+    in-out property <color> danger: #e05252;
+    in-out property <color> danger-hover: #e0525226;
+    in-out property <color> field: #151515;
+    in-out property <color> stage: #111111;
+    in-out property <color> name: #e8c160;
+    in-out property <color> name-me: #7fcf9f;
+    in-out property <color> ok: #4caf6a;
+    in-out property <color> warn: #d6a035;
+    in-out property <color> bad: #d0533f;
+    // Aero: glossy buttons, a sky behind everything, rounder corners
+    in-out property <bool> glossy: false;
+    in-out property <color> sky-top: #2f9fe0;
+    in-out property <color> sky-mid: #bfe8fb;
+    in-out property <color> sky-low: #eaf8ff;
+    in-out property <color> sky-grass: #8fd86a;
+    // the start screen's own sky (Aero: a soft meadow; in a room, a clear sky)
+    in-out property <color> start-top: #a8dcf6;
+    in-out property <color> start-mid: #e6f6ff;
+    in-out property <color> start-low: #f3fbf2;
+    in-out property <color> start-grass: #c9ecb2;
+    in-out property <color> stage-top: #0d3a5c;
+    in-out property <length> radius: 2px;
+    // a glass button: lighter on top, a shine line across the middle
+    pure function gloss(c: color) -> brush {
+        return @linear-gradient(180deg, c.mix(#ffffff, 0.55) 0%, c.mix(#ffffff, 0.8) 48%, c 52%, c.mix(#ffffff, 0.88) 100%);
+    }
+    out property <brush> start-bg: glossy ? @linear-gradient(180deg, start-top 0%, start-mid 38%, start-low 62%, start-grass 100%) : bg;
+    out property <brush> window-bg: glossy ? @linear-gradient(180deg, sky-top 0%, sky-mid 38%, sky-low 62%, sky-grass 100%) : bg;
+    out property <brush> button-bg: glossy ? gloss(panel2) : panel2;
+    out property <brush> button-hover-bg: glossy ? gloss(hover) : hover;
+    out property <brush> accent-bg: glossy ? gloss(accent) : accent;
+    out property <brush> accent-hover-bg: glossy ? gloss(accent-hover) : accent-hover;
+    out property <brush> titlebar-bg: glossy ? @linear-gradient(180deg, #ffffffc0 0%, #ffffff70 100%) : stage;
+    out property <brush> stage-bg: glossy ? @linear-gradient(180deg, stage-top 0%, stage 100%) : stage;
+    in-out property <length> font: 13px;
+}

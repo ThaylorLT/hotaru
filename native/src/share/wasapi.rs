@@ -3,7 +3,7 @@
 //! Windows can record what one process (and its children) plays: browsers and Electron apps play
 //! from a child process, so the window's process tree is the right unit. For a whole screen we
 //! record each app that's playing sound on its own, leaving out voice chat and hotaru itself, so
-//! nobody hears their own voice or screen echoed back (`audio_apps`, followed by share.rs).
+//! nobody hears their own voice or screen echoed back (`audio_apps`, followed by share/mod.rs).
 //! (Process loopback needs Windows 10 2004 or newer.)
 //!
 //! Like pwcapture.rs on Linux: each capture runs in its own small pipeline and hands its audio to
@@ -77,7 +77,7 @@ pub fn spawn(source: &Loopback, appsrc: gst_app::AppSrc) -> Result<Capture> {
         Loopback::AllButUs => ("exclude-process-tree", std::process::id()),
         Loopback::Screen => anyhow::bail!("a whole screen is captured app by app"),
     };
-    let caps = crate::pwcapture::caps();
+    let caps = super::pwcapture::caps();
     let description = format!(
         "wasapi2src name=src loopback=true loopback-mode={mode} loopback-target-pid={pid} low-latency=true provide-clock=false \
          ! audioconvert ! audioresample ! {caps} ! appsink name=sink sync=false max-buffers=10 drop=true"
@@ -150,7 +150,7 @@ pub fn audio_apps() -> Result<Vec<(u32, String)>> {
             }
         }
     }
-    Ok(crate::picker::screen_audio_apps(&with_sound, &processes()?, std::process::id()))
+    Ok(super::picker::screen_audio_apps(&with_sound, &processes()?, std::process::id()))
 }
 
 /// Every process: pid → (parent pid, program file name).
