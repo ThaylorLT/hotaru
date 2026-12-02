@@ -51,14 +51,25 @@ pub(super) fn parse_chat(v: &Value) -> Option<ChatMsg> {
     if text.trim().is_empty() && file.is_none() {
         return None;
     }
+    let reply = v.get("reply").and_then(|r| {
+        Some(crate::events::Reply {
+            id: truncate(r["id"].as_str()?, 64),
+            name: truncate(r["name"].as_str()?, 32),
+            text: truncate(r["text"].as_str().unwrap_or(""), REPLY_CHARS),
+        })
+    });
     Some(ChatMsg {
         id: truncate(id, 64),
         ts: v["ts"].as_f64().map(|t| t as i64).unwrap_or_else(now_ms),
         name: truncate(v["name"].as_str().unwrap_or("anon"), 32),
         text,
         file,
+        reply,
     })
 }
+
+/// How much of the answered message a reply carries.
+pub(super) const REPLY_CHARS: usize = 100;
 
 pub(super) fn chat_json(m: &ChatMsg) -> String {
     let mut frame = json!({ "type": "chat", "id": m.id, "ts": m.ts, "name": m.name, "text": m.text });
@@ -69,6 +80,9 @@ pub(super) fn chat_json(m: &ChatMsg) -> String {
             frame["file"]["w"] = json!(f.w);
             frame["file"]["h"] = json!(f.h);
         }
+    }
+    if let Some(r) = &m.reply {
+        frame["reply"] = json!({ "id": r.id, "name": r.name, "text": r.text });
     }
     frame.to_string()
 }
@@ -193,13 +207,15 @@ pub(super) fn setup_chat_channel(app: &Arc<App>, peer: &Arc<Peer>, dc: WebRTCDat
     });
 }
 
-pub(super) fn send_chat(app: &Arc<App>, text: &str) {
+pub(super) fn send_chat(app: &Arc<App>, text: &str, reply: Option<crate::events::Reply>) {
+    let reply = reply.map(|r| crate::events::Reply { id: truncate(&r.id, 64), name: truncate(&r.name, 32), text: truncate(&r.text, REPLY_CHARS) });
     let m = ChatMsg {
         id: uuid::Uuid::new_v4().to_string(),
         ts: now_ms(),
         name: app.name.clone(),
         text: truncate(&crate::emoji::shortcodes(text), 2000),
         file: None,
+        reply,
     };
     post_chat(app, m);
 }
@@ -239,7 +255,7 @@ mod tests {
     use super::*;
 
     fn msg(id: &str, ts: i64) -> ChatMsg {
-        ChatMsg { id: id.into(), ts, name: "x".into(), text: "hi".into(), file: None }
+        ChatMsg { id: id.into(), ts, name: "x".into(), text: "hi".into(), file: None, reply: None }
     }
 
     #[test]
@@ -272,6 +288,13 @@ mod tests {
         assert!(parse_chat(&json!({ "type": "other" })).is_none());
         let long = json!({ "type": "chat", "id": "1", "ts": 5, "name": "x", "text": "é".repeat(3000) });
         assert_eq!(parse_chat(&long).unwrap().text.chars().count(), 2000);
+        // a reply: what it answers, with that message's start
+        let reply = json!({ "type": "chat", "id": "2", "ts": 6, "name": "Dani", "text": "sim", "reply": { "id": "1", "name": "Suélen", "text": "x".repeat(300) } });
+        let r = parse_chat(&reply).unwrap().reply.unwrap();
+        assert_eq!((r.id.as_str(), r.name.as_str(), r.text.chars().count()), ("1", "Suélen", REPLY_CHARS));
+        let again: Value = serde_json::from_str(&chat_json(&parse_chat(&reply).unwrap())).unwrap();
+        assert_eq!(again["reply"]["name"], "Suélen");
+        assert!(parse_chat(&json!({ "type": "chat", "id": "3", "ts": 7, "name": "x", "text": "y", "reply": { "id": 5 } })).unwrap().reply.is_none());
         let back: Value = serde_json::from_str(&chat_json(&parse_chat(&ok).unwrap())).unwrap();
         assert_eq!(back["text"], "oi");
     }

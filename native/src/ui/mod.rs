@@ -113,8 +113,23 @@ pub fn run_window() -> Result<()> {
         move |text| {
             let mut v = view.borrow_mut();
             v.typed_at = None; // the next message says so again
-            v.command(Command::Chat(truncate(text.trim(), 2000)));
+            let reply = v.take_reply();
+            v.command(Command::Chat { text: truncate(text.trim(), 2000), reply });
         }
+    });
+    ui.on_reply_to({
+        let view = view.clone();
+        move |id| view.borrow_mut().reply_to(&id)
+    });
+    ui.on_cancel_reply({
+        let view = view.clone();
+        move || {
+            view.borrow_mut().take_reply();
+        }
+    });
+    ui.on_jump_to({
+        let view = view.clone();
+        move |id| view.borrow_mut().jump_to(&id)
     });
     ui.on_attach_file({
         let view = view.clone();
@@ -228,6 +243,15 @@ pub fn run_window() -> Result<()> {
     ui.on_remove_avatar({
         let view = view.clone();
         move || view.borrow_mut().set_avatar(String::new())
+    });
+    ui.set_chat_height(view.borrow().settings.chat_height);
+    ui.on_chat_resized({
+        let view = view.clone();
+        move |height| {
+            let mut v = view.borrow_mut();
+            v.settings.chat_height = height;
+            v.settings.save();
+        }
     });
     ui.on_accent_picked({
         let view = view.clone();
@@ -420,6 +444,8 @@ struct View {
     hidden: std::collections::HashSet<String>,
     /// profile pictures, by name (ours: `settings.avatar`)
     avatars: HashMap<String, slint::Image>,
+    /// the message we're answering (the bar above the message box)
+    replying: Option<crate::events::Reply>,
     my_avatar: Option<slint::Image>,
 }
 
@@ -461,6 +487,7 @@ impl View {
             typed_at: None,
             hidden: Default::default(),
             avatars: HashMap::new(),
+            replying: None,
             my_avatar,
         };
         ui.set_members(ModelRc::from(view.members.clone()));
@@ -482,6 +509,7 @@ impl View {
         self.peers.clear();
         self.chat.clear();
         self.lines.set_vec(Vec::new());
+        self.take_reply();
         self.tiles.set_vec(Vec::new());
         self.sharing = false;
         self.share_description.clear();
@@ -847,6 +875,7 @@ impl View {
             id: String::new(),
             file: None,
             own_file: false,
+            reply: None,
         });
     }
 

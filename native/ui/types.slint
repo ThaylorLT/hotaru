@@ -71,6 +71,12 @@ export struct Line {
     sys: bool,
     cont: bool, // same person, a few minutes later: no time or name, text lines up
     avatar: Avatar,
+    // the message this one answers: who wrote it and how it starts (shown above it, clickable)
+    reply: bool,
+    reply-id: string,
+    reply-name: string,
+    reply-text: string,
+    reply-avatar: Avatar,
     // a shared file (then `text` isn't shown): its message id, name and size, how its download
     // is going ("" = not started), and the button ("Download", "Cancel", "Show", "" = none)
     id: string,

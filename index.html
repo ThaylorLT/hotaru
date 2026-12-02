@@ -106,7 +106,8 @@
   #roomLabel .ic { color: var(--dim); margin-right: 4px; }
   .section { padding: 8px 10px 3px; color: var(--dim); font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; }
   #members { flex: 1; overflow-y: auto; }
-  .member { display: flex; align-items: center; gap: 7px; height: 22px; padding: 0 10px 0 14px; white-space: nowrap; }
+  .member { display: flex; align-items: center; gap: 7px; height: 26px; padding: 0 10px 0 14px; white-space: nowrap; font-size: 14px; cursor: pointer; }
+  .member .avatar { width: 20px; height: 20px; font-size: 11px; }
   .member:hover { background: var(--panel2); }
   .member .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); flex: none; }
   .member.connected .dot { background: var(--ok); }
@@ -135,7 +136,11 @@
   #volPop #vpVal { flex: 1; text-align: center; font-weight: 600; font-size: 14px; }
   #volPop #vpLouder { width: 50px; text-align: center; color: var(--dim); font-size: 12px; }
   #volPop #vpVal.changed { color: var(--accent); }
-  #volPop .vp-name { font-weight: 600; margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #volPop .vp-name { font-weight: 600; font-size: 15px; text-align: center; margin: 4px 0 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #volPop .vp-face { display: grid; place-items: center; }
+  #volPop .vp-face .avatar { width: 96px; height: 96px; font-size: 52px; }
+  #volPop.self .vp-others, #volPop:not(.self) #vpChange { display: none; }
+  #volPop #vpChange { width: 100%; }
   #volPop label { display: flex; align-items: center; gap: 6px; padding: 2px 0; cursor: pointer; }
   #volPop .vp-head { margin-top: 6px; }
   .tile.hidden-by-me { display: none; }
@@ -174,11 +179,28 @@
      Following lines: text aligned under the first one; their time appears on hover, in the time column. */
   #chat { flex: none; height: 240px; min-height: 60px; display: flex; flex-direction: column; }
   #messages { flex: 1; overflow-y: auto; padding: 3px 0 6px; }
-  .msg { display: flex; align-items: baseline; padding: 1px 12px 1px 10px; }
+  .msg { display: flex; align-items: baseline; padding: 1px 12px 1px 10px; font-size: 14px; }
+  .msg .avatar { width: 20px; height: 20px; font-size: 11px; }
+  .msg { position: relative; flex-wrap: wrap; }
+  .msg .quote { flex-basis: 100%; order: -1; display: flex; align-items: center; gap: 5px; padding: 4px 0 1px 50px; color: var(--dim); font-size: 12px; cursor: pointer; min-width: 0; }
+  .msg .quote:hover .q-text { color: var(--text); }
+  .msg .quote .avatar { width: 14px; height: 14px; font-size: 8px; }
+  .msg .quote b { font-weight: 600; }
+  .msg .quote .q-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .msg .reply-btn { position: absolute; right: 8px; top: 2px; display: none; padding: 1px 8px; font-size: 12px; }
+  .msg:not(.sys):hover .reply-btn { display: block; }
+  .msg.flash { background: color-mix(in srgb, var(--accent) 18%, transparent); transition: background .3s; }
+  #replyBar { position: absolute; left: 0; right: 0; bottom: 100%; z-index: 38; display: flex; align-items: center; gap: 5px; height: 24px; padding: 0 4px 0 10px;
+    background: var(--panel2); border: 1px solid var(--line); font-size: 12px; color: var(--dim); }
+  #replyBar[hidden] { display: none; }
+  #replyBar b { color: var(--text); }
+  #replyBar span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #replyBar button { padding: 0 6px; background: none; border: none; color: var(--dim); }
+  #chatForm.replying #typing { bottom: calc(100% + 26px); }
   .msg:not(.cont) { margin-top: 4px; }
   .msg:hover { background: var(--panel); }
-  .msg time { color: var(--dim); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .msg .lead { flex: none; width: 38px; }
+  .msg time { color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .msg .lead { flex: none; width: 40px; }
   .msg.cont .lead { opacity: 0; }
   .msg.cont:hover .lead { opacity: 1; }
   .msg .who { flex: none; max-width: 180px; margin-right: 7px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -341,8 +363,8 @@
     <div id="splitter" title="Drag to resize"></div>
     <section id="chat">
       <div id="messages"></div>
-      <div id="volPop" hidden><div class="vp-name"></div><label><input type="checkbox" id="vpMute"> Mute their voice</label><label><input type="checkbox" id="vpHide"> Hide their screen</label><div class="vp-head"><div class="vp-title"></div><button id="vpReset">Reset</button></div><div class="vp-row"><button id="vpDown">−</button><span id="vpVal"><span id="vpDb">0 dB</span></span><button id="vpUp">+</button><small id="vpLouder"></small></div></div>
-      <form id="chatForm"><button type="button" id="attach" class="icon-btn" title="Share files"></button><button type="button" id="emojiBtn" class="icon-btn" title="Emoji"></button><div id="emojiPop" hidden></div><div id="suggestPop" hidden></div><div id="typing" hidden><span></span><b>.</b><b>.</b><b>.</b></div><input id="chatInput" placeholder="Message" maxlength="2000" autocomplete="off"><input type="file" id="filePick" multiple hidden></form>
+      <div id="volPop" hidden><div class="vp-face"></div><div class="vp-name"></div><button id="vpChange">Change picture…</button><div class="vp-others"><label><input type="checkbox" id="vpMute"> Mute their voice</label><label><input type="checkbox" id="vpHide"> Hide their screen</label><div class="vp-head"><div class="vp-title"></div><button id="vpReset">Reset</button></div><div class="vp-row"><button id="vpDown">−</button><span id="vpVal"><span id="vpDb">0 dB</span></span><button id="vpUp">+</button><small id="vpLouder"></small></div></div></div>
+      <form id="chatForm"><button type="button" id="attach" class="icon-btn" title="Share files"></button><button type="button" id="emojiBtn" class="icon-btn" title="Emoji"></button><div id="emojiPop" hidden></div><div id="suggestPop" hidden></div><div id="replyBar" hidden>Replying to <b></b><span></span><button type="button" title="Stop replying (Esc)">✕</button></div><div id="typing" hidden><span></span><b>.</b><b>.</b><b>.</b></div><input id="chatInput" placeholder="Message" maxlength="2000" autocomplete="off"><input type="file" id="filePick" multiple hidden></form>
     </section>
   </main>
   <footer id="status">
@@ -502,7 +524,10 @@ function memberRow(name, cls, tag) {
 
 function renderMembers() {
   const box = $('members');
-  box.replaceChildren(memberRow(`${myName} (you)`, 'self connected' + (me.speaking ? ' speaking' : ''), { sharing: !!localStream, voice: me.voice, who: myName, me: true }));
+  const self = memberRow(`${myName} (you)`, 'self connected' + (me.speaking ? ' speaking' : ''), { sharing: !!localStream, voice: me.voice, who: myName, me: true });
+  self.title = 'Your picture';
+  self.onclick = (e) => { e.stopPropagation(); openVolume(null, self); };
+  box.replaceChildren(self);
   let ok = 0, relayed = 0;
   for (const p of peers.values()) {
     const st = p.pc.connectionState;
@@ -1277,9 +1302,14 @@ function openVolume(peer, row) {
   showVolume();
 }
 function showVolume() {
+  // our own row: our picture, and a button to change it
+  $('volPop').classList.toggle('self', !volPeer);
+  const name = volPeer ? volPeer.name : myName;
+  $('volPop').querySelector('.vp-face').replaceChildren(avatarEl(name, !volPeer));
+  $('volPop').querySelector('.vp-name').textContent = name;
+  $('vpChange').textContent = myAvatar ? 'Change picture…' : 'Choose a picture…';
   if (!volPeer) return;
   const n = voiceVolumes[volPeer.name] || 0;
-  $('volPop').querySelector('.vp-name').textContent = volPeer.name;
   $('volPop').querySelector('.vp-title').textContent = 'Voice volume';
   $('vpMute').checked = mutedVoices.has(volPeer.name);
   $('vpHide').checked = hiddenScreens.has(volPeer.name);
@@ -1305,6 +1335,7 @@ $('vpUp').onclick = () => {
   setVoiceVolume(volPeer.name, n === MUTED_DB ? -40 : n + 2);
 };
 $('vpReset').onclick = () => volPeer && setVoiceVolume(volPeer.name, 0);
+$('vpChange').onclick = () => $('avatarFile').click();
 // the person menu: their voice muted for us (remembered by name), their screen hidden (until we leave)
 let mutedVoices = new Set();
 try { mutedVoices = new Set(JSON.parse(localStorage.getItem('hotaru-voice-muted') || '[]')); } catch {}
@@ -1451,13 +1482,28 @@ function messageEl(m) {
     return el;
   }
   // on continuation lines the name is invisible but still takes its space, so the text stays aligned
+  el.dataset.id = m.id;
+  // Reply (on hover), and for a reply: the message it answers, above it (click: go to it)
+  const replyBtn = Object.assign(document.createElement('button'), { className: 'reply-btn', textContent: 'Reply', type: 'button' });
+  replyBtn.onclick = () => replyTo(m);
+  el.append(replyBtn);
+  if (m.reply) {
+    const q = document.createElement('div');
+    q.className = 'quote';
+    q.title = 'Show the message this answers';
+    const qn = document.createElement('b');
+    qn.textContent = m.reply.name;
+    const qt = Object.assign(document.createElement('span'), { className: 'q-text', textContent: m.reply.text.replace(/\n/g, ' ') });
+    q.append('↪', avatarEl(m.reply.name, m.reply.name === myName), qn, qt);
+    q.onclick = () => jumpTo(m.reply.id);
+    el.append(q);
+  }
   const who = document.createElement('span');
   who.className = 'who';
   const b = document.createElement('b');
   b.textContent = m.name;
   who.append(avatarEl(m.name, myIds.has(m.id)), b);
   if (m.file) {
-    el.dataset.id = m.id;
     text.append(fileCard(m));
     el.append(stamp('lead'), who, text);
     return el;
@@ -1474,7 +1520,8 @@ function messageEl(m) {
 }
 
 // consecutive messages from the same person (within 5 min) show the name only once
-const sameRun = (prev, m) => !!prev && !prev.sys && !m.sys && prev.name === m.name && m.ts - prev.ts < 5 * 60_000;
+// (a reply starts its own run: its quote goes above its name)
+const sameRun = (prev, m) => !!prev && !prev.sys && !m.sys && !m.reply && prev.name === m.name && m.ts - prev.ts < 5 * 60_000;
 function regroup(i) {
   const box = $('messages');
   for (const j of [i, i + 1]) box.children[j]?.classList.toggle('cont', sameRun(chatLog[j - 1], chatLog[j]));
@@ -1511,6 +1558,11 @@ function addChat(m) {
   if (!text.trim() && !file) return;
   const msg = { id: m.id.slice(0, 64), ts: Number(m.ts) || Date.now(), name: String(m.name || 'anon').slice(0, 32), text };
   if (file) msg.file = file;
+  // the message it answers: its id, who wrote it, how it starts (the app's limits too)
+  const r = m.reply;
+  if (r && typeof r.id === 'string' && typeof r.name === 'string') {
+    msg.reply = { id: r.id.slice(0, 64), name: r.name.slice(0, 32), text: [...String(r.text ?? '')].slice(0, REPLY_CHARS).join('') };
+  }
   seenIds.add(msg.id);
   insertMessage(msg);
   if (!myIds.has(msg.id)) {
@@ -1530,6 +1582,34 @@ function addSystem(text) {
   const msg = { id: 'sys-' + crypto.randomUUID(), ts: Date.now(), text, sys: true };
   seenIds.add(msg.id);
   insertMessage(msg);
+}
+
+// ---- replies: Reply on a message, the bar above the message box, the quote above a reply ----
+const REPLY_CHARS = 100;
+let replying = null; // { id, name, text } of the message we're answering
+function replyTo(m) {
+  const text = m.file ? `📎 ${m.file.name}` : m.text;
+  replying = { id: m.id, name: m.name, text: [...text].slice(0, REPLY_CHARS).join('') };
+  $('replyBar').querySelector('b').textContent = m.name;
+  $('replyBar').querySelector('span').textContent = replying.text.replace(/\n/g, ' ');
+  $('replyBar').hidden = false;
+  $('chatForm').classList.add('replying');
+  $('chatInput').focus();
+}
+function stopReplying() {
+  replying = null;
+  $('replyBar').hidden = true;
+  $('chatForm').classList.remove('replying');
+}
+$('replyBar').querySelector('button').onclick = stopReplying;
+$('chatInput').addEventListener('keydown', (e) => { if (e.key === 'Escape' && replying && $('suggestPop').hidden) stopReplying(); });
+// a quote clicked: scroll to the message it answers and light it up (if it's still here)
+function jumpTo(id) {
+  const el = [...$('messages').children].find((c) => c.dataset.id === id);
+  if (!el) return;
+  el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  el.classList.add('flash');
+  setTimeout(() => el.classList.remove('flash'), 1500);
 }
 
 // ---- emoji: :shortcodes:, suggestions while typing, the picker ----
@@ -1688,6 +1768,8 @@ $('chatForm').onsubmit = (e) => {
   $('chatInput').value = '';
   typedAt = 0; // the next message says so again
   const m = { id: crypto.randomUUID(), ts: Date.now(), name: myName, text };
+  if (replying) m.reply = replying;
+  stopReplying();
   myIds.add(m.id);
   addChat(m);
   for (const p of peers.values()) dcSend(p, { type: 'chat', ...m });

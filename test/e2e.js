@@ -474,6 +474,33 @@ frames[0].save('${dir}/dance.gif', save_all=True, append_images=frames[1:], dura
       check('avatar: taken away: her letter on her color', gone && gone.letter === 'S' && gone.color === 'rgb(79, 166, 91)', JSON.stringify(gone));
     }
 
+    // Replies: Suélen answers Lucas's message; Lucas sees the quote above it and can jump to it
+    {
+      await say(a, 'alguém quer jogar?');
+      await until(() => b.evaluate(() => chatLog.some((m) => m.text === 'alguém quer jogar?')));
+      const bar = await b.evaluate(() => {
+        const el = [...$('messages').children].find((c) => c.textContent.includes('alguém quer jogar?'));
+        el.querySelector('.reply-btn').click();
+        return { shown: !$('replyBar').hidden, text: $('replyBar').textContent };
+      });
+      await say(b, 'eu topo');
+      const seen = await until(() => a.evaluate(() => {
+        const m = chatLog.find((x) => x.text === 'eu topo');
+        const el = m && [...$('messages').children].find((c) => c.dataset.id === m.id);
+        return el?.querySelector('.quote') && { reply: m.reply, quote: el.querySelector('.quote').textContent, cont: el.classList.contains('cont') };
+      }));
+      const jumped = await a.evaluate(async () => {
+        const m = chatLog.find((x) => x.text === 'eu topo');
+        [...$('messages').children].find((c) => c.dataset.id === m.id).querySelector('.quote').click();
+        return [...$('messages').children].find((c) => c.dataset.id === m.reply.id).classList.contains('flash');
+      });
+      const after = await b.evaluate(() => ({ bar: getComputedStyle($('replyBar')).display === 'none', sent: chatLog.find((x) => x.text === 'eu topo').reply?.name }));
+      check('reply: Reply opens the bar with what it answers', bar.shown && bar.text.includes('Lucas') && bar.text.includes('alguém quer jogar?'), JSON.stringify(bar));
+      check('reply: Lucas sees the quote above it (its own run)', seen && seen.reply.name === 'Lucas' && seen.reply.text === 'alguém quer jogar?' && seen.quote.includes('Lucas')
+        && !seen.cont, JSON.stringify(seen));
+      check('reply: the quote jumps to the message it answers; the bar goes once sent', jumped && after.bar && after.sent === 'Lucas', JSON.stringify({ jumped, after }));
+    }
+
     // Typing: Suélen sees "Lucas is typing…" (Lucas's tab is in front, hers isn't); his message
     // clears it, and since she's looking elsewhere it counts as unread with a dot on the icon
     {

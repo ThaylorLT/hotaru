@@ -372,7 +372,9 @@ pub async fn join(args: impl Iterator<Item = String>) -> Result<()> {
                     println!("[room] commands: /share, /switch, /stop, /send FILE, /get ID, /voice, /mute, /unmute, /deaf, /undeaf, /leavevoice, /set, /quit");
                     continue;
                 }
-                text => Command::Chat(text.to_string()),
+                // (tests) answer the last message someone else sent
+                cmd if cmd.starts_with("/reply ") => Command::ReplyLast(cmd[7..].trim().into()),
+                text => Command::Chat { text: text.to_string(), reply: None },
             };
             let leaving = matches!(command, Command::Leave);
             if commands.send(command).is_err() || leaving {
@@ -430,7 +432,12 @@ pub async fn run(opts: Options, ui: Arc<dyn Frontend>, mut commands: mpsc::Unbou
     let command_task = tokio::spawn(async move {
         while let Some(command) = commands.recv().await {
             match command {
-                Command::Chat(text) => send_chat(&worker, &text),
+                Command::Chat { text, reply } => send_chat(&worker, &text, reply),
+                Command::ReplyLast(text) => {
+                    let last = worker.chat.lock().unwrap().log.iter().rev().find(|m| m.name != worker.name).cloned();
+                    let reply = last.map(|m| crate::events::Reply { id: m.id, name: m.name, text: m.text });
+                    send_chat(&worker, &text, reply);
+                }
                 Command::Typing => broadcast(&worker, &json!({ "type": "typing" }).to_string()),
                 Command::Avatar(data) => {
                     let data = if valid_avatar(&data) { data } else { String::new() };

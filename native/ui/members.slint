@@ -9,15 +9,15 @@ export component MemberRow inherits Rectangle {
     // set how loud their voice plays (percent change, -100 to +200)
     callback voice-volume(int);
     callback toggle(string); // "voice": mute them for us; "screen": hide their screen
-    height: 22px;
-    background: ta.has-hover && !member.me ? Theme.panel2 : transparent;
+    callback change-picture(); // our own row: pick another profile picture
+    height: 26px;
+    background: ta.has-hover ? Theme.panel2 : transparent;
     ta := TouchArea {
-        mouse-cursor: root.member.me ? default : pointer;
-        clicked => {
-            if !root.member.me { volume-popup.show(); }
-        }
+        mouse-cursor: pointer;
+        clicked => { volume-popup.show(); }
     }
-    // click someone: mute or hide them for us, and how loud their voice plays
+    // click someone: their picture, big; mute or hide them for us, and how loud their voice
+    // plays. Our own row: our picture, and a button to change it.
     volume-popup := PopupWindow {
         x: 8px;
         y: root.height + 2px;
@@ -33,26 +33,35 @@ export component MemberRow inherits Rectangle {
             VerticalLayout {
                 padding: 8px;
                 spacing: 6px;
+                HorizontalLayout {
+                    alignment: center;
+                    AvatarView { avatar: root.member.avatar; size: 96px; }
+                }
                 Text {
                     text: root.member.name;
                     color: Theme.text;
-                    font-size: Theme.font;
+                    font-size: Theme.font + 2px;
                     font-weight: 600;
+                    horizontal-alignment: center;
                     overflow: elide;
                 }
-                Check {
+                if root.member.me: Btn {
+                    text: root.member.avatar.has-picture ? "Change picture…" : "Choose a picture…";
+                    clicked => { root.change-picture(); }
+                }
+                if !root.member.me: Check {
                     text: "Mute their voice";
                     checked: root.member.voice-off;
                     toggled => { root.toggle("voice"); }
                 }
-                Check {
+                if !root.member.me: Check {
                     text: "Hide their screen";
                     checked: root.member.hidden;
                     toggled => { root.toggle("screen"); }
                 }
-                Rectangle { height: 2px; }
+                if !root.member.me: Rectangle { height: 2px; }
                 // the title, with Reset over the percentage
-                HorizontalLayout {
+                if !root.member.me: HorizontalLayout {
                     spacing: 4px;
                     Text {
                         text: "Voice volume";
@@ -70,7 +79,7 @@ export component MemberRow inherits Rectangle {
                         clicked => { root.voice-volume(0); }
                     }
                 }
-                HorizontalLayout {
+                if !root.member.me: HorizontalLayout {
                     spacing: 4px;
                     Btn {
                         width: 30px;
@@ -130,12 +139,12 @@ export component MemberRow inherits Rectangle {
         }
         VerticalLayout {
             alignment: center;
-            AvatarView { avatar: member.avatar; size: 16px; }
+            AvatarView { avatar: member.avatar; size: 20px; }
         }
         Text {
             text: member.me ? member.name + " (you)" : member.name;
             color: Theme.text;
-            font-size: Theme.font;
+            font-size: Theme.font + 1px;
             vertical-alignment: center;
             overflow: elide;
             horizontal-stretch: 1;

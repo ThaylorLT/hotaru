@@ -102,7 +102,7 @@ function startNative(link, name) {
     return page;
   };
   const members = (p) => p.$$eval('.member:not(.self)', (els) => els.map((e) => `${e.querySelector('.name').textContent}:${e.className}`));
-  const msgs = (p) => p.$$eval('#messages .msg:not(.sys)', (els) => els.map((e) => `${e.querySelector('b').textContent}: ${e.querySelector('.text').textContent}`));
+  const msgs = (p) => p.$$eval('#messages .msg:not(.sys)', (els) => els.map((e) => `${e.querySelector('.who b').textContent}: ${e.querySelector('.text').textContent}`));
   const sys = (p) => p.$$eval('#messages .sys', (els) => els.map((e) => e.textContent));
   // Nativo's tile in a browser: size and decoded frame count (null while there's no picture)
   const nativeVideo = (p) => p.evaluate(() => {
@@ -184,6 +184,18 @@ function startNative(link, name) {
     await a.evaluate(() => setMyAvatar(''));
     check('native: Lucas took his picture away', await until(() => native.has(/^\[peer\] Lucas's picture: 0 bytes$/)), native.lines.join('\n'));
 
+    // replies, both ways
+    await a.evaluate(() => {
+      const m = chatLog.find((x) => x.name === 'Nativo');
+      replyTo(m);
+      $('chatInput').value = 'respondendo';
+      $('chatForm').requestSubmit();
+    });
+    check('native: sees a reply with its quote', await until(() => native.has(/^\[chat\] \d\d:\d\d Lucas ↪ Nativo "oi browser, aqui é o Rust": respondendo$/)), native.lines.join('\n'));
+    native.say('/reply de volta');
+    const back = await until(() => a.evaluate(() => chatLog.find((x) => x.text === 'de volta')?.reply));
+    check('browser: the app\'s reply quotes Lucas', back && back.name === 'Lucas' && back.text === 'respondendo', JSON.stringify(back));
+
     // typing, both ways
     await a.evaluate(() => { typedAt = 0; $('chatInput').value = 'x'; $('chatInput').dispatchEvent(new Event('input')); $('chatInput').value = ''; });
     check('native: hears that Lucas is typing', await until(() => native.has(/^\[chat\] Lucas is typing$/)), native.lines.join('\n'));
@@ -194,8 +206,8 @@ function startNative(link, name) {
     const b = await open(link, 'Suélen');
     check('native: "Suélen joined"', await until(() => native.has(/^\[peer\] Suélen joined/)), native.lines.join('\n'));
     check('native: connected to Suélen (native answering side)', await until(() => native.has(/^\[peer\] connected to Suélen/)), native.lines.join('\n'));
-    const histB = await until(async () => { const m = await msgs(b); return m.length >= 3 && m; });
-    check('browser B: history from both peers, no duplicates', JSON.stringify(histB) === JSON.stringify(['Lucas: before native', 'Lucas: oi nativo, tudo bem? ✓', 'Nativo: oi browser, aqui é o Rust']), JSON.stringify(await msgs(b)));
+    const histB = await until(async () => { const m = await msgs(b); return m.length >= 5 && m; });
+    check('browser B: history from both peers, no duplicates', JSON.stringify(histB) === JSON.stringify(['Lucas: before native', 'Lucas: oi nativo, tudo bem? ✓', 'Nativo: oi browser, aqui é o Rust', 'Lucas: respondendo', 'Nativo: de volta']), JSON.stringify(await msgs(b)));
     await say(b, 'cheguei');
     check('native: receives Suélen\'s message', await until(() => native.has(/^\[chat\] \d\d:\d\d Suélen: cheguei$/)), native.lines.join('\n'));
 

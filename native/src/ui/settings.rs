@@ -167,6 +167,8 @@ pub(super) struct Settings {
     pub(super) voice_volumes: HashMap<String, i32>,
     /// whose voice is muted for us (the person menu), by name
     pub(super) voice_muted: std::collections::BTreeSet<String>,
+    /// the chat's height in the room, in pixels (the line above it drags)
+    pub(super) chat_height: f32,
     /// our profile picture: a small JPEG data URL ("" = none)
     pub(super) avatar: String,
     /// the settings menu: microphone and stream
@@ -232,6 +234,7 @@ impl Settings {
             },
             voice_muted: saved["voiceMuted"].as_array().into_iter().flatten().filter_map(|n| Some(n.as_str()?.to_string())).collect(),
             avatar: saved["avatar"].as_str().filter(|a| a.starts_with("data:image/jpeg;base64,") && a.len() <= 40_000).unwrap_or("").to_string(),
+            chat_height: saved["chatHeight"].as_f64().map(|h| h.clamp(60.0, 2000.0) as f32).unwrap_or(240.0),
             message_sound: saved["messageSound"].as_bool().unwrap_or(true),
             media: {
                 let d = MediaSettings::default();
@@ -262,6 +265,7 @@ impl Settings {
             "voiceDb": self.voice_volumes,
             "voiceMuted": self.voice_muted,
             "messageSound": self.message_sound,
+            "chatHeight": self.chat_height,
             "avatar": self.avatar,
             "media": {
                 "mic": self.media.mic,

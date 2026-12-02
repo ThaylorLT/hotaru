@@ -27,7 +27,7 @@ impl View {
                 }
             }
         }
-        self.insert_chat(ChatEntry { ts: msg.ts, name: msg.name, text: msg.text, me, sys: false, id: msg.id, file: msg.file, own_file });
+        self.insert_chat(ChatEntry { ts: msg.ts, name: msg.name, text: msg.text, me, sys: false, id: msg.id, file: msg.file, own_file, reply: msg.reply });
     }
 
     /// The window came to the front or went behind others.
@@ -58,6 +58,47 @@ impl View {
     }
 
     /// Keep the log sorted by time (history arrives out of order) and the grouping right.
+    /// The Reply button on a message: the bar above the message box says what we're answering.
+    pub(super) fn reply_to(&mut self, id: &str) {
+        let Some(e) = self.chat.iter().find(|e| e.id == id && !e.sys) else { return };
+        let text = match &e.file {
+            Some(f) => format!("📎 {}", f.name),
+            None => e.text.clone(),
+        };
+        let reply = crate::events::Reply { id: e.id.clone(), name: e.name.clone(), text: text.chars().take(100).collect() };
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_replying_name(reply.name.clone().into());
+            ui.set_replying_text(reply.text.replace('\n', " ").into());
+        }
+        self.replying = Some(reply);
+    }
+
+    /// Done answering (sent, ✕ or Esc): the bar goes.
+    pub(super) fn take_reply(&mut self) -> Option<crate::events::Reply> {
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_replying_name("".into());
+            ui.set_replying_text("".into());
+        }
+        self.replying.take()
+    }
+
+    /// A reply's quote was clicked: scroll to the message it answers and light it up a moment
+    /// (if it's still in the history).
+    pub(super) fn jump_to(&mut self, id: &str) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        if !self.chat.iter().any(|e| e.id == id) {
+            return;
+        }
+        ui.set_jump_id("".into());
+        ui.set_jump_id(id.into());
+        let weak = self.ui.clone();
+        slint::Timer::single_shot(Duration::from_millis(1500), move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_jump_id("".into());
+            }
+        });
+    }
+
     /// Every line again (someone's picture changed).
     pub(super) fn redraw_chat(&mut self) {
         let lines: Vec<Line> = (0..self.chat.len()).map(|j| self.line(j)).collect();
@@ -116,9 +157,16 @@ impl View {
             sys: e.sys,
             cont,
             avatar: self.avatar(&e.name, e.me),
+            reply: e.reply.is_some(),
             id: e.id.clone().into(),
             ..Default::default()
         };
+        if let Some(r) = &e.reply {
+            line.reply_id = r.id.clone().into();
+            line.reply_name = r.name.clone().into();
+            line.reply_text = r.text.replace('\n', " ").into();
+            line.reply_avatar = self.avatar(&r.name, r.name == self.my_name);
+        }
         if let Some(f) = &e.file {
             line.file = true;
             line.file_name = f.name.clone().into();
@@ -240,6 +288,8 @@ pub(super) struct ChatEntry {
     /// a shared file, and whether we shared it
     pub(super) file: Option<FileInfo>,
     pub(super) own_file: bool,
+    /// the message it answers
+    pub(super) reply: Option<crate::events::Reply>,
 }
 
 /// Who is typing, for the line over the message box (the dots are drawn after it).
@@ -254,7 +304,8 @@ pub(super) fn typing_text(names: &[&str]) -> String {
 }
 
 pub(super) fn same_run(prev: &ChatEntry, e: &ChatEntry) -> bool {
-    !prev.sys && !e.sys && prev.name == e.name && e.ts - prev.ts < 5 * 60_000
+    // a reply starts its own run: its quote goes above its name
+    !prev.sys && !e.sys && e.reply.is_none() && prev.name == e.name && e.ts - prev.ts < 5 * 60_000
 }
 
 /// A pasted picture, as a PNG file to share: "pasted 20-42-11.png" in a temporary folder (it's
@@ -296,6 +347,7 @@ mod tests {
             id: String::new(),
             file: None,
             own_file: false,
+            reply: None,
         };
         assert!(same_run(&e("a", 0, false), &e("a", 60_000, false)));
         assert!(!same_run(&e("a", 0, false), &e("a", 6 * 60_000, false)));

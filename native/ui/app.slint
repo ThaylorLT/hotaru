@@ -49,6 +49,14 @@ export component MainWindow inherits Window {
     in property <string> share-status;
     in property <string> notice;
     callback send-chat(string);
+    // answering a message: whom and how it starts (the bar above the message box); ✕ or Esc stops
+    in property <string> replying-name;
+    in property <string> replying-text;
+    callback reply-to(string); // a message's id
+    callback cancel-reply();
+    // the message a quote points at: lit up and scrolled to (cleared again after a moment)
+    in property <string> jump-id;
+    callback jump-to(string);
     in-out property <bool> emoji-open;
     // shortcode suggestions while typing ":fi" (src/ui fills them in)
     in property <[Suggestion]> suggestions;
@@ -103,6 +111,9 @@ export component MainWindow inherits Window {
     in property <bool> noise-suppression;
     in property <bool> auto-gain;
     in property <bool> message-sound: true;
+    // the chat's height (the line above it drags), remembered
+    in-out property <length> chat-height: 240px;
+    callback chat-resized(float);
     // our profile picture (the settings' Profile): pick one, or take it away
     in property <Avatar> my-avatar;
     callback choose-avatar();
@@ -237,6 +248,10 @@ export component MainWindow inherits Window {
                     return accept;
                 }
             }
+            if event.text == Key.Escape && root.replying-name != "" {
+                root.cancel-reply();
+                return accept;
+            }
             if event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt && (event.text == "v" || event.text == "V") {
                 if root.paste-files() {
                     return accept;
@@ -304,6 +319,7 @@ export component MainWindow inherits Window {
                                     member: m;
                                     voice-volume(percent) => { root.voice-volume(m.id, percent); }
                                     toggle(what) => { root.person-toggle(m.id, what); }
+                                    change-picture => { root.choose-avatar(); }
                                 }
                             }
                         }
@@ -415,10 +431,29 @@ export component MainWindow inherits Window {
                             toggle-mute => { root.set-volume(tile.id, tile.volume == 0 ? 0.5 : tile.volume, !(tile.muted || tile.volume == 0)); }
                         }
                     }
-                    Rectangle { height: 1px; background: Theme.line; }
+                    // between the screens and the chat: drag it to make the chat taller or shorter
+                    Rectangle {
+                        height: 5px;
+                        background: split.has-hover || split.pressed ? Theme.panel2 : Theme.panel;
+                        Rectangle { y: 0; height: 1px; background: Theme.line; }
+                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+                        split := TouchArea {
+                            mouse-cursor: row-resize;
+                            moved => {
+                                if self.pressed {
+                                    root.chat-height = clamp(root.chat-height - (self.mouse-y - self.pressed-y), 60px, max(60px, root.height - 220px));
+                                }
+                            }
+                            pointer-event(e) => {
+                                if e.kind == PointerEventKind.up && e.button == PointerEventButton.left {
+                                    root.chat-resized(root.chat-height / 1px);
+                                }
+                            }
+                        }
+                    }
                     // chat
                     VerticalLayout {
-                        height: 240px;
+                        height: min(root.chat-height, max(60px, root.height - 220px));
                         chat-scroll := ScrollView {
                             vertical-stretch: 1;
                             VerticalLayout {
@@ -427,7 +462,11 @@ export component MainWindow inherits Window {
                                 alignment: start;
                                 for line in root.lines: ChatRow {
                                     line: line;
+                                    flash: root.jump-id != "" && line.id == root.jump-id;
                                     file-action(action) => { root.file-action(line.id, action); }
+                                    reply => { root.reply-to(line.id); chat-field.focus-it(); }
+                                    jump(id) => { root.jump-to(id); }
+                                    flashed(y) => { chat-scroll.content-y = max(min(0px, chat-scroll.visible-height - chat-scroll.content-height), min(0px, - y + 30px)); }
                                 }
                             }
                         }
@@ -449,10 +488,38 @@ export component MainWindow inherits Window {
                                 icon: @image-url("icons/smile.svg");
                                 clicked => { root.emoji-open = !root.emoji-open; }
                             }
+                            // answering a message: above the message box (over "is typing")
+                            if root.replying-name != "": Rectangle {
+                                x: 0px;
+                                y: -self.height;
+                                width: parent.width;
+                                height: 24px;
+                                background: Theme.panel2;
+                                border-width: 1px;
+                                border-color: Theme.line;
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 4px;
+                                    spacing: 5px;
+                                    Text { text: "Replying to"; color: Theme.dim; font-size: 12px; vertical-alignment: center; }
+                                    Text { text: root.replying-name; color: Theme.text; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                                    Text { text: root.replying-text; color: Theme.dim; font-size: 12px; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                                    Rectangle {
+                                        width: 22px;
+                                        border-radius: 3px;
+                                        background: cx.has-hover ? Theme.hover : transparent;
+                                        Text { text: "✕"; color: Theme.dim; font-size: 12px; }
+                                        cx := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.cancel-reply(); }
+                                        }
+                                    }
+                                }
+                            }
                             // who is typing: just above the message box, over the chat's last line
                             if root.typing != "": Rectangle {
                                 x: 6px;
-                                y: -self.height - 2px;
+                                y: -self.height - 2px - (root.replying-name != "" ? 24px : 0px);
                                 width: typing-row.preferred-width + 12px;
                                 height: 18px;
                                 background: Theme.panel;

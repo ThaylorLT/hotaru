@@ -15,6 +15,17 @@ pub struct ChatMsg {
     pub text: String,
     /// a file someone shared (PROTOCOL.md: Files); `text` then just describes it
     pub file: Option<FileInfo>,
+    /// the message this one answers (PROTOCOL.md: Chat, `reply`)
+    pub reply: Option<Reply>,
+}
+
+/// Which message a reply answers: its id, who wrote it, and the start of its text (so the
+/// quote shows even where the original isn't in the history anymore).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reply {
+    pub id: String,
+    pub name: String,
+    pub text: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -155,7 +166,10 @@ pub trait Frontend: Send + Sync + 'static {
 /// What the person asks the room to do.
 #[derive(Debug)]
 pub enum Command {
-    Chat(String),
+    /// send a message (answering another one, or not)
+    Chat { text: String, reply: Option<Reply> },
+    /// (the terminal's /reply, for tests) answer the last message someone else sent
+    ReplyLast(String),
     /// we're typing a message (the window sends this at most every few seconds)
     Typing,
     /// our profile picture changed (a JPEG data URL; "" = none): everyone gets it
@@ -303,7 +317,10 @@ impl Frontend for Terminal {
                     crate::files::human_size(f.size),
                     msg.id
                 ),
-                None if !mine => println!("[chat] {} {}: {}", hhmm(msg.ts), msg.name, msg.text),
+                None if !mine => match &msg.reply {
+                    Some(r) => println!("[chat] {} {} ↪ {} \"{}\": {}", hhmm(msg.ts), msg.name, r.name, r.text, msg.text),
+                    None => println!("[chat] {} {}: {}", hhmm(msg.ts), msg.name, msg.text),
+                },
                 None => {}
             },
             Event::Typing { name } => println!("[chat] {name} is typing"),

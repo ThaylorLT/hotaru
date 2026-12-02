@@ -15,6 +15,7 @@ pub(super) fn send_file(app: &Arc<App>, path: &std::path::Path) {
         ts: now_ms(),
         name: app.name.clone(),
         text: format!("📎 {name} ({})", crate::files::human_size(size)),
+        reply: None,
         file: Some({
             let thumb = crate::preview::thumbnail(path);
             let (w, h) = thumb.as_ref().map(|t| (t.1, t.2)).unwrap_or((0, 0));

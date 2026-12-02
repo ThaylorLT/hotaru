@@ -74,6 +74,7 @@ Messages must be sent and processed **in order** per connection (encryption is a
 Text frames, JSON: `{"type":"chat","id":"<uuid>","ts":<ms epoch>,"name":"Lucas","text":"..."}`
 
 - `text` ≤ 2000 chars, `name` ≤ 32, `id` ≤ 64. Render as plain text, and only linkify `http(s)://` URLs.
+- A reply also carries `"reply":{"id":"<the answered message's id>","name":"Suélen","text":"<its first 100 chars>"}` (`id` ≤ 64, `name` ≤ 32; a file's text is `📎 <file name>`). The quote shows from this even when the answered message isn't in the history anymore; a `reply` that isn't shaped like this is ignored.
 - On channel open, each side sends its whole history (last 200 messages) as normal `chat` frames. Receivers drop ids they've already seen and keep the log sorted by `ts`.
 - `{"type":"sync"}` asks the other side to send its history again. The native app sends it once its side of the channel is open: GStreamer's webrtcbin sometimes drops the first messages on a channel it's still setting up.
 - `{"type":"typing"}`: the sender is typing a message. Sent at most every 3 seconds while the message box isn't empty; the other side shows it for 5 seconds after the last one, or until a message from that person arrives.

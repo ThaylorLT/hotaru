@@ -6,29 +6,58 @@ import { Icon, Btn, AvatarView } from "widgets.slint";
 
 export component ChatRow inherits Rectangle {
     in property <Line> line;
+    // lit up a moment after "jump to the message this answers"
+    in property <bool> flash;
     callback file-action(string);
-    background: ta.has-hover ? Theme.panel : transparent;
+    callback reply(); // the Reply button (on hover)
+    callback jump(string); // the quote above a reply: show the message it answers
+    callback flashed(length); // where this row is, to scroll to it
+    changed flash => { if root.flash { root.flashed(root.y); } }
+    background: root.flash ? Theme.accent.with-alpha(0.18) : ta.has-hover ? Theme.panel : transparent;
+    animate background { duration: 300ms; }
     // the row's contents inside it: hovering the (selectable) text counts as hovering the row
     ta := TouchArea {
+    VerticalLayout {
+    // a reply: the message it answers, small, above it (click: go to it)
+    if line.reply: HorizontalLayout {
+        padding-left: 50px;
+        padding-top: 5px;
+        padding-right: 12px;
+        spacing: 5px;
+        Text { text: "↪"; color: Theme.dim; font-size: 12px; vertical-alignment: center; }
+        AvatarView { avatar: line.reply-avatar; size: 14px; }
+        Text { text: line.reply-name; color: Theme.dim; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+        Text {
+            text: line.reply-text;
+            color: quote.has-hover ? Theme.text : Theme.dim;
+            font-size: 12px;
+            overflow: elide;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            quote := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.jump(root.line.reply-id); }
+            }
+        }
+    }
     HorizontalLayout {
         padding-left: 10px;
         padding-right: 12px;
-        padding-top: line.cont ? 1px : 5px;
+        padding-top: line.cont || line.reply ? 1px : 5px;
         padding-bottom: 1px;
         // time column: on every first line; on the others only while hovering
         Text {
-            width: 38px;
+            width: 40px;
             text: line.time;
             color: Theme.dim;
-            font-size: 11px;
+            font-size: 12px;
             opacity: !line.cont || ta.has-hover ? 1 : 0;
             vertical-alignment: top;
         }
         // their picture on a run's first line (the space kept on the others, like the name)
         if !line.sys: VerticalLayout {
             alignment: start;
-            padding-top: 1px;
-            AvatarView { avatar: line.avatar; size: 16px; opacity: line.cont ? 0 : 1; }
+            AvatarView { avatar: line.avatar; size: 20px; opacity: line.cont ? 0 : 1; }
         }
         if !line.sys: Rectangle { width: 6px; }
         if !line.sys: Text {
@@ -36,7 +65,7 @@ export component ChatRow inherits Rectangle {
             text: line.name;
             color: line.me ? Theme.name-me : Theme.name;
             font-weight: 600;
-            font-size: Theme.font;
+            font-size: Theme.font + 1px;
             opacity: line.cont ? 0 : 1;
             max-width: 180px;
             overflow: elide;
@@ -123,11 +152,28 @@ export component ChatRow inherits Rectangle {
             selection-background-color: Theme.accent.with-alpha(0.4);
             selection-foreground-color: Theme.text;
             font-italic: line.sys;
-            font-size: Theme.font;
+            font-size: Theme.font + 1px;
             wrap: word-wrap;
             horizontal-stretch: 1;
             vertical-alignment: top;
         }
     }
+    }
+        // hovering a message: Reply, at its right
+        if ta.has-hover && !line.sys && line.id != "": Rectangle {
+            x: parent.width - self.width - 8px;
+            y: 2px;
+            width: 54px;
+            height: 20px;
+            border-radius: 3px;
+            border-width: 1px;
+            border-color: Theme.line;
+            background: rb.has-hover ? Theme.hover : Theme.panel2;
+            Text { text: "Reply"; color: Theme.text; font-size: 12px; }
+            rb := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.reply(); }
+            }
+        }
     }
 }
