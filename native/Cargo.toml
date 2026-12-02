@@ -1,6 +1,7 @@
 [package]
 name = "hotaru"
 version = "0.9.0"
+license = "MIT"
 edition = "2024"
 
 [dependencies]

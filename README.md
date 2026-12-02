@@ -11,6 +11,13 @@
   <a href="https://hotaru-1.onrender.com">Open in the browser</a>
 </p>
 
+<p align="center">
+  <a href="https://github.com/kleemxnn/hotaru/releases/latest"><img src="https://img.shields.io/github/v/release/kleemxnn/hotaru?label=release&color=2bbcd4" alt="latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-brightgreen" alt="MIT license"></a>
+  <img src="https://img.shields.io/badge/platform-Linux%20%7C%20Windows-lightgrey" alt="Linux and Windows">
+  <img src="https://img.shields.io/badge/built%20with-Rust-dea584?logo=rust&logoColor=white" alt="built with Rust">
+</p>
+
 ---
 
 hotaru (蛍, firefly) is a small screen-share app for a group of friends: one person makes a room,
@@ -123,3 +130,7 @@ npm run test:reconnect    # dropped connections and server restarts
 npm run test:native       # the app and the website together
 cd native && cargo test
 ```
+
+## License
+
+[MIT](LICENSE)
