@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use base64::Engine;
@@ -90,7 +90,11 @@ pub fn run_window() -> Result<()> {
 
     ui.on_send_chat({
         let view = view.clone();
-        move |text| view.borrow().command(Command::Chat(truncate(text.trim(), 2000)))
+        move |text| {
+            let mut v = view.borrow_mut();
+            v.typed_at = None; // the next message says so again
+            v.command(Command::Chat(truncate(text.trim(), 2000)));
+        }
     });
     ui.on_attach_file({
         let view = view.clone();
@@ -167,8 +171,17 @@ pub fn run_window() -> Result<()> {
     });
     ui.on_chat_edited({
         let ui = ui.as_weak();
+        let view = view.clone();
         move |text| {
             let Some(ui) = ui.upgrade() else { return };
+            // tell the room we're typing, at most every 3 seconds (they show it for 5)
+            if !text.trim().is_empty() {
+                let mut v = view.borrow_mut();
+                if v.typed_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(3)) {
+                    v.typed_at = Some(Instant::now());
+                    v.command(Command::Typing);
+                }
+            }
             let list: Vec<Suggestion> = crate::emoji::suggest(&text)
                 .into_iter()
                 .map(|(emoji, name, completed)| Suggestion { emoji: emoji.into(), name: name.into(), completed: completed.into() })
@@ -327,7 +340,7 @@ struct PeerView {
 struct Gif {
     frames: Vec<(slint::Image, Duration)>,
     at: usize,
-    next: std::time::Instant,
+    next: Instant,
     path: std::path::PathBuf,
 }
 
@@ -381,6 +394,14 @@ struct View {
     mics: Vec<String>,
     /// the settings menu's microphone meter
     level_timer: slint::Timer,
+    /// is the window in front? (new messages chime and dot the taskbar button when it isn't)
+    focused: bool,
+    unread: bool,
+    /// who is typing, until when; the timer clears them out
+    typing: HashMap<String, Instant>,
+    typing_timer: slint::Timer,
+    /// when we last told the room we're typing
+    typed_at: Option<Instant>,
 }
 
 impl View {
@@ -413,6 +434,11 @@ impl View {
             save_timer: slint::Timer::default(),
             mics: Vec::new(),
             level_timer: slint::Timer::default(),
+            focused: true,
+            unread: false,
+            typing: HashMap::new(),
+            typing_timer: slint::Timer::default(),
+            typed_at: None,
         };
         ui.set_members(ModelRc::from(view.members.clone()));
         ui.set_tiles(ModelRc::from(view.tiles.clone()));
@@ -493,6 +519,10 @@ impl View {
                 self.refresh();
             }
             Event::Chat { msg, mine } => self.add_chat(msg, mine),
+            Event::Typing { name } => {
+                self.typing.insert(name, Instant::now() + Duration::from_secs(5));
+                self.show_typing();
+            }
             Event::File { id, state } => self.file_state(id, state),
             Event::Preview { id, path } => {
                 // read the frames off this thread, then play them
@@ -621,6 +651,8 @@ impl View {
                 self.source_question = None;
                 self.voice = VoiceState::default();
                 self.speaking = false;
+                self.typing.clear();
+                self.show_typing();
                 ui.set_in_room(false);
                 if reason != "left" {
                     ui.set_join_error(upper_first(&reason).into());
@@ -786,7 +818,51 @@ impl View {
         }
         let me = mine || msg.name == self.my_name;
         let own_file = mine && msg.file.is_some();
+        if !me {
+            if self.typing.remove(&msg.name).is_some() {
+                self.show_typing();
+            }
+            // new (not history from before we came), and we're looking elsewhere
+            if !self.focused && msg.ts > now_ms() - 60_000 {
+                if self.settings.message_sound {
+                    crate::attention::chime();
+                }
+                if !self.unread {
+                    self.unread = true;
+                    if let Some(ui) = self.ui.upgrade() {
+                        crate::attention::set_unread_dot(ui.window(), true);
+                    }
+                }
+            }
+        }
         self.insert_chat(ChatEntry { ts: msg.ts, name: msg.name, text: msg.text, me, sys: false, id: msg.id, file: msg.file, own_file });
+    }
+
+    /// The window came to the front or went behind others.
+    fn window_focused(&mut self, focused: bool) {
+        self.focused = focused;
+        if focused && self.unread {
+            self.unread = false;
+            if let Some(ui) = self.ui.upgrade() {
+                crate::attention::set_unread_dot(ui.window(), false);
+            }
+        }
+    }
+
+    /// "Dani is typing", cleared 5 seconds after they last said so.
+    fn show_typing(&mut self) {
+        let now = Instant::now();
+        self.typing.retain(|_, until| *until > now);
+        let mut names: Vec<&str> = self.typing.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_typing(typing_text(&names).into());
+        }
+        if self.typing.is_empty() {
+            self.typing_timer.stop();
+        } else if !self.typing_timer.running() {
+            self.typing_timer.start(slint::TimerMode::Repeated, Duration::from_secs(1), || with_view(|v| v.show_typing()));
+        }
     }
 
     /// Keep the log sorted by time (history arrives out of order) and the grouping right.
@@ -894,6 +970,7 @@ fn window_events(ui: &MainWindow, view: &Rc<RefCell<View>>) {
     ui.window().on_winit_window_event(move |_window, event| {
         let Some(ui) = weak.upgrade() else { return EventResult::Propagate };
         match event {
+            WindowEvent::Focused(focused) => view.borrow_mut().window_focused(*focused),
             WindowEvent::HoveredFile(_) => ui.set_dropping(ui.get_in_room()),
             WindowEvent::HoveredFileCancelled => ui.set_dropping(false),
             WindowEvent::DroppedFile(path) => {
@@ -908,6 +985,17 @@ fn window_events(ui: &MainWindow, view: &Rc<RefCell<View>>) {
         }
         EventResult::Propagate
     });
+}
+
+/// Who is typing, for the line over the message box (the dots are drawn after it).
+fn typing_text(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [a] => format!("{a} is typing"),
+        [a, b] => format!("{a} and {b} are typing"),
+        [a, b, c] => format!("{a}, {b} and {c} are typing"),
+        _ => "Several people are typing".into(),
+    }
 }
 
 /// Someone's voice volume: dB, from -40 to +20 (ears hear in dB: +10 dB sounds twice as loud);
@@ -1009,6 +1097,7 @@ impl View {
         let choices = crate::themes::accent_choices(&self.settings.theme);
         ui.set_accent_index(choices.iter().position(|a| *a == self.settings.accent).unwrap_or(0) as i32);
         ui.set_mic_index(index as i32);
+        ui.set_message_sound(self.settings.message_sound);
         ui.set_noise_suppression(m.noise_suppression);
         ui.set_auto_gain(m.auto_gain);
         ui.set_mic_volume(m.mic_volume as i32);
@@ -1019,6 +1108,14 @@ impl View {
     /// One choice in the settings menu: saved, and the room told (a microphone in use switches
     /// at once).
     fn change_setting(&mut self, key: &str, value: i32) {
+        if key == "message-sound" {
+            self.settings.message_sound = value != 0;
+            self.settings.save();
+            if let Some(ui) = self.ui.upgrade() {
+                ui.set_message_sound(self.settings.message_sound);
+            }
+            return;
+        }
         if key == "theme" || key == "accent" {
             let i = value.max(0) as usize;
             if key == "theme" {
@@ -1242,6 +1339,8 @@ struct Settings {
     voice_volumes: HashMap<String, i32>,
     /// the settings menu: microphone and stream
     media: MediaSettings,
+    /// chime for new messages while the window is behind others
+    message_sound: bool,
 }
 
 impl Settings {
@@ -1299,6 +1398,7 @@ impl Settings {
                     .map(|m| m.iter().filter_map(|(name, v)| Some((name.clone(), db_from_percent(v.as_i64()?)))).filter(|(_, db)| *db != 0).collect())
                     .unwrap_or_default(),
             },
+            message_sound: saved["messageSound"].as_bool().unwrap_or(true),
             media: {
                 let d = MediaSettings::default();
                 let m = &saved["media"];
@@ -1326,6 +1426,7 @@ impl Settings {
             "lastRoom": self.last_link,
             "volumes": volumes,
             "voiceDb": self.voice_volumes,
+            "messageSound": self.message_sound,
             "media": {
                 "mic": self.media.mic,
                 "noiseSuppression": self.media.noise_suppression,
@@ -1342,6 +1443,15 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn who_is_typing() {
+        assert_eq!(typing_text(&[]), "");
+        assert_eq!(typing_text(&["Dani"]), "Dani is typing");
+        assert_eq!(typing_text(&["Dani", "Lucas"]), "Dani and Lucas are typing");
+        assert_eq!(typing_text(&["Ana", "Dani", "Lucas"]), "Ana, Dani and Lucas are typing");
+        assert_eq!(typing_text(&["Ana", "Bia", "Dani", "Lucas"]), "Several people are typing");
+    }
 
     #[test]
     fn voice_volume_percent_to_factor() {

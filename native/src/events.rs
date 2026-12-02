@@ -108,6 +108,8 @@ pub enum Event {
     Joined { label: String, name: String },
     Peer { id: String, name: String, change: PeerChange },
     Chat { msg: ChatMsg, mine: bool },
+    /// someone is typing a message (sent every few seconds while they type)
+    Typing { name: String },
     /// a download of a shared file (`id`: its chat message) moved on
     File { id: String, state: FileState },
     /// someone's voice state changed (`id`: their key, or `ME`)
@@ -152,6 +154,8 @@ pub trait Frontend: Send + Sync + 'static {
 #[derive(Debug)]
 pub enum Command {
     Chat(String),
+    /// we're typing a message (the window sends this at most every few seconds)
+    Typing,
     /// share a file with the room (it's offered in the chat)
     SendFile(std::path::PathBuf),
     /// download the file in this chat message / stop downloading it
@@ -298,6 +302,7 @@ impl Frontend for Terminal {
                 None if !mine => println!("[chat] {} {}: {}", hhmm(msg.ts), msg.name, msg.text),
                 None => {}
             },
+            Event::Typing { name } => println!("[chat] {name} is typing"),
             Event::VoiceState { id, name, state } => {
                 let who = if id == ME { "you".to_string() } else { name };
                 let how = match (state.on, state.deaf, state.muted) {

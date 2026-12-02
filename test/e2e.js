@@ -417,6 +417,23 @@ frames[0].save('${dir}/dance.gif', save_all=True, append_images=frames[1:], dura
       && taken.value === 'olha 😍 ' && taken.closed && escaped.value === 'olha 😍 :fir' && escaped.closed, JSON.stringify({ sug, taken, escaped }));
     check('emoji: the picker puts 🔥 at the cursor and closes', emo.open && emo.value === 'oi🔥 tudo bem' && emo.closed && emo.count === 48, JSON.stringify(emo));
 
+    // Typing: Suélen sees "Lucas is typing…" (Lucas's tab is in front, hers isn't); his message
+    // clears it, and since she's looking elsewhere it counts as unread with a dot on the icon
+    {
+      await b.evaluate(() => { typers.clear(); drawTyping(); });
+      await a.evaluate(() => { typedAt = 0; });
+      await a.type('#chatInput', 'já vai');
+      const shown = await until(() => b.evaluate(() => !$('typing').hidden && $('typing').textContent));
+      await a.$eval('#chatForm', (f) => f.requestSubmit());
+      const gone = await until(() => b.evaluate(() => $('typing').hidden));
+      const unreadB = await until(() => b.evaluate(() => unread > 0 && { unread, title: document.title, dotted: icons.every(([l, h]) => l.href !== h) }));
+      check('typing: "Lucas is typing..." shows, and goes when his message arrives', shown === 'Lucas is typing...' && gone, JSON.stringify({ shown, gone }));
+      check('typing: names for 1, 2, 3 and more people', JSON.stringify(await a.evaluate(() => [typingText(['A']), typingText(['A', 'B']), typingText(['A', 'B', 'C']), typingText(['A', 'B', 'C', 'D'])]))
+        === JSON.stringify(['A is typing', 'A and B are typing', 'A, B and C are typing', 'Several people are typing']));
+      check('unread: a message while looking elsewhere counts in the title and dots the icon', unreadB && unreadB.title === `(${unreadB.unread}) hotaru` && unreadB.dotted, JSON.stringify(unreadB));
+      await b.evaluate(() => { unread = 0; document.title = 'hotaru'; setUnreadDot(false); });
+    }
+
     // Themes: the menu behind the sliders button picks a theme and an accent, both remembered
     const theme = await a.evaluate(() => {
       document.querySelector('#status .theme-btn').click();

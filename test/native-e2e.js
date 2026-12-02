@@ -169,6 +169,11 @@ function startNative(link, name) {
     check('native: receives a live message (UTF-8 intact)', await until(() => native.has(/^\[chat\] \d\d:\d\d Lucas: oi nativo, tudo bem\? ✓$/)), native.lines.join('\n'));
     native.say('oi browser, aqui é o Rust');
     check('browser: receives the native message', !!(await until(async () => (await msgs(a)).includes('Nativo: oi browser, aqui é o Rust'))), JSON.stringify(await msgs(a)));
+    // typing, both ways
+    await a.evaluate(() => { typedAt = 0; $('chatInput').value = 'x'; $('chatInput').dispatchEvent(new Event('input')); $('chatInput').value = ''; });
+    check('native: hears that Lucas is typing', await until(() => native.has(/^\[chat\] Lucas is typing$/)), native.lines.join('\n'));
+    native.say('/typing');
+    check('browser: "Nativo is typing..."', (await until(() => a.evaluate(() => !$('typing').hidden && $('typing').textContent))) === 'Nativo is typing...');
 
     // 4. Suélen joins after the native client: she starts the connection, native answers
     const b = await open(link, 'Suélen');

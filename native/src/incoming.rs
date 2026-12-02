@@ -88,7 +88,7 @@ pub fn show_video(pipeline: &gst::Pipeline, pad: &gst::Pad, on_frame: impl Fn(Fr
 /// The speakers: on Linux through PulseAudio (pipewire-pulse), the dependable way from GStreamer
 /// to PipeWire today, as an app called "Hotaru"; elsewhere the system's default (WASAPI on
 /// Windows). Checked before use: no sound server means no sound, not a broken connection.
-fn audio_output() -> Result<gst::Element> {
+pub fn audio_output() -> Result<gst::Element> {
     for name in ["pulsesink", "autoaudiosink"] {
         let Ok(sink) = gst::ElementFactory::make(name).build() else { continue };
         if name == "pulsesink" {

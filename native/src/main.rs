@@ -12,6 +12,7 @@
 // Packaged Windows builds open no console window (see attach_to_terminal)
 #![cfg_attr(all(target_os = "windows", feature = "packaged"), windows_subsystem = "windows")]
 
+mod attention;
 mod audio;
 mod crypto;
 mod emoji;

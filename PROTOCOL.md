@@ -76,6 +76,7 @@ Text frames, JSON: `{"type":"chat","id":"<uuid>","ts":<ms epoch>,"name":"Lucas",
 - `text` ≤ 2000 chars, `name` ≤ 32, `id` ≤ 64. Render as plain text, and only linkify `http(s)://` URLs.
 - On channel open, each side sends its whole history (last 200 messages) as normal `chat` frames. Receivers drop ids they've already seen and keep the log sorted by `ts`.
 - `{"type":"sync"}` asks the other side to send its history again. The native app sends it once its side of the channel is open: GStreamer's webrtcbin sometimes drops the first messages on a channel it's still setting up.
+- `{"type":"typing"}`: the sender is typing a message. Sent at most every 3 seconds while the message box isn't empty; the other side shows it for 5 seconds after the last one, or until a message from that person arrives.
 - No server storage: history lives only in the clients that are in the room.
 - Receivers add `stereo=1;sprop-stereo=1;maxaveragebitrate=256000` to Opus `fmtp` lines of incoming SDP.
 

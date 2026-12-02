@@ -328,6 +328,7 @@ pub async fn join(args: impl Iterator<Item = String>) -> Result<()> {
                 "/stop" => Command::Stop,
                 "" => continue,
                 "/voice" => Command::JoinVoice,
+                "/typing" => Command::Typing, // (for tests: the window sends it while you type)
                 "/leavevoice" => Command::LeaveVoice,
                 "/mute" => Command::Mute(true),
                 "/unmute" => Command::Mute(false),
@@ -405,6 +406,7 @@ pub async fn run(opts: Options, ui: Arc<dyn Frontend>, mut commands: mpsc::Unbou
         while let Some(command) = commands.recv().await {
             match command {
                 Command::Chat(text) => send_chat(&worker, &text),
+                Command::Typing => broadcast(&worker, &json!({ "type": "typing" }).to_string()),
                 Command::SendFile(path) => send_file(&worker, &path),
                 Command::GetFile(id) => get_file(&worker, &id, false),
                 Command::CancelFile(id) => cancel_file(&worker, &id),
@@ -1273,9 +1275,10 @@ fn create_peer(app: &Arc<App>, id: &str, initiator: bool) -> Result<Arc<Peer>> {
         // their voice (PROTOCOL.md: Voice): played (and metered), never a tile or the screen's sound
         let stream = incoming_stream(&peer.webrtc, pad).unwrap_or_default();
         if kind == "audio" && stream.starts_with("hotaru-voice-") {
-            let deaf = app.voice_state.lock().unwrap().deaf;
+            // heard only once we're in voice (and not deafened); who's speaking shows either way
+            let silent = { let v = app.voice_state.lock().unwrap(); v.deaf || !v.on };
             let voice_gain = *peer.voice_gain.lock().unwrap();
-            match crate::incoming::play_voice(&pipeline, pad, app.ui.wants_media(), deaf, voice_gain) {
+            match crate::incoming::play_voice(&pipeline, pad, app.ui.wants_media(), silent, voice_gain) {
                 Ok((branch, volume)) => {
                     *peer.voice_in.lock().unwrap() = Some(volume);
                     if let Some(old) = peer.branches.lock().unwrap().insert("voice".into(), branch) {
@@ -1967,6 +1970,12 @@ fn setup_chat_channel(app: &Arc<App>, peer: &Arc<Peer>, dc: WebRTCDataChannel) {
             sync_history(dc);
             return;
         }
+        if frame["type"] == "typing" {
+            if let Some(peer) = weak_voice_peer.upgrade() {
+                app.ui.event(Event::Typing { name: peer.name() });
+            }
+            return;
+        }
         if frame["type"] == "voice" {
             let Some(peer) = weak_voice_peer.upgrade() else { return };
             let state = VoiceState {
@@ -2025,11 +2034,16 @@ fn post_chat(app: &Arc<App>, m: ChatMsg) {
     app.chat.lock().unwrap().add(m.clone());
     let frame = chat_json(&m);
     app.ui.event(Event::Chat { msg: m, mine: true });
-    // old connections too: chat goes directly to them, no server needed
+    broadcast(app, &frame);
+}
+
+/// A frame on everyone's chat channel; old connections too: chat goes directly to them, no
+/// server needed.
+fn broadcast(app: &Arc<App>, frame: &str) {
     for peer in app.all_peers() {
         if let Some(dc) = peer.dc.lock().unwrap().as_ref() {
             if dc.property::<gst_webrtc::WebRTCDataChannelState>("ready-state") == gst_webrtc::WebRTCDataChannelState::Open {
-                dc.send_string(Some(&frame));
+                dc.send_string(Some(frame));
             }
         }
     }
@@ -2159,7 +2173,7 @@ fn set_voice(app: &Arc<App>, change: impl FnOnce(&mut VoiceState)) {
     }
     for peer in app.all_peers() {
         if let Some(volume) = peer.voice_in.lock().unwrap().as_ref() {
-            volume.set_property("mute", state.deaf);
+            volume.set_property("mute", state.deaf || !state.on); // in voice to hear it
         }
     }
     let frame = voice_json(&state);

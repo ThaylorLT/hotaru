@@ -127,12 +127,13 @@
   .member.peer:hover { background: var(--panel2); }
   .member .gain { font-size: 10px; color: var(--dim); }
   #volPop { position: fixed; z-index: 50; width: 210px; padding: 8px; background: var(--popup); border: 1px solid var(--line); border-radius: 3px; box-shadow: 0 4px 14px #0006; }
-  #volPop .vp-title { color: var(--dim); font-size: 11px; margin-bottom: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #volPop .vp-head { display: flex; align-items: center; gap: 4px; margin-bottom: 6px; }
+  #volPop .vp-title { flex: 1; color: var(--dim); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #volPop .vp-row { display: flex; gap: 4px; align-items: center; }
   #volPop .vp-row button { padding: 3px 0; width: 30px; }
-  #volPop #vpReset { width: 50px; }
-  #volPop #vpVal { flex: 1; text-align: center; font-weight: 600; font-size: 14px; display: flex; flex-direction: column; line-height: 1.15; }
-  #volPop #vpLouder { color: var(--dim); font-size: 10px; font-weight: 400; min-height: 11px; }
+  #volPop #vpReset { width: 50px; padding: 1px 0; font-size: 12px; }
+  #volPop #vpVal { flex: 1; text-align: center; font-weight: 600; font-size: 14px; }
+  #volPop #vpLouder { width: 50px; text-align: center; color: var(--dim); font-size: 12px; }
   #volPop #vpVal.changed { color: var(--accent); }
 
   #center { display: flex; flex-direction: column; min-height: 0; }
@@ -227,6 +228,13 @@
   #themePop .sw { width: 22px; height: 22px; padding: 0; border-radius: 50%; border: 1px solid var(--line); background: none; display: grid; place-items: center; }
   #themePop .sw::after { content: ''; width: 14px; height: 14px; border-radius: 50%; background: var(--c); }
   #themePop .sw.on { border: 2px solid var(--text); }
+  #themePop .tp-chat { margin-top: 10px; }
+  #themePop label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+  #typing { position: absolute; left: 6px; bottom: calc(100% + 2px); z-index: 39; padding: 1px 6px; background: var(--panel); border-radius: 3px; color: var(--dim); font-size: 11px; pointer-events: none; white-space: nowrap; }
+  #typing b { display: inline-block; animation: typingDot 1.2s infinite; opacity: .3; }
+  #typing b:nth-child(2) { animation-delay: .2s; }
+  #typing b:nth-child(3) { animation-delay: .4s; }
+  @keyframes typingDot { 0%, 34% { opacity: 1; transform: translateY(-1px); } 35%, 100% { opacity: .3; transform: none; } }
   /* Aero: soap bubbles in the sky behind the start screen */
   #bubbles { display: none; position: fixed; inset: 0; pointer-events: none; z-index: -1; }
   [data-theme="aero"] #bubbles { display: block; }
@@ -266,7 +274,7 @@
 </head>
 <body>
 <div id="bubbles"><i style="left:12%;top:22%;width:140px;height:140px;margin:-70px"></i><i style="left:20%;top:70%;width:76px;height:76px;margin:-38px"></i><i style="left:82%;top:18%;width:92px;height:92px;margin:-46px"></i><i style="left:88%;top:62%;width:180px;height:180px;margin:-90px"></i><i style="left:70%;top:86%;width:56px;height:56px;margin:-28px"></i><i style="left:35%;top:90%;width:40px;height:40px;margin:-20px"></i></div>
-<div id="themePop" hidden><div class="tp-title">Theme</div><div class="tp-themes"></div><div class="tp-title">Accent</div><div class="tp-accents"></div></div>
+<div id="themePop" hidden><div class="tp-title">Theme</div><div class="tp-themes"></div><div class="tp-title">Accent</div><div class="tp-accents"></div><div class="tp-title tp-chat">Chat</div><label><input type="checkbox" id="msgSound"> Message sound</label></div>
 <svg style="display:none" aria-hidden="true">
   <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></symbol>
   <symbol id="i-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></symbol>
@@ -321,8 +329,8 @@
     <div id="splitter" title="Drag to resize"></div>
     <section id="chat">
       <div id="messages"></div>
-      <div id="volPop" hidden><div class="vp-title"></div><div class="vp-row"><button id="vpDown">−</button><span id="vpVal"><small id="vpLouder"></small><span id="vpDb">0 dB</span></span><button id="vpUp">+</button><button id="vpReset">Reset</button></div></div>
-      <form id="chatForm"><button type="button" id="attach" class="icon-btn" title="Share files"></button><button type="button" id="emojiBtn" class="icon-btn" title="Emoji"></button><div id="emojiPop" hidden></div><div id="suggestPop" hidden></div><input id="chatInput" placeholder="Message" maxlength="2000" autocomplete="off"><input type="file" id="filePick" multiple hidden></form>
+      <div id="volPop" hidden><div class="vp-head"><div class="vp-title"></div><button id="vpReset">Reset</button></div><div class="vp-row"><button id="vpDown">−</button><span id="vpVal"><span id="vpDb">0 dB</span></span><button id="vpUp">+</button><small id="vpLouder"></small></div></div>
+      <form id="chatForm"><button type="button" id="attach" class="icon-btn" title="Share files"></button><button type="button" id="emojiBtn" class="icon-btn" title="Emoji"></button><div id="emojiPop" hidden></div><div id="suggestPop" hidden></div><div id="typing" hidden><span></span><b>.</b><b>.</b><b>.</b></div><input id="chatInput" placeholder="Message" maxlength="2000" autocomplete="off"><input type="file" id="filePick" multiple hidden></form>
     </section>
   </main>
   <footer id="status">
@@ -904,6 +912,7 @@ function setupChannel(peer, dc) {
     if (m.type === 'chat') addChat(m);
     else if (m.type === 'sync') syncHistory(); // they missed it (the native app asks once open)
     else if (m.type === 'voice') onVoiceState(peer, m);
+    else if (m.type === 'typing') onTyping(peer);
     else if (m.type === 'file-get') serveFile(peer, m.id, m.tid);
     else if (m.type === 'file-cancel') { const job = sending.get(m.tid); if (job) job.stop = true; }
     else if (m.type === 'file-error') failDownload(m.tid, String(m.reason || "they couldn't send it").slice(0, 200));
@@ -1184,7 +1193,7 @@ try {
 function applyVoiceVolume(peer) {
   const v = peer.voiceIn;
   if (!v) return;
-  const g = me.voice.deaf ? 0 : dbGain(voiceVolumes[peer.name] || 0);
+  const g = me.voice.deaf || !me.voice.on ? 0 : dbGain(voiceVolumes[peer.name] || 0); // heard once we're in voice
   if (audioCtx.state === 'running') {
     v.el.muted = true;
     v.gain.gain.value = g;
@@ -1420,7 +1429,15 @@ function addChat(m) {
   if (file) msg.file = file;
   seenIds.add(msg.id);
   insertMessage(msg);
-  if (document.hidden && !myIds.has(msg.id)) { unread++; document.title = `(${unread}) hotaru`; }
+  if (!myIds.has(msg.id)) {
+    if (typers.delete(msg.name)) drawTyping();
+    // new (not history from before we came), and we're looking elsewhere
+    if (away() && msg.ts > Date.now() - 60000) {
+      unread++; document.title = `(${unread}) hotaru`;
+      if (unread === 1) setUnreadDot(true);
+      chime();
+    }
+  }
   // a small GIF: fetched by itself, to play in the chat
   if (file && file.from !== cid && isGif(file.name) && file.size <= GIF_AUTO_BYTES) getFile(msg.id, true);
 }
@@ -1774,15 +1791,84 @@ document.addEventListener('drop', (e) => {
   shareFiles(e.dataTransfer.files);
 });
 
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) { unread = 0; document.title = 'hotaru'; }
+// ---- new messages while we look elsewhere: a chime, a count in the title, a dot on the icon ----
+const away = () => document.hidden || !document.hasFocus();
+function seen() {
+  if (away() || !unread) return;
+  unread = 0; document.title = 'hotaru'; setUnreadDot(false);
+}
+document.addEventListener('visibilitychange', seen);
+window.addEventListener('focus', seen);
+
+let messageSound = localStorage.getItem('hotaru-message-sound') !== 'off';
+$('msgSound').checked = messageSound;
+$('msgSound').onchange = () => {
+  messageSound = $('msgSound').checked;
+  localStorage.setItem('hotaru-message-sound', messageSound ? 'on' : 'off');
+};
+// two soft notes going up (the app plays the same ones)
+function chime() {
+  if (!messageSound || audioCtx.state !== 'running') return;
+  const t = audioCtx.currentTime + 0.02;
+  for (const [freq, at] of [[880, 0], [1320, 0.09]]) {
+    const osc = audioCtx.createOscillator(), gain = audioCtx.createGain();
+    osc.frequency.value = freq;
+    gain.gain.setValueAtTime(0, t + at);
+    gain.gain.linearRampToValueAtTime(0.18, t + at + 0.01);
+    gain.gain.setTargetAtTime(0, t + at + 0.01, 1 / 14);
+    osc.connect(gain).connect(audioCtx.destination);
+    osc.start(t + at); osc.stop(t + at + 0.5);
+  }
+}
+const icons = [...document.querySelectorAll('link[rel=icon]')].map((link) => [link, link.href]);
+function setUnreadDot(on) {
+  for (const [link, href] of icons) {
+    if (!on) { link.href = href; continue; }
+    const img = new Image();
+    img.onload = () => {
+      const s = img.width, c = Object.assign(document.createElement('canvas'), { width: s, height: s }), g = c.getContext('2d');
+      g.drawImage(img, 0, 0);
+      const r = s * 0.25;
+      g.beginPath(); g.arc(s - r - 0.5, s - r - 0.5, r, 0, 2 * Math.PI);
+      g.fillStyle = '#ffc928'; g.fill(); g.lineWidth = Math.max(1, s / 16); g.strokeStyle = '#3c2d00'; g.stroke();
+      if (unread) link.href = c.toDataURL();
+    };
+    img.src = href;
+  }
+}
+
+// ---- who is typing: they say so every few seconds while typing; shown for 5 ----
+const typers = new Map(); // name → until (ms)
+let typedAt = 0;
+$('chatInput').addEventListener('input', () => {
+  if (!$('chatInput').value.trim() || Date.now() - typedAt < 3000) return;
+  typedAt = Date.now();
+  for (const p of peers.values()) dcSend(p, { type: 'typing' });
 });
+function onTyping(peer) {
+  if (!peer.name) return;
+  typers.set(peer.name, Date.now() + 5000);
+  drawTyping();
+}
+function typingText(names) {
+  if (names.length > 3) return 'Several people are typing';
+  if (names.length === 1) return `${names[0]} is typing`;
+  return names.slice(0, -1).join(', ') + ` and ${names.at(-1)} are typing`;
+}
+function drawTyping() {
+  for (const [name, until] of typers) if (until <= Date.now()) typers.delete(name);
+  const names = [...typers.keys()].sort();
+  $('typing').hidden = !names.length;
+  if (names.length) $('typing').firstChild.textContent = typingText(names);
+}
+setInterval(() => { if (typers.size) drawTyping(); }, 1000);
 
 $('chatForm').onsubmit = (e) => {
   e.preventDefault();
   const text = shortcodes($('chatInput').value.trim());
   if (!text) return;
   $('chatInput').value = '';
+  typedAt = 0; // the next message says so again
   const m = { id: crypto.randomUUID(), ts: Date.now(), name: myName, text };
   myIds.add(m.id);
   addChat(m);

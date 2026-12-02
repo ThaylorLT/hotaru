@@ -591,11 +591,24 @@ component MemberRow inherits Rectangle {
             VerticalLayout {
                 padding: 8px;
                 spacing: 6px;
-                Text {
-                    text: "Voice volume: " + root.member.name;
-                    color: Theme.dim;
-                    font-size: 11px;
-                    overflow: elide;
+                // the title, with Reset over the percentage
+                HorizontalLayout {
+                    spacing: 4px;
+                    Text {
+                        text: "Voice volume: " + root.member.name;
+                        color: Theme.dim;
+                        font-size: 11px;
+                        overflow: elide;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    Btn {
+                        width: 50px;
+                        height: 22px;
+                        text: "Reset";
+                        enabled: root.member.voice-gain != 0;
+                        clicked => { root.voice-volume(0); }
+                    }
                 }
                 HorizontalLayout {
                     spacing: 4px;
@@ -605,23 +618,14 @@ component MemberRow inherits Rectangle {
                         // 2 dB a step; below -40 dB: muted
                         clicked => { root.voice-volume(root.member.voice-gain <= -40 ? -100 : root.member.voice-gain - 2); }
                     }
-                    VerticalLayout {
+                    Text {
                         horizontal-stretch: 1;
-                        alignment: center;
-                        // how much louder it sounds, over the dB
-                        Text {
-                            text: root.member.voice-louder;
-                            color: Theme.dim;
-                            font-size: 10px;
-                            horizontal-alignment: center;
-                        }
-                        Text {
-                            text: root.member.voice-db;
-                            color: root.member.voice-gain == 0 ? Theme.text : Theme.accent;
-                            font-size: 14px;
-                            font-weight: 600;
-                            horizontal-alignment: center;
-                        }
+                        text: root.member.voice-db;
+                        color: root.member.voice-gain == 0 ? Theme.text : Theme.accent;
+                        font-size: 14px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
                     }
                     Btn {
                         width: 30px;
@@ -629,11 +633,14 @@ component MemberRow inherits Rectangle {
                         enabled: root.member.voice-gain < 20;
                         clicked => { root.voice-volume(root.member.voice-gain <= -100 ? -40 : min(20, root.member.voice-gain + 2)); }
                     }
-                    Btn {
+                    // how much louder it sounds (+10 dB: twice as loud, +100%)
+                    Text {
                         width: 50px;
-                        text: "Reset";
-                        enabled: root.member.voice-gain != 0;
-                        clicked => { root.voice-volume(0); }
+                        text: root.member.voice-louder;
+                        color: Theme.dim;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
                     }
                 }
             }
@@ -808,7 +815,8 @@ component ChatRow inherits Rectangle {
     in property <Line> line;
     callback file-action(string);
     background: ta.has-hover ? Theme.panel : transparent;
-    ta := TouchArea { }
+    // the row's contents inside it: hovering the (selectable) text counts as hovering the row
+    ta := TouchArea {
     HorizontalLayout {
         padding-left: 10px;
         padding-right: 12px;
@@ -910,6 +918,7 @@ component ChatRow inherits Rectangle {
             text: line.text;
             read-only: true;
             single-line: false;
+            text-cursor-width: 0px; // read-only: no typing cursor where you click
             color: line.sys ? Theme.dim : Theme.text;
             selection-background-color: Theme.accent.with-alpha(0.4);
             selection-foreground-color: Theme.text;
@@ -919,6 +928,7 @@ component ChatRow inherits Rectangle {
             horizontal-stretch: 1;
             vertical-alignment: top;
         }
+    }
     }
 }
 
@@ -1122,6 +1132,9 @@ export component MainWindow inherits Window {
     in property <bool> mic-processing; // GStreamer can clean up the microphone (webrtcdsp)
     in property <bool> noise-suppression;
     in property <bool> auto-gain;
+    in property <bool> message-sound: true;
+    // "Dani is typing" (empty: nobody)
+    in property <string> typing;
     in property <int> mic-volume; // percent
     in property <bool> mic-live; // in voice: the meter shows the microphone
     in property <float> mic-level; // 0–1
@@ -1131,7 +1144,7 @@ export component MainWindow inherits Window {
     in property <int> theme-index; // Dark, Light, OLED, Night, Aero
     in property <[color]> accents; // the first: the theme's own
     in property <int> accent-index;
-    callback setting(string, int); // "theme", "accent", "mic", "noise-suppression", "auto-gain", "resolution", "fps"
+    callback setting(string, int); // "theme", "accent", "message-sound", "mic", "noise-suppression", "auto-gain", "resolution", "fps"
 
     // which app's sound goes with the share (when the picker couldn't tell)
     in property <bool> asking-audio;
@@ -1447,6 +1460,28 @@ export component MainWindow inherits Window {
                                 icon: @image-url("icons/smile.svg");
                                 clicked => { root.emoji-open = !root.emoji-open; }
                             }
+                            // who is typing: just above the message box, over the chat's last line
+                            if root.typing != "": Rectangle {
+                                x: 6px;
+                                y: -self.height - 2px;
+                                width: typing-row.preferred-width + 12px;
+                                height: 18px;
+                                background: Theme.panel;
+                                border-radius: 3px;
+                                typing-row := HorizontalLayout {
+                                    x: 6px;
+                                    Text { text: root.typing; color: Theme.dim; font-size: 11px; vertical-alignment: center; }
+                                    // three dots taking turns to light up
+                                    for i in 3: Text {
+                                        text: ".";
+                                        color: Theme.dim;
+                                        font-size: 11px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                        opacity: mod(animation-tick() / 1ms - i * 200, 1200) < 400 ? 1 : 0.3;
+                                    }
+                                }
+                            }
                             // the emoji picker: just above the message box (drawn over the chat)
                             if root.emoji-open: Rectangle {
                                 x: 4px;
@@ -1673,6 +1708,13 @@ export component MainWindow inherits Window {
                         selected: root.accent-index;
                         chosen(i) => { root.setting("accent", i); }
                     }
+                }
+                Rectangle { height: 8px; }
+                Text { text: "CHAT"; color: Theme.dim; font-size: 11px; font-weight: 600; letter-spacing: 0.5px; }
+                Check {
+                    text: "Message sound";
+                    checked: root.message-sound;
+                    toggled => { root.setting("message-sound", root.message-sound ? 0 : 1); }
                 }
                 Rectangle { height: 8px; }
                 Text { text: "MICROPHONE"; color: Theme.dim; font-size: 11px; font-weight: 600; letter-spacing: 0.5px; }
