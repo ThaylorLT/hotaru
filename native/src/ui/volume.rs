@@ -15,10 +15,51 @@ impl View {
         if db == 0 {
             self.settings.voice_volumes.remove(&name);
         } else {
-            self.settings.voice_volumes.insert(name, db);
+            self.settings.voice_volumes.insert(name.clone(), db);
         }
         self.settings.save();
-        self.command(Command::VoiceVolume { id: id.to_string(), gain: voice_gain(db) });
+        self.command(Command::VoiceVolume { id: id.to_string(), gain: self.heard_gain(&name) });
+        self.refresh();
+    }
+
+    /// How loud we play someone's voice: their volume, or nothing while muted for us.
+    pub(super) fn heard_gain(&self, name: &str) -> f64 {
+        if self.settings.voice_muted.contains(name) {
+            return 0.0;
+        }
+        voice_gain(self.settings.voice_volumes.get(name).copied().unwrap_or(0))
+    }
+
+    /// The person menu: mute their voice for us (remembered by name), or hide their screen (and
+    /// its sound) until we show it again or leave.
+    pub(super) fn person_toggle(&mut self, id: &str, what: &str) {
+        let Some(p) = self.peers.iter().find(|(p, _)| p == id).map(|(_, p)| p) else { return };
+        let (name, sharing, screen_audio) = (p.name.clone(), p.sharing, p.screen_audio);
+        match what {
+            "voice" => {
+                if !self.settings.voice_muted.remove(&name) {
+                    self.settings.voice_muted.insert(name.clone());
+                }
+                self.settings.save();
+                self.command(Command::VoiceVolume { id: id.to_string(), gain: self.heard_gain(&name) });
+            }
+            "screen" => {
+                if self.hidden.remove(&name) {
+                    // back: its tile (the next picture fills it) and its sound as you had it
+                    if sharing {
+                        self.ensure_tile(id, &name, false, "Connecting…");
+                        self.update_tile(id, |t| t.has_audio = screen_audio);
+                    }
+                    let (volume, muted) = self.settings.volumes.get(&name).copied().unwrap_or((1.0, false));
+                    self.command(Command::Volume { id: id.to_string(), volume, muted });
+                } else {
+                    self.hidden.insert(name.clone());
+                    self.remove_tile(id);
+                    self.command(Command::Volume { id: id.to_string(), volume: 0.0, muted: true });
+                }
+            }
+            _ => return,
+        }
         self.refresh();
     }
 }

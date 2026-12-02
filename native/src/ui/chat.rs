@@ -58,6 +58,12 @@ impl View {
     }
 
     /// Keep the log sorted by time (history arrives out of order) and the grouping right.
+    /// Every line again (someone's picture changed).
+    pub(super) fn redraw_chat(&mut self) {
+        let lines: Vec<Line> = (0..self.chat.len()).map(|j| self.line(j)).collect();
+        self.lines.set_vec(lines);
+    }
+
     pub(super) fn insert_chat(&mut self, entry: ChatEntry) {
         let Some(ui) = self.ui.upgrade() else { return };
         let at_bottom = ui.invoke_chat_at_bottom();
@@ -109,6 +115,7 @@ impl View {
             me: e.me,
             sys: e.sys,
             cont,
+            avatar: self.avatar(&e.name, e.me),
             id: e.id.clone().into(),
             ..Default::default()
         };

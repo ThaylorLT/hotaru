@@ -6,6 +6,14 @@ export struct Suggestion {
     completed: string, // the message with this emoji in place of ":fi"
 }
 
+// someone's profile picture, or the first letter of their name on a color of its own
+export struct Avatar {
+    picture: image,
+    has-picture: bool,
+    initial: string,
+    tint: color,
+}
+
 export struct Member {
     name: string,
     me: bool,
@@ -19,6 +27,10 @@ export struct Member {
     // their key, and how much louder or quieter we play their voice: dB (0 = as it comes,
     // -100 = muted), and that written out ("+10 dB") and as loudness ("+100%")
     id: string,
+    avatar: Avatar,
+    // the person menu: their voice muted for us, their screen hidden from us
+    voice-off: bool,
+    hidden: bool,
     voice-gain: int,
     voice-db: string,
     voice-louder: string,
@@ -58,6 +70,7 @@ export struct Line {
     me: bool,
     sys: bool,
     cont: bool, // same person, a few minutes later: no time or name, text lines up
+    avatar: Avatar,
     // a shared file (then `text` isn't shown): its message id, name and size, how its download
     // is going ("" = not started), and the button ("Download", "Cancel", "Show", "" = none)
     id: string,

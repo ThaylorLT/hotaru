@@ -30,7 +30,11 @@ or one at a time, with a chat on the side.
 - **Pictures and emoji in chat.** Shared pictures show a preview right away, GIFs play in the
   chat, and there's an emoji picker next to the message box.
 - **Themes.** Dark, Light, OLED black, Night, and a glossy Frutiger Aero one, each with an accent
-  color to pick, in the app's settings and behind the sliders button on the website.
+  color to pick (or any color you like), in the app's settings and behind the sliders button on
+  the website.
+- **Profile pictures.** Pick one in the settings: everyone sees it next to your name.
+- **Per person.** Click someone's name to mute their voice for you, hide their screen, or set
+  how loud they are.
 - **Files.** Drop a file in the chat (📎) and anyone in the room can download it, straight from
   your computer to theirs, end-to-end encrypted. Nothing is uploaded anywhere, so you have to stay
   in the room while they download.

@@ -46,7 +46,7 @@ async function openPage(browser, url, name, roomName) {
 }
 
 const click = async (p, sel) => { await p.bringToFront(); await p.$eval(sel, (e) => e.click()); };
-const members = (p) => p.$$eval('.member:not(.self)', (els) => els.map((e) => `${e.textContent}:${e.className}`));
+const members = (p) => p.$$eval('.member:not(.self)', (els) => els.map((e) => `${e.querySelector('.name').textContent}${e.querySelector('.tag').textContent}:${e.className}`));
 const tiles = (p) => p.$$eval('.tile', (els) => els.map((t) => {
   const v = t.querySelector('video');
   return { label: t.querySelector('.label').textContent, w: v.videoWidth, audio: v.srcObject?.getAudioTracks().length || 0, local: t.dataset.peer === 'me' };
@@ -97,6 +97,26 @@ const tiles = (p) => p.$$eval('.tile', (els) => els.map((t) => {
     check('player: custom controls (mute, volume, fullscreen), no native bar', ui.slider && ui.fsBtn && !ui.nativeControls, JSON.stringify(ui));
     check('player: mute button toggles audio', ui.toggled);
     check('player: frame uses the real aspect ratio', Math.abs(Number(ui.ar) - 640 / 360) < 0.01, ui.ar);
+    // the person menu: hide Lucas's screen (no tile, no sound, paused), then show it again
+    const hide = await b.evaluate(async () => {
+      [...document.querySelectorAll('#members .member.peer')].find((r) => r.textContent.includes('Lucas')).click();
+      const tile = () => document.querySelector('.tile:not([data-peer="me"])');
+      const allTab = () => $('tabs').firstChild.textContent;
+      const before = allTab();
+      $('vpHide').click();
+      const hidden = { shown: getComputedStyle(tile()).display !== 'none', tab: allTab(), paused: tile().querySelector('video').paused,
+        sound: tile().querySelector('video').srcObject.getAudioTracks().some((t) => t.enabled),
+        icon: document.querySelector('#members .member.peer .ic.off use')?.getAttribute('href'), note: $('empty').textContent };
+      $('vpHide').click();
+      await new Promise((r) => setTimeout(r, 300));
+      const back = { shown: getComputedStyle(tile()).display !== 'none', tab: allTab(), playing: !tile().querySelector('video').paused,
+        sound: tile().querySelector('video').srcObject.getAudioTracks().some((t) => t.enabled) };
+      document.body.click();
+      return { before, hidden, back };
+    });
+    check('person menu: hide their screen: no tile, no sound, the screen icon in red', !hide.hidden.shown && hide.hidden.tab === 'All (0)' && hide.hidden.paused
+      && !hide.hidden.sound && hide.hidden.icon === '#i-screen' && hide.hidden.note === "Lucas's screen is hidden. Click their name to show it.", JSON.stringify(hide));
+    check('person menu: show it again: tile, picture and sound back', hide.back.shown && hide.back.tab === hide.before && hide.back.playing && hide.back.sound, JSON.stringify(hide));
     check('peers connected (green)', (await members(b)).some((m) => m.includes('connected')));
 
     // 4. Both share at the same time (offer collision / perfect negotiation through the encrypted queue)
@@ -359,6 +379,16 @@ frames[0].save('${dir}/dance.gif', save_all=True, append_images=frames[1:], dura
       check('voice volume: up from muted is -40 dB', (await shown()).db === '-40 dB');
       await click(b, '#vpReset');
       check('voice volume: reset is 0 dB and forgets it', await b.evaluate(() => $('vpDb').textContent === '0 dB' && !('Lucas' in JSON.parse(localStorage.getItem('hotaru-voice-db'))) && heardGain([...peers.values()][0]) === 1));
+      // mute their voice for us: silent, remembered by name, and back
+      const muteFor = await b.evaluate(() => {
+        $('vpMute').click();
+        const on = { heard: heardGain([...peers.values()][0]), saved: JSON.parse(localStorage.getItem('hotaru-voice-muted')),
+          icon: [...document.querySelectorAll('#members .member.peer .ic.off use')].map((u) => u.getAttribute('href')) };
+        $('vpMute').click();
+        return { on, off: { heard: heardGain([...peers.values()][0]), saved: JSON.parse(localStorage.getItem('hotaru-voice-muted')) } };
+      });
+      check('person menu: mute their voice for us, remembered, and unmute', muteFor.on.heard === 0 && muteFor.on.saved[0] === 'Lucas' && muteFor.on.icon.includes('#i-speaker-off')
+        && muteFor.off.heard === 1 && muteFor.off.saved.length === 0, JSON.stringify(muteFor));
       // an older version's save (percent of the signal) carries over: +100% was +6 dB
       const migrated = await b.evaluate(() => {
         const out = {};
@@ -417,6 +447,33 @@ frames[0].save('${dir}/dance.gif', save_all=True, append_images=frames[1:], dura
       && taken.value === 'olha 😍 ' && taken.closed && escaped.value === 'olha 😍 :fir' && escaped.closed, JSON.stringify({ sug, taken, escaped }));
     check('emoji: the picker puts 🔥 at the cursor and closes', emo.open && emo.value === 'oi🔥 tudo bem' && emo.closed && emo.count === 48, JSON.stringify(emo));
 
+    // Profile pictures: Suélen picks one; Lucas sees it next to her name (list and chat), and
+    // the letter on a color again once she takes it away
+    {
+      const made = await b.evaluate(async () => {
+        const c = Object.assign(document.createElement('canvas'), { width: 300, height: 200 });
+        const g = c.getContext('2d'); g.fillStyle = '#c33'; g.fillRect(0, 0, 300, 200); g.fillStyle = '#33c'; g.fillRect(100, 50, 100, 100);
+        const blob = await new Promise((r) => c.toBlob(r));
+        const data = await avatarFrom(blob);
+        setMyAvatar(data);
+        const img = new Image(); img.src = data; await img.decode();
+        return { size: [img.width, img.height], chars: data.length, saved: localStorage.getItem('hotaru-avatar') === data, mine: !!$('myAvatar').style.backgroundImage };
+      });
+      const seen = await until(() => a.evaluate(() => {
+        const row = [...document.querySelectorAll('#members .member.peer')].find((r) => r.textContent.includes('Suélen'));
+        const face = row?.querySelector('.avatar');
+        return face?.style.backgroundImage.startsWith('url("data:image/jpeg') && { chat: [...document.querySelectorAll('.msg .avatar[data-name="Suélen"]')].every((f) => f.style.backgroundImage.startsWith('url(')) };
+      }));
+      await b.evaluate(() => setMyAvatar(''));
+      const gone = await until(() => a.evaluate(() => {
+        const face = [...document.querySelectorAll('#members .member.peer')].find((r) => r.textContent.includes('Suélen'))?.querySelector('.avatar');
+        return face && !face.style.backgroundImage && { letter: face.textContent.replace('\u200b', ''), color: face.style.backgroundColor };
+      }));
+      check('avatar: a picked picture becomes a 96 px square JPEG, saved', made.size[0] === 96 && made.size[1] === 96 && made.chars < 40000 && made.saved && made.mine, JSON.stringify(made));
+      check('avatar: Lucas sees it in the list and the chat', !!seen, JSON.stringify(seen));
+      check('avatar: taken away: her letter on her color', gone && gone.letter === 'S' && gone.color === 'rgb(79, 166, 91)', JSON.stringify(gone));
+    }
+
     // Typing: Suélen sees "Lucas is typing…" (Lucas's tab is in front, hers isn't); his message
     // clears it, and since she's looking elsewhere it counts as unread with a dot on the icon
     {
@@ -454,8 +511,22 @@ frames[0].save('${dir}/dance.gif', save_all=True, append_images=frames[1:], dura
     });
     check('themes: Aero and a purple accent, remembered, glossy', theme.open && theme.theme === 'aero' && theme.saved === 'aero' && theme.accent === '#a07cf2'
       && theme.accentVar === '#a07cf2' && theme.onAccent === '#ffffff' && theme.sky && theme.glossy, JSON.stringify(theme));
-    const swatches = await a.evaluate(() => { fillThemePop(); return [...$('themePop').querySelectorAll('.sw')].map((b) => b.dataset.accent); });
+    const swatches = await a.evaluate(() => { fillThemePop(); return [...$('themePop').querySelectorAll('.sw:not(.custom)')].map((b) => b.dataset.accent); });
     check('themes: no swatch that looks like Dark\'s own yellow', !swatches.includes('#f2b631') && swatches[0] === '' && swatches.length === 8, JSON.stringify(swatches));
+    // the last swatch: any color, from the system's color picker
+    const custom = await a.evaluate(() => {
+      fillThemePop();
+      const input = $('themePop').querySelector('.sw.custom input');
+      input.value = '#3355aa';
+      input.dispatchEvent(new Event('input'));
+      input.dispatchEvent(new Event('change'));
+      const out = { saved: localStorage.getItem('hotaru-accent'), accentVar: getComputedStyle(document.documentElement).getPropertyValue('--accent').trim(),
+        on: $('themePop').querySelector('.sw.custom').classList.contains('on') };
+      $('themePop').querySelector('[data-accent=""]').click();
+      out.reset = localStorage.getItem('hotaru-accent');
+      return out;
+    });
+    check('themes: any color from the picker, remembered', custom.saved === '#3355aa' && custom.accentVar === '#3355aa' && custom.on && custom.reset === null, JSON.stringify(custom));
     check('themes: back to Dark with its own accent, flat again; the menu closes', theme.back.theme === 'dark' && theme.back.accent === null && theme.back.flat && theme.closed, JSON.stringify(theme));
 
     // 8. Tampered ciphertext is rejected

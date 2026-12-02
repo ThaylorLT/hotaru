@@ -9,12 +9,12 @@ import { MemberRow, VoiceToggle } from "members.slint";
 import { TileView, TabButton, SourceRow } from "stage.slint";
 import { Theme } from "theme.slint";
 import { TitleBar } from "titlebar.slint";
-import { Suggestion, Member, Tile, Tab, ShareSource, Line } from "types.slint";
-import { RowIcon, Btn, Segments, Check, Swatches, PickRow, IconBtn, Field } from "widgets.slint";
+import { Suggestion, Member, Tile, Tab, ShareSource, Line, Avatar } from "types.slint";
+import { RowIcon, Btn, Segments, Check, Swatches, PickRow, IconBtn, Field, ColorPicker, AvatarView } from "widgets.slint";
 
 // for src/ui
 export { Theme } from "theme.slint";
-export { Suggestion, Member, Tile, Tab, ShareSource, Line } from "types.slint";
+export { Suggestion, Member, Tile, Tab, ShareSource, Line, Avatar } from "types.slint";
 
 export component MainWindow inherits Window {
     title: in-room ? "hotaru — " + room-label : "hotaru";
@@ -77,6 +77,9 @@ export component MainWindow inherits Window {
     in property <bool> voice-deaf;
     callback join-voice();
     callback voice-volume(string, int);
+    callback person-toggle(string, string); // their id, "voice" or "screen"
+    // on the empty stage when only hidden screens are shared ("Bia's screen is hidden…")
+    in property <string> hidden-note;
     // files: Ctrl+V (true: there were files or a picture, shared), and files being dragged over us
     callback paste-files() -> bool;
     in property <bool> dropping;
@@ -100,6 +103,17 @@ export component MainWindow inherits Window {
     in property <bool> noise-suppression;
     in property <bool> auto-gain;
     in property <bool> message-sound: true;
+    // our profile picture (the settings' Profile): pick one, or take it away
+    in property <Avatar> my-avatar;
+    callback choose-avatar();
+    callback remove-avatar();
+    // the accent's last swatch: any color, picked in the color picker (h 0-360, s and v 0-1)
+    in property <color> accent-custom;
+    in-out property <bool> accent-picker;
+    in-out property <float> picker-h;
+    in-out property <float> picker-s;
+    in-out property <float> picker-v;
+    callback accent-picked(float, float, float, bool); // done: the mouse let go
     // "Dani is typing" (empty: nobody)
     in property <string> typing;
     in property <int> mic-volume; // percent
@@ -152,11 +166,18 @@ export component MainWindow inherits Window {
         Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light;
     }
 
-    // a newer release (update.rs): shown on the start screen
-    in-out property <string> update-version;
+    // a newer release (update.rs): shown on the start screen (until "Later") and in the settings
+    in property <string> update-version;
     in property <string> update-status;
     in property <bool> update-busy;
+    property <bool> update-dismissed;
     callback update-now();
+    // the settings menu's Version: this copy's version, whether it updates itself (copies from a
+    // release do), and "Check for updates" with what it found ("Checking…", "You're up to date.")
+    in property <string> app-version;
+    in property <bool> can-update;
+    in property <string> update-check;
+    callback check-updates();
 
     // Windows: no system frame; our own title bar (like Discord's) and resize edges
     in property <bool> custom-frame;
@@ -181,11 +202,11 @@ export component MainWindow inherits Window {
         error: root.join-error;
         busy: root.joining;
         is-link: root.room-is-link;
-        update-version: root.update-version;
+        update-version: root.update-dismissed ? "" : root.update-version;
         update-status: root.update-status;
         update-busy: root.update-busy;
         update-now => { root.update-now(); }
-        update-later => { root.update-version = ""; }
+        update-later => { root.update-dismissed = true; }
         room-edited(text) => { root.room-edited(text); }
         join => { root.join(root.name-input, root.room-input); }
         open-settings => { root.open-settings(); }
@@ -282,6 +303,7 @@ export component MainWindow inherits Window {
                                 for m in root.members: MemberRow {
                                     member: m;
                                     voice-volume(percent) => { root.voice-volume(m.id, percent); }
+                                    toggle(what) => { root.person-toggle(m.id, what); }
                                 }
                             }
                         }
@@ -369,7 +391,7 @@ export component MainWindow inherits Window {
                         property <length> cell-w: (self.width - gap * (cols + 1)) / cols;
                         property <length> cell-h: (self.height - gap * (rows + 1)) / max(1, rows);
                         if root.tiles.length == 0: Text {
-                            text: "Nobody is sharing yet.";
+                            text: root.hidden-note != "" ? root.hidden-note : "Nobody is sharing yet.";
                             color: Theme.glossy ? #9fcbeacc : Theme.dim;
                             horizontal-alignment: center;
                             vertical-alignment: center;
@@ -656,11 +678,36 @@ export component MainWindow inherits Window {
             border-width: 1px;
             border-color: Theme.line;
             TouchArea { } // clicks inside don't close it
+            // scrolls when the window is too short for all of it
+            settings-scroll := ScrollView {
+            content-width: self.visible-width;
+            content-height: settings-box.preferred-height;
             settings-box := VerticalLayout {
+                width: settings-scroll.visible-width;
                 padding: 14px;
                 spacing: 6px;
                 Text { text: "Settings"; color: Theme.text; font-weight: 600; font-size: Theme.font + 2px; }
                 Rectangle { height: 4px; }
+                Text { text: "PROFILE PICTURE"; color: Theme.dim; font-size: 11px; font-weight: 600; letter-spacing: 0.5px; }
+                HorizontalLayout {
+                    spacing: 10px;
+                    AvatarView { avatar: root.my-avatar; size: 40px; }
+                    VerticalLayout {
+                        alignment: center;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+                            Btn { text: "Choose…"; width: 90px; clicked => { root.choose-avatar(); } }
+                            if root.my-avatar.has-picture: Btn { text: "Remove"; width: 80px; clicked => { root.remove-avatar(); } }
+                        }
+                    }
+                }
+                Text {
+                    text: "Everyone in your rooms sees it next to your name.";
+                    color: Theme.dim;
+                    font-size: 12px;
+                }
+                Rectangle { height: 8px; }
                 Text { text: "APPEARANCE"; color: Theme.dim; font-size: 11px; font-weight: 600; letter-spacing: 0.5px; }
                 Segments {
                     options: ["Dark", "Light", "OLED", "Night", "Aero"];
@@ -673,8 +720,16 @@ export component MainWindow inherits Window {
                     Swatches {
                         colors: root.accents;
                         selected: root.accent-index;
-                        chosen(i) => { root.setting("accent", i); }
+                        custom: root.accent-custom;
+                        chosen(i) => { root.accent-picker = false; root.setting("accent", i); }
+                        pick-any => { root.accent-picker = !root.accent-picker; }
                     }
+                }
+                if root.accent-picker: ColorPicker {
+                    h <=> root.picker-h;
+                    s <=> root.picker-s;
+                    v <=> root.picker-v;
+                    picked(h, s, v, done) => { root.accent-picked(h, s, v, done); }
                 }
                 Rectangle { height: 8px; }
                 Text { text: "CHAT"; color: Theme.dim; font-size: 11px; font-weight: 600; letter-spacing: 0.5px; }
@@ -801,6 +856,39 @@ export component MainWindow inherits Window {
                     font-size: 12px;
                     wrap: word-wrap;
                 }
+                Rectangle { height: 8px; }
+                Text { text: "VERSION"; color: Theme.dim; font-size: 11px; font-weight: 600; letter-spacing: 0.5px; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: center;
+                        Text { text: "hotaru " + root.app-version; color: Theme.text; font-size: Theme.font; }
+                        Text {
+                            // what the check found, or the download's progress
+                            text: !root.can-update ? "Built from source: no updates here."
+                                : root.update-status != "" ? root.update-status
+                                : root.update-version != "" ? "hotaru " + root.update-version + " is out."
+                                : root.update-check;
+                            visible: self.text != "";
+                            color: Theme.dim;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                    }
+                    if root.can-update && root.update-version == "": Btn {
+                        text: "Check for updates";
+                        width: 140px;
+                        enabled: root.update-check != "Checking…";
+                        clicked => { root.check-updates(); }
+                    }
+                    if root.can-update && root.update-version != "": Btn {
+                        text: "Update";
+                        primary: true;
+                        width: 140px;
+                        enabled: !root.update-busy;
+                        clicked => { root.update-now(); }
+                    }
+                }
                 Rectangle { height: 4px; }
                 HorizontalLayout {
                     alignment: end;
@@ -810,6 +898,7 @@ export component MainWindow inherits Window {
                         clicked => { root.settings-open = false; }
                     }
                 }
+            }
             }
         }
     }

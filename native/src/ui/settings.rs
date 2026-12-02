@@ -56,15 +56,43 @@ impl View {
         ui.set_mics(ModelRc::new(VecModel::from(names)));
         ui.set_theme_index(crate::themes::index(&self.settings.theme) as i32);
         ui.set_accents(ModelRc::new(VecModel::from(crate::themes::swatches(&self.settings.theme))));
-        let choices = crate::themes::accent_choices(&self.settings.theme);
-        ui.set_accent_index(choices.iter().position(|a| *a == self.settings.accent).unwrap_or(0) as i32);
+        self.show_accent(ui);
         ui.set_mic_index(index as i32);
         ui.set_message_sound(self.settings.message_sound);
+        ui.set_my_avatar(self.avatar(&self.settings.name, true));
         ui.set_noise_suppression(m.noise_suppression);
         ui.set_auto_gain(m.auto_gain);
         ui.set_mic_volume(m.mic_volume as i32);
         ui.set_resolution_index(RESOLUTIONS.iter().position(|h| *h == m.max_height).unwrap_or(0) as i32);
         ui.set_fps_index(FRAME_RATES.iter().position(|f| *f == m.fps).unwrap_or(0) as i32);
+    }
+
+    /// Which swatch is on (a picked color: the last one), and where the color picker starts.
+    fn show_accent(&self, ui: &MainWindow) {
+        let accent = &self.settings.accent;
+        let custom = crate::themes::is_custom(accent);
+        let choices = crate::themes::accent_choices(&self.settings.theme);
+        let index = if custom { choices.len() } else { choices.iter().position(|a| a == accent).unwrap_or(0) };
+        ui.set_accent_index(index as i32);
+        ui.set_accent_custom(if custom { crate::themes::color(accent) } else { slint::Color::from_argb_u8(0, 0, 0, 0) });
+        if !ui.get_accent_picker() {
+            let (h, s, v) = crate::themes::hex_hsv(if accent.is_empty() { crate::themes::own_accent(&self.settings.theme) } else { accent });
+            ui.set_picker_h(h);
+            ui.set_picker_s(s);
+            ui.set_picker_v(v);
+        }
+    }
+
+    /// The color picker moved: the new accent shows at once, and is saved when the mouse lets go.
+    pub(super) fn pick_accent(&mut self, h: f32, s: f32, v: f32, done: bool) {
+        self.settings.accent = crate::themes::hsv_hex(h, s, v);
+        if done {
+            self.settings.save();
+        }
+        if let Some(ui) = self.ui.upgrade() {
+            crate::themes::apply(&ui, &self.settings.theme, &self.settings.accent);
+            self.show_accent(&ui);
+        }
     }
 
     /// One choice in the settings menu: saved, and the room told (a microphone in use switches
@@ -137,6 +165,10 @@ pub(super) struct Settings {
     pub(super) volumes: HashMap<String, (f64, bool)>,
     /// how loud someone's voice plays, by their name: dB (see voice_gain)
     pub(super) voice_volumes: HashMap<String, i32>,
+    /// whose voice is muted for us (the person menu), by name
+    pub(super) voice_muted: std::collections::BTreeSet<String>,
+    /// our profile picture: a small JPEG data URL ("" = none)
+    pub(super) avatar: String,
     /// the settings menu: microphone and stream
     pub(super) media: MediaSettings,
     /// chime for new messages while the window is behind others
@@ -180,7 +212,7 @@ impl Settings {
         Settings {
             name: saved["name"].as_str().map(String::from).unwrap_or_else(|| crate::util::user_name().unwrap_or_default()),
             theme: crate::themes::THEMES[crate::themes::index(saved["theme"].as_str().unwrap_or("dark"))].id.to_string(),
-            accent: saved["accent"].as_str().filter(|a| crate::themes::ACCENTS.contains(a)).unwrap_or("").to_string(),
+            accent: saved["accent"].as_str().filter(|a| crate::themes::valid_accent(a)).unwrap_or("").to_string(),
             last_link: saved["lastRoom"].as_str().unwrap_or("").to_string(),
             volumes: saved["volumes"]
                 .as_object()
@@ -198,6 +230,8 @@ impl Settings {
                     .map(|m| m.iter().filter_map(|(name, v)| Some((name.clone(), db_from_percent(v.as_i64()?)))).filter(|(_, db)| *db != 0).collect())
                     .unwrap_or_default(),
             },
+            voice_muted: saved["voiceMuted"].as_array().into_iter().flatten().filter_map(|n| Some(n.as_str()?.to_string())).collect(),
+            avatar: saved["avatar"].as_str().filter(|a| a.starts_with("data:image/jpeg;base64,") && a.len() <= 40_000).unwrap_or("").to_string(),
             message_sound: saved["messageSound"].as_bool().unwrap_or(true),
             media: {
                 let d = MediaSettings::default();
@@ -226,7 +260,9 @@ impl Settings {
             "lastRoom": self.last_link,
             "volumes": volumes,
             "voiceDb": self.voice_volumes,
+            "voiceMuted": self.voice_muted,
             "messageSound": self.message_sound,
+            "avatar": self.avatar,
             "media": {
                 "mic": self.media.mic,
                 "noiseSuppression": self.media.noise_suppression,

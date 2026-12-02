@@ -51,6 +51,7 @@ pub(super) fn create_peer(app: &Arc<App>, id: &str, initiator: bool) -> Result<A
         voice_out: Mutex::new(None),
         voice_in: Mutex::new(None),
         voice_state: Mutex::new(None),
+        avatar: Mutex::default(),
         voice_gain: Mutex::new(1.0),
     });
 

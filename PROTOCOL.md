@@ -80,6 +80,10 @@ Text frames, JSON: `{"type":"chat","id":"<uuid>","ts":<ms epoch>,"name":"Lucas",
 - No server storage: history lives only in the clients that are in the room.
 - Receivers add `stereo=1;sprop-stereo=1;maxaveragebitrate=256000` to Opus `fmtp` lines of incoming SDP.
 
+## Avatar (on the same `chat` channel)
+
+- `{"type":"avatar","data":"data:image/jpeg;base64,…"}`: the sender's profile picture, a square JPEG (96 px, at most 40000 characters). Sent when the channel opens and again when it changes; `"data":""` takes it away. Anything else (another format, too big) counts as none. Shown by name; without one, apps show the name's first letter on a color picked from the name (31·hash of its code points, mod 8 colors: see `name_color` / `nameColor`).
+
 ## Voice
 
 Talking, separate from sharing a screen: each person in voice sends their microphone as one more

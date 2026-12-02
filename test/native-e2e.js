@@ -169,6 +169,21 @@ function startNative(link, name) {
     check('native: receives a live message (UTF-8 intact)', await until(() => native.has(/^\[chat\] \d\d:\d\d Lucas: oi nativo, tudo bem\? ✓$/)), native.lines.join('\n'));
     native.say('oi browser, aqui é o Rust');
     check('browser: receives the native message', !!(await until(async () => (await msgs(a)).includes('Nativo: oi browser, aqui é o Rust'))), JSON.stringify(await msgs(a)));
+    // profile pictures, both ways
+    const jpeg = await a.evaluate(async () => {
+      const c = Object.assign(document.createElement('canvas'), { width: 120, height: 120 });
+      const g = c.getContext('2d'); g.fillStyle = '#2a7'; g.fillRect(0, 0, 120, 120);
+      const data = await avatarFrom(await new Promise((r) => c.toBlob(r)));
+      setMyAvatar(data);
+      return data;
+    });
+    check('native: gets Lucas\'s picture', await until(() => native.has(new RegExp(`^\\[peer\\] Lucas's picture: ${jpeg.length} bytes$`))), native.lines.join('\n'));
+    native.say(`/avatar ${jpeg}`);
+    check('browser: shows Nativo\'s picture', !!(await until(() => a.evaluate(() => [...document.querySelectorAll('#members .member.peer')]
+      .find((r) => r.textContent.includes('Nativo'))?.querySelector('.avatar').style.backgroundImage.startsWith('url("data:image/jpeg')))));
+    await a.evaluate(() => setMyAvatar(''));
+    check('native: Lucas took his picture away', await until(() => native.has(/^\[peer\] Lucas's picture: 0 bytes$/)), native.lines.join('\n'));
+
     // typing, both ways
     await a.evaluate(() => { typedAt = 0; $('chatInput').value = 'x'; $('chatInput').dispatchEvent(new Event('input')); $('chatInput').value = ''; });
     check('native: hears that Lucas is typing', await until(() => native.has(/^\[chat\] Lucas is typing$/)), native.lines.join('\n'));

@@ -190,6 +190,56 @@ pub const THEMES: [Palette; 5] = [
 /// The accents to pick from, after the theme's own (the settings menu's first swatch).
 pub const ACCENTS: [&str; 8] = ["#f2b631", "#f28c38", "#e85d5d", "#ec6fb0", "#a07cf2", "#3fa3f0", "#2ec4c4", "#4cc06a"];
 
+/// A color from the color picker (the last swatch): "#rrggbb", not one of `ACCENTS`.
+pub fn is_custom(accent: &str) -> bool {
+    accent.len() == 7 && accent.starts_with('#') && accent[1..].chars().all(|c| c.is_ascii_hexdigit()) && !ACCENTS.contains(&accent)
+}
+
+/// What the settings file may say: "" (the theme's own), one of `ACCENTS`, or a picked color.
+pub fn valid_accent(accent: &str) -> bool {
+    accent.is_empty() || ACCENTS.contains(&accent) || is_custom(accent)
+}
+
+/// The theme's own accent.
+pub fn own_accent(theme: &str) -> &'static str {
+    THEMES[index(theme)].accent
+}
+
+/// The color picker's hue (0-360), saturation and brightness (0-1) as "#rrggbb".
+pub fn hsv_hex(h: f32, s: f32, v: f32) -> String {
+    let (h, s, v) = (h.rem_euclid(360.0) / 60.0, s.clamp(0.0, 1.0), v.clamp(0.0, 1.0));
+    let c = v * s;
+    let x = c * (1.0 - (h % 2.0 - 1.0).abs());
+    let (r, g, b) = match h as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let byte = |f: f32| ((f + v - c) * 255.0).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", byte(r), byte(g), byte(b))
+}
+
+/// "#rrggbb" back to the picker's hue, saturation and brightness.
+pub fn hex_hsv(hex: &str) -> (f32, f32, f32) {
+    let (r, g, b) = rgb(hex);
+    let (r, g, b) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
+    let max = r.max(g).max(b);
+    let d = max - r.min(g).min(b);
+    let h = if d == 0.0 {
+        0.0
+    } else if max == r {
+        60.0 * ((g - b) / d).rem_euclid(6.0)
+    } else if max == g {
+        60.0 * ((b - r) / d + 2.0)
+    } else {
+        60.0 * ((r - g) / d + 4.0)
+    };
+    (h, if max == 0.0 { 0.0 } else { d / max }, max)
+}
+
 pub fn index(id: &str) -> usize {
     THEMES.iter().position(|t| t.id == id).unwrap_or(0)
 }
@@ -211,7 +261,7 @@ pub fn swatches(theme: &str) -> Vec<Color> {
     accent_choices(theme).into_iter().map(|a| color(if a.is_empty() { THEMES[index(theme)].accent } else { a })).collect()
 }
 
-/// Paint the window: `accent` is "" (the theme's own) or one of `ACCENTS`.
+/// Paint the window: `accent` is "" (the theme's own), one of `ACCENTS`, or a picked color.
 pub fn apply(ui: &MainWindow, theme: &str, accent: &str) {
     let p = &THEMES[index(theme)];
     let t = ui.global::<Theme>();
@@ -244,7 +294,7 @@ pub fn apply(ui: &MainWindow, theme: &str, accent: &str) {
     t.set_start_grass(color(p.start[3]));
     t.set_stage_top(color(p.stage_top));
     t.set_radius(p.radius);
-    let (accent, hover, on) = accent_colors(if ACCENTS.contains(&accent) { accent } else { p.accent });
+    let (accent, hover, on) = accent_colors(if accent.is_empty() || !valid_accent(accent) { p.accent } else { accent });
     t.set_accent(accent);
     t.set_accent_hover(hover);
     t.set_on_accent(on);
@@ -271,7 +321,7 @@ fn rgb(hex: &str) -> (u8, u8, u8) {
 }
 
 /// "#rrggbb" or "#rrggbbaa"
-fn color(hex: &str) -> Color {
+pub fn color(hex: &str) -> Color {
     let h = hex.trim_start_matches('#');
     let byte = |i: usize| h.get(i..i + 2).and_then(|b| u8::from_str_radix(b, 16).ok()).unwrap_or(0);
     let alpha = if h.len() == 8 { byte(6) } else { 255 };
@@ -299,6 +349,16 @@ mod tests {
         assert!(accent_choices("dark").contains(&"#f28c38"), "orange stays: it's not yellow");
         assert!(!accent_choices("light").contains(&"#f2b631"));
         assert_eq!(accent_choices("dark")[0], "");
+        // the color picker
+        assert_eq!(hsv_hex(0.0, 1.0, 1.0), "#ff0000");
+        assert_eq!(hsv_hex(120.0, 1.0, 0.5), "#008000");
+        assert_eq!(hsv_hex(359.9, 0.0, 1.0), "#ffffff");
+        for hex in ["#f2b631", "#1e9be0", "#a07cf2", "#000000", "#808080"] {
+            let (h, s, v) = hex_hsv(hex);
+            assert_eq!(hsv_hex(h, s, v), hex);
+        }
+        assert!(is_custom("#123abc") && !is_custom("#f2b631") && !is_custom("") && !is_custom("#12345g"));
+        assert!(valid_accent("") && valid_accent("#f2b631") && valid_accent("#123abc") && !valid_accent("red"));
     }
 
     /// The website has the same themes (index.html): the same colors, the same accents.

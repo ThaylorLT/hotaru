@@ -148,6 +148,8 @@ struct App {
     /// our microphone while we're in voice, and our voice state (voice.rs, PROTOCOL.md: Voice)
     voice: Mutex<Option<crate::voice::Voice>>,
     voice_state: Mutex<VoiceState>,
+    /// our profile picture (PROTOCOL.md: Avatar), a JPEG data URL; "" = none
+    avatar: Mutex<String>,
     /// the stream our voice is in: "hotaru-voice-…", which tells others it's voice
     voice_msid: String,
     ice: Ice,
@@ -283,6 +285,8 @@ struct Peer {
     /// their voice: its volume element (muted while we're deafened), and their voice state
     voice_in: Mutex<Option<gst::Element>>,
     voice_state: Mutex<Option<VoiceState>>,
+    /// their profile picture, as they last sent it
+    avatar: Mutex<String>,
     /// how loud we play their voice (Command::VoiceVolume)
     voice_gain: Mutex<f64>,
 }
@@ -348,6 +352,7 @@ pub async fn join(args: impl Iterator<Item = String>) -> Result<()> {
                 "" => continue,
                 "/voice" => Command::JoinVoice,
                 "/typing" => Command::Typing, // (for tests: the window sends it while you type)
+                cmd if cmd.starts_with("/avatar") => Command::Avatar(cmd[7..].trim().into()), // (tests)
                 "/leavevoice" => Command::LeaveVoice,
                 "/mute" => Command::Mute(true),
                 "/unmute" => Command::Mute(false),
@@ -413,6 +418,7 @@ pub async fn run(opts: Options, ui: Arc<dyn Frontend>, mut commands: mpsc::Unbou
         files: Default::default(),
         voice: Mutex::new(None),
         voice_state: Mutex::default(),
+        avatar: Mutex::default(),
         voice_msid: format!("hotaru-voice-{}", uuid::Uuid::new_v4()),
         runtime: tokio::runtime::Handle::current(),
         ui,
@@ -426,6 +432,11 @@ pub async fn run(opts: Options, ui: Arc<dyn Frontend>, mut commands: mpsc::Unbou
             match command {
                 Command::Chat(text) => send_chat(&worker, &text),
                 Command::Typing => broadcast(&worker, &json!({ "type": "typing" }).to_string()),
+                Command::Avatar(data) => {
+                    let data = if valid_avatar(&data) { data } else { String::new() };
+                    *worker.avatar.lock().unwrap() = data.clone();
+                    broadcast(&worker, &avatar_json(&data));
+                }
                 Command::SendFile(path) => send_file(&worker, &path),
                 Command::GetFile(id) => get_file(&worker, &id, false),
                 Command::CancelFile(id) => cancel_file(&worker, &id),

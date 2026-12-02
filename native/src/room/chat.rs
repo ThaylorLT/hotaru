@@ -100,6 +100,10 @@ pub(super) fn setup_chat_channel(app: &Arc<App>, peer: &Arc<Peer>, dc: WebRTCDat
                 dc.send_string(Some(&chat_json(m)));
             }
             dc.send_string(Some(&voice_json(&app.voice_state.lock().unwrap())));
+            let avatar = app.avatar.lock().unwrap().clone();
+            if !avatar.is_empty() {
+                dc.send_string(Some(&avatar_json(&avatar)));
+            }
         }
     };
     // webrtcbin sometimes loses the first messages that arrive on a channel it's still setting
@@ -133,6 +137,16 @@ pub(super) fn setup_chat_channel(app: &Arc<App>, peer: &Arc<Peer>, dc: WebRTCDat
         if frame["type"] == "typing" {
             if let Some(peer) = weak_voice_peer.upgrade() {
                 app.ui.event(Event::Typing { name: peer.name() });
+            }
+            return;
+        }
+        if frame["type"] == "avatar" {
+            let Some(peer) = weak_voice_peer.upgrade() else { return };
+            let data = frame["data"].as_str().filter(|d| valid_avatar(d)).unwrap_or("").to_string();
+            let changed = *peer.avatar.lock().unwrap() != data;
+            if changed {
+                *peer.avatar.lock().unwrap() = data.clone();
+                app.ui.event(Event::Avatar { name: peer.name(), data });
             }
             return;
         }
@@ -208,6 +222,18 @@ pub(super) fn broadcast(app: &Arc<App>, frame: &str) {
     }
 }
 
+
+/// A profile picture as sent (PROTOCOL.md: Avatar): a small JPEG, or "" for none.
+pub(super) fn valid_avatar(data: &str) -> bool {
+    data.is_empty() || (data.starts_with("data:image/jpeg;base64,") && data.len() <= MAX_AVATAR)
+}
+
+/// The most a picture may take, as text: a 96 px JPEG is ~5 KB.
+pub(super) const MAX_AVATAR: usize = 40_000;
+
+pub(super) fn avatar_json(data: &str) -> String {
+    json!({ "type": "avatar", "data": data }).to_string()
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -227,6 +253,15 @@ mod tests {
             chat.add(msg(&format!("m{i}"), 100 + i as i64));
         }
         assert_eq!(chat.log.len(), MAX_HISTORY);
+    }
+
+    #[test]
+    fn avatars_are_small_jpegs() {
+        assert!(valid_avatar(""));
+        assert!(valid_avatar("data:image/jpeg;base64,/9j/4AAQ"));
+        assert!(!valid_avatar("data:image/png;base64,iVBOR"));
+        assert!(!valid_avatar("https://example.com/me.jpg"));
+        assert!(!valid_avatar(&format!("data:image/jpeg;base64,{}", "A".repeat(MAX_AVATAR))));
     }
 
     #[test]

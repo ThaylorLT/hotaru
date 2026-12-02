@@ -2,12 +2,13 @@
 
 import { Theme } from "theme.slint";
 import { Member } from "types.slint";
-import { Icon, RowIcon, Btn } from "widgets.slint";
+import { Icon, RowIcon, Btn, Check, AvatarView } from "widgets.slint";
 
 export component MemberRow inherits Rectangle {
     in property <Member> member;
     // set how loud their voice plays (percent change, -100 to +200)
     callback voice-volume(int);
+    callback toggle(string); // "voice": mute them for us; "screen": hide their screen
     height: 22px;
     background: ta.has-hover && !member.me ? Theme.panel2 : transparent;
     ta := TouchArea {
@@ -16,11 +17,11 @@ export component MemberRow inherits Rectangle {
             if !root.member.me { volume-popup.show(); }
         }
     }
-    // click someone: how loud their voice plays
+    // click someone: mute or hide them for us, and how loud their voice plays
     volume-popup := PopupWindow {
         x: 8px;
         y: root.height + 2px;
-        width: 196px;
+        width: 206px;
         close-policy: close-on-click-outside;
         Rectangle {
             background: Theme.popup;
@@ -32,11 +33,29 @@ export component MemberRow inherits Rectangle {
             VerticalLayout {
                 padding: 8px;
                 spacing: 6px;
+                Text {
+                    text: root.member.name;
+                    color: Theme.text;
+                    font-size: Theme.font;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+                Check {
+                    text: "Mute their voice";
+                    checked: root.member.voice-off;
+                    toggled => { root.toggle("voice"); }
+                }
+                Check {
+                    text: "Hide their screen";
+                    checked: root.member.hidden;
+                    toggled => { root.toggle("screen"); }
+                }
+                Rectangle { height: 2px; }
                 // the title, with Reset over the percentage
                 HorizontalLayout {
                     spacing: 4px;
                     Text {
-                        text: "Voice volume: " + root.member.name;
+                        text: "Voice volume";
                         color: Theme.dim;
                         font-size: 11px;
                         overflow: elide;
@@ -109,6 +128,10 @@ export component MemberRow inherits Rectangle {
                 }
             }
         }
+        VerticalLayout {
+            alignment: center;
+            AvatarView { avatar: member.avatar; size: 16px; }
+        }
         Text {
             text: member.me ? member.name + " (you)" : member.name;
             color: Theme.text;
@@ -123,7 +146,12 @@ export component MemberRow inherits Rectangle {
             font-size: 10px;
             vertical-alignment: center;
         }
-        if member.sharing: RowIcon { source: @image-url("icons/screen.svg"); size: 13px; }
+        if member.sharing: RowIcon {
+            source: @image-url("icons/screen.svg");
+            size: 13px;
+            tint: member.hidden ? Theme.danger : Theme.dim; // hidden from us
+        }
+        if member.voice-off: RowIcon { source: @image-url("icons/speaker-off.svg"); size: 13px; tint: Theme.danger; }
         if member.voice: RowIcon {
             source: member.deaf ? @image-url("icons/headphones-off.svg") : member.muted ? @image-url("icons/mic-off.svg") : @image-url("icons/headphones.svg");
             tint: member.deaf || member.muted ? Theme.danger : Theme.dim;

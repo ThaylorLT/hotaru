@@ -135,6 +135,10 @@
   #volPop #vpVal { flex: 1; text-align: center; font-weight: 600; font-size: 14px; }
   #volPop #vpLouder { width: 50px; text-align: center; color: var(--dim); font-size: 12px; }
   #volPop #vpVal.changed { color: var(--accent); }
+  #volPop .vp-name { font-weight: 600; margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #volPop label { display: flex; align-items: center; gap: 6px; padding: 2px 0; cursor: pointer; }
+  #volPop .vp-head { margin-top: 6px; }
+  .tile.hidden-by-me { display: none; }
 
   #center { display: flex; flex-direction: column; min-height: 0; }
   #tabs { display: flex; flex: none; height: 25px; background: var(--panel); backdrop-filter: var(--glass); border-bottom: 1px solid var(--line); overflow-x: auto; }
@@ -228,7 +232,17 @@
   #themePop .sw { width: 22px; height: 22px; padding: 0; border-radius: 50%; border: 1px solid var(--line); background: none; display: grid; place-items: center; }
   #themePop .sw::after { content: ''; width: 14px; height: 14px; border-radius: 50%; background: var(--c); }
   #themePop .sw.on { border: 2px solid var(--text); }
+  #themePop .sw.custom { position: relative; cursor: pointer; }
+  #themePop .sw.custom:not(.on)::after { background: conic-gradient(#f44, #fd4, #4d6, #4cf, #66f, #e5e, #f44); }
+  #themePop .sw.custom input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; height: 100%; padding: 0; border: 0; }
   #themePop .tp-chat { margin-top: 10px; }
+  #themePop .tp-profile { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+  #themePop .tp-profile .avatar { width: 32px; height: 32px; font-size: 18px; }
+  #themePop .tp-profile button { padding: 3px 10px; }
+  .avatar { flex: none; display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; color: #fff; font-size: 9px; font-weight: 700;
+    font-style: normal; background-size: cover; background-position: center; overflow: hidden; }
+  .msg .who .avatar { margin-right: 6px; }
+  .msg.cont .who .avatar { visibility: hidden; }
   #themePop label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
   #typing { position: absolute; left: 6px; bottom: calc(100% + 2px); z-index: 39; padding: 1px 6px; background: var(--panel); border-radius: 3px; color: var(--dim); font-size: 11px; pointer-events: none; white-space: nowrap; }
   #typing b { display: inline-block; animation: typingDot 1.2s infinite; opacity: .3; }
@@ -274,7 +288,7 @@
 </head>
 <body>
 <div id="bubbles"><i style="left:12%;top:22%;width:140px;height:140px;margin:-70px"></i><i style="left:20%;top:70%;width:76px;height:76px;margin:-38px"></i><i style="left:82%;top:18%;width:92px;height:92px;margin:-46px"></i><i style="left:88%;top:62%;width:180px;height:180px;margin:-90px"></i><i style="left:70%;top:86%;width:56px;height:56px;margin:-28px"></i><i style="left:35%;top:90%;width:40px;height:40px;margin:-20px"></i></div>
-<div id="themePop" hidden><div class="tp-title">Theme</div><div class="tp-themes"></div><div class="tp-title">Accent</div><div class="tp-accents"></div><div class="tp-title tp-chat">Chat</div><label><input type="checkbox" id="msgSound"> Message sound</label></div>
+<div id="themePop" hidden><div class="tp-title">Profile picture</div><div class="tp-profile"><span class="avatar" id="myAvatar"></span><button id="avatarPick">Choose…</button><button id="avatarRemove">Remove</button><input type="file" id="avatarFile" accept="image/*" hidden></div><div class="tp-title">Theme</div><div class="tp-themes"></div><div class="tp-title">Accent</div><div class="tp-accents"></div><div class="tp-title tp-chat">Chat</div><label><input type="checkbox" id="msgSound"> Message sound</label></div>
 <svg style="display:none" aria-hidden="true">
   <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></symbol>
   <symbol id="i-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></symbol>
@@ -327,7 +341,7 @@
     <div id="splitter" title="Drag to resize"></div>
     <section id="chat">
       <div id="messages"></div>
-      <div id="volPop" hidden><div class="vp-head"><div class="vp-title"></div><button id="vpReset">Reset</button></div><div class="vp-row"><button id="vpDown">−</button><span id="vpVal"><span id="vpDb">0 dB</span></span><button id="vpUp">+</button><small id="vpLouder"></small></div></div>
+      <div id="volPop" hidden><div class="vp-name"></div><label><input type="checkbox" id="vpMute"> Mute their voice</label><label><input type="checkbox" id="vpHide"> Hide their screen</label><div class="vp-head"><div class="vp-title"></div><button id="vpReset">Reset</button></div><div class="vp-row"><button id="vpDown">−</button><span id="vpVal"><span id="vpDb">0 dB</span></span><button id="vpUp">+</button><small id="vpLouder"></small></div></div>
       <form id="chatForm"><button type="button" id="attach" class="icon-btn" title="Share files"></button><button type="button" id="emojiBtn" class="icon-btn" title="Emoji"></button><div id="emojiPop" hidden></div><div id="suggestPop" hidden></div><div id="typing" hidden><span></span><b>.</b><b>.</b><b>.</b></div><input id="chatInput" placeholder="Message" maxlength="2000" autocomplete="off"><input type="file" id="filePick" multiple hidden></form>
     </section>
   </main>
@@ -418,6 +432,11 @@ for (const el of [$('nameInput'), $('roomInput')]) {
 }
 
 let ws, myId, myName, iceServers;
+// profile pictures (see "profile pictures" below): ours, and everyone's by name
+const MAX_AVATAR = 40000;
+let myAvatar = localStorage.getItem('hotaru-avatar') || '';
+const avatars = new Map(); // name → data URL
+const NAME_COLORS = ['#d9822b', '#c95b5b', '#c25b9f', '#8a6cd1', '#4a8fd9', '#2fa3a3', '#4fa65b', '#a69a2f'];
 let localStream = null;
 // Server ids start over when the server restarts, so peers are kept by "<session>-<id>": a newcomer
 // can't be mistaken for an old connection that happens to have had the same id.
@@ -452,6 +471,7 @@ function memberRow(name, cls, tag) {
   el.className = 'member ' + cls;
   const dot = document.createElement('span'); dot.className = 'dot';
   const n = document.createElement('span'); n.className = 'name'; n.textContent = name;
+  const face = avatarEl(tag.who ?? name, tag.me);
   const t = document.createElement('span'); t.className = 'tag';
   if (tag.gain) {
     const g = document.createElement('span');
@@ -459,7 +479,16 @@ function memberRow(name, cls, tag) {
     g.textContent = dbText(tag.gain);
     t.append(g);
   }
-  if (tag.sharing) t.append(icon('screen', 'Sharing their screen'));
+  if (tag.sharing) {
+    const ic = icon('screen', tag.hidden ? 'Sharing their screen (hidden)' : 'Sharing their screen');
+    if (tag.hidden) ic.classList.add('off');
+    t.append(ic);
+  }
+  if (tag.voiceOff) {
+    const ic = icon('speaker-off', 'Muted for you');
+    ic.classList.add('off');
+    t.append(ic);
+  }
   const v = tag.voice;
   if (v?.on) {
     const ic = icon(v.deaf ? 'headphones-off' : v.muted ? 'mic-off' : 'headphones', v.deaf ? 'Deafened' : v.muted ? 'Muted' : 'In voice');
@@ -467,13 +496,13 @@ function memberRow(name, cls, tag) {
     t.append(ic);
   }
   if (tag.text) t.append(tag.text);
-  el.append(dot, n, t);
+  el.append(dot, face, n, t);
   return el;
 }
 
 function renderMembers() {
   const box = $('members');
-  box.replaceChildren(memberRow(`${myName} (you)`, 'self connected' + (me.speaking ? ' speaking' : ''), { sharing: !!localStream, voice: me.voice }));
+  box.replaceChildren(memberRow(`${myName} (you)`, 'self connected' + (me.speaking ? ' speaking' : ''), { sharing: !!localStream, voice: me.voice, who: myName, me: true }));
   let ok = 0, relayed = 0;
   for (const p of peers.values()) {
     const st = p.pc.connectionState;
@@ -482,8 +511,9 @@ function renderMembers() {
     const cls = st === 'connected' ? 'connected' : st === 'failed' ? 'failed' : 'connecting';
     const text = [p.relay && 'relay', st === 'failed' && 'failed'].filter(Boolean).join(' · ');
     const talking = p.speaking && p.voiceState?.on && !p.voiceState.muted;
-    const row = memberRow(p.name, cls + ' peer' + (talking ? ' speaking' : ''), { sharing: p.streams.size > 0, text, voice: p.voiceState, gain: voiceVolumes[p.name] || 0 });
-    row.title = 'Voice volume';
+    const row = memberRow(p.name, cls + ' peer' + (talking ? ' speaking' : ''), { sharing: p.streams.size > 0, text, voice: p.voiceState, gain: voiceVolumes[p.name] || 0,
+      voiceOff: mutedVoices.has(p.name), hidden: hiddenScreens.has(p.name) });
+    row.title = 'Mute, hide or set their volume';
     row.onclick = (e) => { e.stopPropagation(); openVolume(p, row); };
     box.append(row);
   }
@@ -511,9 +541,13 @@ let focus = null; // key of the stream shown alone, or null = all of them
 
 function layout() {
   const stage = $('stage');
-  const tiles = [...stage.querySelectorAll('.tile')];
+  const tiles = [...stage.querySelectorAll('.tile:not(.hidden-by-me)')];
   if (focus && !tiles.some((t) => t.dataset.key === focus)) focus = null;
   $('empty').style.display = tiles.length ? 'none' : '';
+  // only screens we've hidden (the person menu): say so, the same as the app
+  const hidden = [...peers.values()].filter((p) => p.streams.size && hiddenScreens.has(p.name)).map((p) => p.name);
+  $('empty').textContent = !hidden.length ? 'Nobody is sharing yet.' : hidden.length === 1
+    ? `${hidden[0]}'s screen is hidden. Click their name to show it.` : 'The screens shared are hidden. Click a name to show one.';
   stage.classList.toggle('single', !!focus);
   tiles.forEach((t) => t.classList.toggle('focus', t.dataset.key === focus));
   const n = focus ? 1 : Math.max(tiles.length, 1);
@@ -582,6 +616,13 @@ function showTile(key, stream, label, isLocal, peerId = 'me') {
     bar.append(muteBtn, vol);
     v.play().catch(() => { v.muted = true; v.play(); }); // autoplay blocked → start muted, unmute from the bar
     sync();
+    // hidden from the person menu: no picture (paused: not decoded), no sound
+    tile.setHidden = (hide) => {
+      tile.classList.toggle('hidden-by-me', hide);
+      if (hide) { v.pause(); for (const t of stream.getAudioTracks()) t.enabled = false; }
+      else { v.play().catch(() => {}); applyMute(); }
+    };
+    if (hiddenScreens.has(label)) tile.setHidden(true);
   } else {
     v.play().catch(() => {});
   }
@@ -667,7 +708,22 @@ function fillThemePop() {
     b.classList.toggle('on', hex === accent);
     b.onclick = () => setAccent(hex);
     return b;
-  }));
+  }), customSwatch(accent));
+}
+
+// the last swatch: any color (the system's color picker); shows the color once picked
+function customSwatch(accent) {
+  const custom = accent !== '' && !ACCENTS.includes(accent);
+  const label = document.createElement('label');
+  label.className = 'sw custom';
+  label.title = 'Pick any color';
+  label.classList.toggle('on', custom);
+  if (custom) label.style.setProperty('--c', accent);
+  const input = Object.assign(document.createElement('input'), { type: 'color', value: custom ? accent : THEME_ACCENTS[document.documentElement.dataset.theme] });
+  input.oninput = () => { setAccentVars(input.value); label.style.setProperty('--c', input.value); label.classList.add('on'); };
+  input.onchange = () => setAccent(input.value);
+  label.append(input);
+  return label;
 }
 
 for (const b of document.querySelectorAll('.theme-btn')) {
@@ -676,6 +732,7 @@ for (const b of document.querySelectorAll('.theme-btn')) {
     const pop = $('themePop');
     if (!pop.hidden) { pop.hidden = true; return; }
     pop.hidden = false;
+    showMyAvatar(); // with the name as typed so far
     const r = b.getBoundingClientRect();
     pop.style.left = Math.max(6, Math.min(innerWidth - pop.offsetWidth - 6, r.right - pop.offsetWidth)) + 'px';
     pop.style.top = (r.top > innerHeight / 2 ? r.top - pop.offsetHeight - 6 : r.bottom + 6) + 'px';
@@ -899,6 +956,7 @@ function setupChannel(peer, dc) {
   const syncHistory = () => {
     for (const m of chatLog) if (!m.sys) dcSend(peer, { type: 'chat', ...m });
     dcSend(peer, { type: 'voice', ...me.voice });
+    if (myAvatar) dcSend(peer, { type: 'avatar', data: myAvatar });
   };
   if (dc.readyState === 'open') syncHistory(); else dc.onopen = syncHistory;
   // no server is left to say an old connection's person left: its chat channel closing does
@@ -911,6 +969,7 @@ function setupChannel(peer, dc) {
     else if (m.type === 'sync') syncHistory(); // they missed it (the native app asks once open)
     else if (m.type === 'voice') onVoiceState(peer, m);
     else if (m.type === 'typing') onTyping(peer);
+    else if (m.type === 'avatar') onAvatar(peer, m.data);
     else if (m.type === 'file-get') serveFile(peer, m.id, m.tid);
     else if (m.type === 'file-cancel') { const job = sending.get(m.tid); if (job) job.stop = true; }
     else if (m.type === 'file-error') failDownload(m.tid, String(m.reason || "they couldn't send it").slice(0, 200));
@@ -1191,7 +1250,8 @@ try {
 function applyVoiceVolume(peer) {
   const v = peer.voiceIn;
   if (!v) return;
-  const g = me.voice.deaf || !me.voice.on ? 0 : dbGain(voiceVolumes[peer.name] || 0); // heard once we're in voice
+  // heard once we're in voice, unless muted for us
+  const g = me.voice.deaf || !me.voice.on || mutedVoices.has(peer.name) ? 0 : dbGain(voiceVolumes[peer.name] || 0);
   if (audioCtx.state === 'running') {
     v.el.muted = true;
     v.gain.gain.value = g;
@@ -1219,7 +1279,10 @@ function openVolume(peer, row) {
 function showVolume() {
   if (!volPeer) return;
   const n = voiceVolumes[volPeer.name] || 0;
-  $('volPop').querySelector('.vp-title').textContent = `Voice volume: ${volPeer.name}`;
+  $('volPop').querySelector('.vp-name').textContent = volPeer.name;
+  $('volPop').querySelector('.vp-title').textContent = 'Voice volume';
+  $('vpMute').checked = mutedVoices.has(volPeer.name);
+  $('vpHide').checked = hiddenScreens.has(volPeer.name);
   $('vpDb').textContent = dbText(n);
   $('vpLouder').textContent = louderText(n);
   $('vpVal').classList.toggle('changed', n !== 0);
@@ -1242,6 +1305,29 @@ $('vpUp').onclick = () => {
   setVoiceVolume(volPeer.name, n === MUTED_DB ? -40 : n + 2);
 };
 $('vpReset').onclick = () => volPeer && setVoiceVolume(volPeer.name, 0);
+// the person menu: their voice muted for us (remembered by name), their screen hidden (until we leave)
+let mutedVoices = new Set();
+try { mutedVoices = new Set(JSON.parse(localStorage.getItem('hotaru-voice-muted') || '[]')); } catch {}
+const hiddenScreens = new Set();
+$('vpMute').onchange = () => {
+  if (!volPeer) return;
+  const name = volPeer.name;
+  if ($('vpMute').checked) mutedVoices.add(name); else mutedVoices.delete(name);
+  localStorage.setItem('hotaru-voice-muted', JSON.stringify([...mutedVoices]));
+  for (const p of peers.values()) if (p.name === name) applyVoiceVolume(p);
+  renderMembers();
+};
+$('vpHide').onchange = () => {
+  if (!volPeer) return;
+  const name = volPeer.name, hide = $('vpHide').checked;
+  if (hide) hiddenScreens.add(name); else hiddenScreens.delete(name);
+  for (const p of peers.values()) {
+    if (p.name !== name) continue;
+    for (const t of document.querySelectorAll(`.tile[data-peer="${p.key}"]`)) t.setHidden?.(hide);
+  }
+  layout();
+  renderMembers();
+};
 $('volPop').onclick = (e) => e.stopPropagation();
 document.addEventListener('click', () => { $('volPop').hidden = true; volPeer = null; });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { $('volPop').hidden = true; volPeer = null; } });
@@ -1369,7 +1455,7 @@ function messageEl(m) {
   who.className = 'who';
   const b = document.createElement('b');
   b.textContent = m.name;
-  who.append(b);
+  who.append(avatarEl(m.name, myIds.has(m.id)), b);
   if (m.file) {
     el.dataset.id = m.id;
     text.append(fileCard(m));
@@ -1606,6 +1692,72 @@ $('chatForm').onsubmit = (e) => {
   addChat(m);
   for (const p of peers.values()) dcSend(p, { type: 'chat', ...m });
 };
+
+// ---------- profile pictures (PROTOCOL.md: Avatar) ----------
+// A small square JPEG, sent to everyone once when we connect (and again when it changes).
+// Without one: the first letter of the name on a color of its own (the app picks the same).
+function nameColor(name) {
+  let h = 0;
+  for (const c of name) h = (Math.imul(h, 31) + c.codePointAt(0)) >>> 0;
+  return NAME_COLORS[h % NAME_COLORS.length];
+}
+function avatarEl(name, mine) {
+  const el = document.createElement('i');
+  el.className = 'avatar';
+  el.dataset.name = name;
+  if (mine) el.dataset.me = '1';
+  paintAvatar(el);
+  return el;
+}
+function paintAvatar(el) {
+  const name = el.dataset.name, picture = el.dataset.me ? myAvatar : avatars.get(name);
+  el.style.backgroundImage = picture ? `url("${picture}")` : '';
+  el.style.backgroundColor = picture ? 'transparent' : nameColor(name);
+  // (a zero-width space with a picture: the same baseline as a letter, so both line up in the chat)
+  el.textContent = picture ? '\u200b' : [...name][0]?.toUpperCase() || '\u200b';
+}
+function repaintAvatars() {
+  for (const el of document.querySelectorAll('.avatar[data-name]')) paintAvatar(el);
+}
+function onAvatar(peer, data) {
+  data = typeof data === 'string' && data.startsWith('data:image/jpeg;base64,') && data.length <= MAX_AVATAR ? data : '';
+  if (!peer.name || (avatars.get(peer.name) || '') === data) return;
+  if (data) avatars.set(peer.name, data); else avatars.delete(peer.name);
+  repaintAvatars();
+}
+function setMyAvatar(data) {
+  myAvatar = data;
+  if (data) localStorage.setItem('hotaru-avatar', data); else localStorage.removeItem('hotaru-avatar');
+  for (const p of peers.values()) dcSend(p, { type: 'avatar', data });
+  showMyAvatar();
+  repaintAvatars();
+}
+function showMyAvatar() {
+  const el = $('myAvatar');
+  el.dataset.name = myName || $('nameInput').value.trim() || '?';
+  el.dataset.me = '1';
+  paintAvatar(el);
+  $('avatarRemove').hidden = !myAvatar;
+}
+// a picture file: the middle square, 96 px, as a JPEG
+async function avatarFrom(file) {
+  const bitmap = await createImageBitmap(file);
+  const side = Math.min(bitmap.width, bitmap.height);
+  const c = Object.assign(document.createElement('canvas'), { width: 96, height: 96 });
+  const g = c.getContext('2d');
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, 96, 96);
+  return c.toDataURL('image/jpeg', 0.82);
+}
+$('avatarPick').onclick = () => $('avatarFile').click();
+$('avatarFile').onchange = async () => {
+  const file = $('avatarFile').files[0];
+  $('avatarFile').value = '';
+  if (!file) return;
+  try { setMyAvatar(await avatarFrom(file)); } catch { addSystem("Couldn't use that picture."); }
+};
+$('avatarRemove').onclick = () => setMyAvatar('');
+showMyAvatar();
 
 // ---------- files (PROTOCOL.md: Files) ----------
 // Files go straight from whoever shares them to each person who downloads them, over the same

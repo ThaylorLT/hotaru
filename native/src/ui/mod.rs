@@ -30,6 +30,7 @@ use crate::util::now_ms;
 
 slint::include_modules!();
 
+mod avatar;
 mod chat;
 mod settings;
 mod updater;
@@ -90,6 +91,11 @@ pub fn run_window() -> Result<()> {
                 v.enter_room(&name, &room.label, &link);
             }
             let (commands, rx) = mpsc::unbounded_channel();
+            // our picture goes to everyone we connect to
+            let avatar = view.borrow().settings.avatar.clone();
+            if !avatar.is_empty() {
+                let _ = commands.send(Command::Avatar(avatar));
+            }
             view.borrow_mut().commands = Some(commands);
             let frontend = Arc::new(Window::default());
             let opts = Options { link, name, bitrate_kbps: None, media: view.borrow().settings.media.clone() };
@@ -151,6 +157,10 @@ pub fn run_window() -> Result<()> {
         let view = view.clone();
         move |id, percent| view.borrow_mut().set_voice_volume(&id, percent)
     });
+    ui.on_person_toggle({
+        let view = view.clone();
+        move |id, what| view.borrow_mut().person_toggle(&id, &what)
+    });
     ui.on_join_voice({
         let view = view.clone();
         move || view.borrow().command(Command::JoinVoice)
@@ -210,6 +220,18 @@ pub fn run_window() -> Result<()> {
     ui.on_setting({
         let view = view.clone();
         move |key, value| view.borrow_mut().change_setting(&key, value)
+    });
+    ui.on_choose_avatar({
+        let view = view.clone();
+        move || view.borrow().choose_avatar()
+    });
+    ui.on_remove_avatar({
+        let view = view.clone();
+        move || view.borrow_mut().set_avatar(String::new())
+    });
+    ui.on_accent_picked({
+        let view = view.clone();
+        move |h, s, v, done| view.borrow_mut().pick_accent(h, s, v, done)
     });
     ui.on_focus_changed(|| {});
     ui.on_set_volume({
@@ -345,6 +367,8 @@ struct PeerView {
     /// their voice state (None until they've told us), and whether they're talking
     voice: Option<VoiceState>,
     speaking: bool,
+    /// their screen came with sound
+    screen_audio: bool,
 }
 
 /// What the window shows, kept on the main thread.
@@ -392,10 +416,16 @@ struct View {
     typing_timer: slint::Timer,
     /// when we last told the room we're typing
     typed_at: Option<Instant>,
+    /// whose screens we've hidden (the person menu), by name, until we leave
+    hidden: std::collections::HashSet<String>,
+    /// profile pictures, by name (ours: `settings.avatar`)
+    avatars: HashMap<String, slint::Image>,
+    my_avatar: Option<slint::Image>,
 }
 
 impl View {
     fn new(ui: &MainWindow, settings: Settings) -> View {
+        let my_avatar = crate::preview::decode_thumb(&settings.avatar);
         let view = View {
             ui: ui.as_weak(),
             settings,
@@ -429,6 +459,9 @@ impl View {
             typing: HashMap::new(),
             typing_timer: slint::Timer::default(),
             typed_at: None,
+            hidden: Default::default(),
+            avatars: HashMap::new(),
+            my_avatar,
         };
         ui.set_members(ModelRc::from(view.members.clone()));
         ui.set_tiles(ModelRc::from(view.tiles.clone()));
@@ -479,9 +512,9 @@ impl View {
                 match change {
                     PeerChange::Joined | PeerChange::Here => {
                         if !self.peers.iter().any(|(p, _)| *p == id) {
-                            self.peers.push((id.clone(), PeerView { name: name.clone(), state: 0, sharing: false, voice: None, speaking: false }));
-                            if let Some(&percent) = self.settings.voice_volumes.get(&name).filter(|p| **p != 0) {
-                                self.command(Command::VoiceVolume { id: id.clone(), gain: voice_gain(percent) });
+                            self.peers.push((id.clone(), PeerView { name: name.clone(), state: 0, sharing: false, voice: None, speaking: false, screen_audio: false }));
+                            if self.heard_gain(&name) != 1.0 {
+                                self.command(Command::VoiceVolume { id: id.clone(), gain: self.heard_gain(&name) });
                             }
                         }
                         if change == PeerChange::Joined {
@@ -509,6 +542,14 @@ impl View {
                 self.refresh();
             }
             Event::Chat { msg, mine } => self.add_chat(msg, mine),
+            Event::Avatar { name, data } => {
+                match crate::preview::decode_thumb(&data) {
+                    Some(picture) => self.avatars.insert(name, picture),
+                    None => self.avatars.remove(&name),
+                };
+                self.refresh();
+                self.redraw_chat();
+            }
             Event::Typing { name } => {
                 self.typing.insert(name, Instant::now() + Duration::from_secs(5));
                 self.show_typing();
@@ -562,14 +603,24 @@ impl View {
                 if kind != "video" && kind != "audio" {
                     return;
                 }
-                if let Some((_, p)) = self.peers.iter_mut().find(|(p, _)| *p == id)
-                    && !p.sharing {
-                        p.sharing = true;
-                        self.system(&format!("{name} started sharing"));
+                let mut started = false;
+                if let Some((_, p)) = self.peers.iter_mut().find(|(p, _)| *p == id) {
+                    if !p.sharing {
+                        (p.sharing, p.screen_audio, started) = (true, false, true);
                     }
-                self.ensure_tile(&id, &name, false, "Connecting…");
-                if kind == "audio" {
-                    self.update_tile(&id, |t| t.has_audio = true);
+                    p.screen_audio |= kind == "audio";
+                }
+                if started {
+                    self.system(&format!("{name} started sharing"));
+                }
+                if self.hidden.contains(&name) {
+                    // hidden (the person menu): no tile, no sound
+                    self.command(Command::Volume { id: id.clone(), volume: 0.0, muted: true });
+                } else {
+                    self.ensure_tile(&id, &name, false, "Connecting…");
+                    if kind == "audio" {
+                        self.update_tile(&id, |t| t.has_audio = true);
+                    }
                 }
                 self.refresh();
             }
@@ -814,6 +865,9 @@ impl View {
             deaf: v.deaf,
             speaking: self.speaking,
             id: ME.into(),
+            avatar: self.avatar(&self.my_name.clone(), true),
+            voice_off: false,
+            hidden: false,
             voice_gain: 0,
             voice_db: "0 dB".into(),
             voice_louder: "".into(),
@@ -830,6 +884,9 @@ impl View {
                 deaf: v.deaf,
                 speaking: p.speaking,
                 id: id.clone().into(),
+                avatar: self.avatar(&p.name, false),
+                voice_off: self.settings.voice_muted.contains(&p.name),
+                hidden: self.hidden.contains(&p.name),
                 voice_gain: self.settings.voice_volumes.get(&p.name).copied().unwrap_or(0),
                 voice_db: db_text(self.settings.voice_volumes.get(&p.name).copied().unwrap_or(0)).into(),
                 voice_louder: louder_text(self.settings.voice_volumes.get(&p.name).copied().unwrap_or(0)).into(),
@@ -848,6 +905,9 @@ impl View {
         ui.set_in_voice(v.on);
         ui.set_voice_muted(v.muted);
         ui.set_voice_deaf(v.deaf);
+
+        let hidden: Vec<&str> = self.peers.iter().filter(|(_, p)| p.sharing && self.hidden.contains(&p.name)).map(|(_, p)| p.name.as_str()).collect();
+        ui.set_hidden_note(hidden_note(&hidden).into());
 
         let mut tabs = vec![Tab { id: "".into(), label: format!("All ({})", self.tiles.row_count()).into() }];
         tabs.extend(self.tiles.iter().map(|t| Tab { id: t.id.clone(), label: t.name.clone() }));
@@ -872,7 +932,15 @@ impl View {
     }
 }
 
-/// Same rule as the website: same person, within 5 minutes, no system line in between.
+/// The empty stage's note when the only screens shared are ones you've hidden.
+fn hidden_note(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => format!("{one}'s screen is hidden. Click their name to show it."),
+        _ => "The screens shared are hidden. Click a name to show one.".into(),
+    }
+}
+
 /// The window's winit events we need (a window has one hook for all of them): files dragged in
 /// and dropped (shared in the room; winit reports these on Windows and X11, not Wayland), and
 /// (Windows, our own title bar) being maximized some other way, like Win+Up.

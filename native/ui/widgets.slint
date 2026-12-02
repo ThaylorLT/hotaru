@@ -1,6 +1,7 @@
 // Small building blocks: buttons, checkboxes, segmented choices, the volume slider, text fields.
 
 import { Theme } from "theme.slint";
+import { Avatar } from "types.slint";
 
 export component Icon inherits Image {
     in property <color> tint: Theme.dim;
@@ -113,8 +114,10 @@ export component Check inherits Rectangle {
 // colors to pick one from (the settings menu's accent)
 export component Swatches inherits HorizontalLayout {
     in property <[color]> colors;
-    in property <int> selected;
+    in property <int> selected; // colors.length: the last swatch, any color
+    in property <color> custom; // that color, once picked (transparent: not yet)
     callback chosen(int);
+    callback pick-any(); // the last swatch: open the color picker
     spacing: 6px;
     alignment: start;
     for c[i] in root.colors: Rectangle {
@@ -132,6 +135,26 @@ export component Swatches inherits HorizontalLayout {
         ta := TouchArea {
             mouse-cursor: pointer;
             clicked => { root.chosen(i); }
+        }
+    }
+    // any color: a rainbow until one is picked
+    Rectangle {
+        property <bool> on: root.selected == root.colors.length;
+        width: 24px;
+        height: 24px;
+        border-radius: 12px;
+        border-width: on ? 2px : 1px;
+        border-color: on ? Theme.text : (any.has-hover ? Theme.dim : Theme.line);
+        Rectangle {
+            width: 16px;
+            height: 16px;
+            border-radius: 8px;
+            background: root.custom.alpha > 0 ? root.custom
+                : @linear-gradient(90deg, #ff4444 0%, #ffdd44 25%, #44dd66 50%, #44ccff 70%, #6666ff 85%, #ee55ee 100%);
+        }
+        any := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.pick-any(); }
         }
     }
 }
@@ -271,5 +294,109 @@ export component Field inherits Rectangle {
         selection-foreground-color: Theme.on-accent;
         accepted => { root.accepted(self.text); }
         edited => { root.edited(self.text); }
+    }
+}
+
+// Any color: saturation and brightness in the square, the hue on the bar below (h: 0-360,
+// s and v: 0-1). `picked` while dragging, with done = true when the mouse lets go.
+export component ColorPicker inherits VerticalLayout {
+    in-out property <float> h;
+    in-out property <float> s;
+    in-out property <float> v;
+    callback picked(float, float, float, bool);
+    spacing: 6px;
+    Rectangle {
+        height: 110px;
+        border-radius: 3px;
+        clip: true;
+        background: hsv(root.h, 1, 1);
+        Rectangle { background: @linear-gradient(90deg, #ffffff 0%, #ffffff00 100%); }
+        Rectangle { background: @linear-gradient(180deg, #00000000 0%, #000000 100%); }
+        // the picked spot
+        Rectangle {
+            x: root.s * parent.width - 6px;
+            y: (1 - root.v) * parent.height - 6px;
+            width: 12px;
+            height: 12px;
+            border-radius: 6px;
+            border-width: 2px;
+            border-color: #ffffff;
+            drop-shadow-blur: 2px;
+            drop-shadow-color: #0008;
+        }
+        square := TouchArea {
+            mouse-cursor: crosshair;
+            function at() {
+                root.s = clamp(self.mouse-x / self.width, 0, 1);
+                root.v = 1 - clamp(self.mouse-y / self.height, 0, 1);
+                root.picked(root.h, root.s, root.v, false);
+            }
+            pointer-event(e) => {
+                if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+                    self.at();
+                }
+                if e.button == PointerEventButton.left && e.kind == PointerEventKind.up {
+                    root.picked(root.h, root.s, root.v, true);
+                }
+            }
+            moved => { if self.pressed { self.at(); } }
+        }
+    }
+    Rectangle {
+        height: 14px;
+        border-radius: 3px;
+        background: @linear-gradient(90deg, #ff0000 0%, #ffff00 16.7%, #00ff00 33.3%, #00ffff 50%, #0000ff 66.7%, #ff00ff 83.3%, #ff0000 100%);
+        Rectangle {
+            x: root.h / 360 * parent.width - 3px;
+            width: 6px;
+            height: parent.height + 4px;
+            y: -2px;
+            border-radius: 2px;
+            border-width: 2px;
+            border-color: #ffffff;
+            drop-shadow-blur: 2px;
+            drop-shadow-color: #0008;
+        }
+        bar := TouchArea {
+            mouse-cursor: pointer;
+            function at() {
+                root.h = clamp(self.mouse-x / self.width, 0, 1) * 359.9;
+                root.picked(root.h, root.s, root.v, false);
+            }
+            pointer-event(e) => {
+                if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+                    self.at();
+                }
+                if e.button == PointerEventButton.left && e.kind == PointerEventKind.up {
+                    root.picked(root.h, root.s, root.v, true);
+                }
+            }
+            moved => { if self.pressed { self.at(); } }
+        }
+    }
+}
+
+// someone's profile picture in a circle, or their initial on their color
+export component AvatarView inherits Rectangle {
+    in property <Avatar> avatar;
+    in property <length> size: 16px;
+    width: size;
+    height: size;
+    border-radius: size / 2;
+    clip: true;
+    background: avatar.has-picture ? transparent : avatar.tint;
+    if avatar.has-picture: Image {
+        width: root.size;
+        height: root.size;
+        source: root.avatar.picture;
+        image-fit: cover;
+    }
+    if !avatar.has-picture: Text {
+        text: root.avatar.initial;
+        color: #ffffff;
+        font-size: root.size * 0.58;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
     }
 }

@@ -2,7 +2,7 @@
 
 import { Theme } from "theme.slint";
 import { Line } from "types.slint";
-import { Icon, Btn } from "widgets.slint";
+import { Icon, Btn, AvatarView } from "widgets.slint";
 
 export component ChatRow inherits Rectangle {
     in property <Line> line;
@@ -24,6 +24,13 @@ export component ChatRow inherits Rectangle {
             opacity: !line.cont || ta.has-hover ? 1 : 0;
             vertical-alignment: top;
         }
+        // their picture on a run's first line (the space kept on the others, like the name)
+        if !line.sys: VerticalLayout {
+            alignment: start;
+            padding-top: 1px;
+            AvatarView { avatar: line.avatar; size: 16px; opacity: line.cont ? 0 : 1; }
+        }
+        if !line.sys: Rectangle { width: 6px; }
         if !line.sys: Text {
             // kept (invisible) on following lines, so their text lines up with the first one
             text: line.name;
