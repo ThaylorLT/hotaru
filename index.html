@@ -102,7 +102,8 @@
   /* main window */
   #app { display: none; height: 100%; grid-template-columns: 220px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) 22px; }
   #side { background: var(--panel); backdrop-filter: var(--glass); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
-  #roomLabel { padding: 7px 10px; font-weight: 600; border-bottom: 1px solid var(--line); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #roomLabel { display: flex; align-items: center; gap: 4px; padding: 4px 6px 4px 10px; min-height: 31px; font-weight: 600; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  #roomName { flex: 1; overflow: hidden; text-overflow: ellipsis; }
   #roomLabel .ic { color: var(--dim); margin-right: 4px; }
   .section { padding: 8px 10px 3px; color: var(--dim); font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; }
   #members { flex: 1; overflow-y: auto; }
@@ -187,8 +188,22 @@
   .msg .quote .avatar { width: 14px; height: 14px; font-size: 8px; }
   .msg .quote b { font-weight: 600; }
   .msg .quote .q-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-  .msg .reply-btn { position: absolute; right: 8px; top: 2px; display: none; padding: 1px 8px; font-size: 12px; }
-  .msg:not(.sys):hover .reply-btn { display: block; }
+  #cropPop { position: fixed; inset: 0; z-index: 80; display: grid; place-items: center; background: #0009; }
+  #cropPop[hidden] { display: none; }
+  #cropPop .box { padding: 16px; background: var(--popup); border: 1px solid var(--line); border-radius: 6px; display: grid; gap: 10px; }
+  #cropPop .box b { font-size: 15px; }
+  #cropArea { position: relative; justify-self: center; overflow: hidden; cursor: move; touch-action: none; }
+  #cropArea canvas { display: block; }
+  #cropSel { position: absolute; border: 2px solid #fff; box-shadow: 0 0 0 999px #000a; border-radius: 0; }
+  #cropSel::after { content: ''; position: absolute; inset: -1px; border: 1px solid #fff8; border-radius: 50%; }
+  #cropPop .row { display: flex; align-items: center; gap: 8px; }
+  #cropPop .row input { flex: 1; accent-color: var(--accent); }
+  #cropPop .btns { display: flex; justify-content: flex-end; gap: 6px; }
+  #msgMenu { position: fixed; z-index: 60; min-width: 140px; padding: 4px; background: var(--popup); border: 1px solid var(--line); border-radius: 4px;
+    box-shadow: 0 4px 14px #0006; }
+  #msgMenu[hidden], #msgMenu button[hidden] { display: none; }
+  #msgMenu button { display: block; width: 100%; text-align: left; padding: 5px 10px; background: none; border: none; color: var(--text); }
+  #msgMenu button:hover { background: var(--hover); }
   .msg.flash { background: color-mix(in srgb, var(--accent) 18%, transparent); transition: background .3s; }
   #replyBar { position: absolute; left: 0; right: 0; bottom: 100%; z-index: 38; display: flex; align-items: center; gap: 5px; height: 24px; padding: 0 4px 0 10px;
     background: var(--panel2); border: 1px solid var(--line); font-size: 12px; color: var(--dim); }
@@ -310,7 +325,7 @@
 </head>
 <body>
 <div id="bubbles"><i style="left:12%;top:22%;width:140px;height:140px;margin:-70px"></i><i style="left:20%;top:70%;width:76px;height:76px;margin:-38px"></i><i style="left:82%;top:18%;width:92px;height:92px;margin:-46px"></i><i style="left:88%;top:62%;width:180px;height:180px;margin:-90px"></i><i style="left:70%;top:86%;width:56px;height:56px;margin:-28px"></i><i style="left:35%;top:90%;width:40px;height:40px;margin:-20px"></i></div>
-<div id="themePop" hidden><div class="tp-title">Profile picture</div><div class="tp-profile"><span class="avatar" id="myAvatar"></span><button id="avatarPick">Choose…</button><button id="avatarRemove">Remove</button><input type="file" id="avatarFile" accept="image/*" hidden></div><div class="tp-title">Theme</div><div class="tp-themes"></div><div class="tp-title">Accent</div><div class="tp-accents"></div><div class="tp-title tp-chat">Chat</div><label><input type="checkbox" id="msgSound"> Message sound</label></div>
+<div id="themePop" hidden><div class="tp-title">Profile picture</div><div class="tp-profile"><span class="avatar" id="myAvatar"></span><button id="avatarPick">Choose…</button><button id="avatarRemove">Remove</button><input type="file" id="avatarFile" accept="image/*" hidden></div><div class="tp-title">Theme</div><div class="tp-themes"></div><div class="tp-title">Accent</div><div class="tp-accents"></div><div class="tp-title tp-chat">Chat</div><label><input type="checkbox" id="msgSound"> Message sound</label><label><input type="checkbox" id="chatNotices"> Show joins, leaves and sharing</label></div>
 <svg style="display:none" aria-hidden="true">
   <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></symbol>
   <symbol id="i-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></symbol>
@@ -320,6 +335,7 @@
   <symbol id="i-speaker" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></symbol>
   <symbol id="i-speaker-off" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="m16 9 6 6m0-6-6 6"/></symbol>
   <symbol id="i-maximize" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+  <symbol id="i-popout" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><rect x="12" y="11" width="7" height="6" rx="1" fill="currentColor"/></symbol>
   <symbol id="i-minimize" viewBox="0 0 24 24"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></symbol>
   <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4"/></symbol>
   <symbol id="i-mic-off" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4M3 3l18 18"/></symbol>
@@ -343,7 +359,7 @@
 
 <div id="app">
   <aside id="side">
-    <div id="roomLabel"><svg class="ic"><use href="#i-lock"/></svg><span id="roomName"></span></div>
+    <div id="roomLabel"><svg class="ic"><use href="#i-lock"/></svg><span id="roomName"></span><button class="icon-btn theme-btn" title="Settings"></button></div>
     <div class="section">In this room</div>
     <div id="members"></div>
     <div id="controls">
@@ -366,7 +382,7 @@
     <section id="chat">
       <div id="messages"></div>
       <div id="volPop" hidden><div class="vp-face"></div><div class="vp-name"></div><button id="vpChange">Change picture…</button><div class="vp-others"><label><input type="checkbox" id="vpMute"> Mute their voice</label><label><input type="checkbox" id="vpHide"> Hide their screen and camera</label><div class="vp-head"><div class="vp-title"></div><button id="vpReset">Reset</button></div><div class="vp-row"><button id="vpDown">−</button><span id="vpVal"><span id="vpDb">0 dB</span></span><button id="vpUp">+</button><small id="vpLouder"></small></div></div></div>
-      <form id="chatForm"><button type="button" id="attach" class="icon-btn" title="Share files"></button><button type="button" id="emojiBtn" class="icon-btn" title="Emoji"></button><div id="emojiPop" hidden></div><div id="suggestPop" hidden></div><div id="replyBar" hidden>Replying to <b></b><span></span><button type="button" title="Stop replying (Esc)">✕</button></div><div id="typing" hidden><span></span><b>.</b><b>.</b><b>.</b></div><input id="chatInput" placeholder="Message" maxlength="2000" autocomplete="off"><input type="file" id="filePick" multiple hidden></form>
+      <form id="chatForm"><button type="button" id="attach" class="icon-btn" title="Share files"></button><button type="button" id="emojiBtn" class="icon-btn" title="Emoji"></button><div id="emojiPop" hidden></div><div id="suggestPop" hidden></div><div id="cropPop" hidden><div class="box"><b>Crop your picture</b><div id="cropArea"><canvas></canvas><div id="cropSel"></div></div><div class="row"><small>Size</small><input type="range" id="cropSize"></div><div class="btns"><button type="button" id="cropCancel">Cancel</button><button type="button" id="cropUse" class="primary">Use picture</button></div></div></div><div id="msgMenu" hidden><button type="button" data-do="reply">Reply</button><button type="button" data-do="copy">Copy text</button></div><div id="replyBar" hidden>Replying to <b></b><span></span><button type="button" title="Stop replying (Esc)">✕</button></div><div id="typing" hidden><span></span><b>.</b><b>.</b><b>.</b></div><input id="chatInput" placeholder="Message" maxlength="2000" autocomplete="off"><input type="file" id="filePick" multiple hidden></form>
     </section>
   </main>
   <footer id="status">
@@ -374,7 +390,6 @@
     <span id="stConn"></span>
     <span class="grow"></span>
     <span id="stShare"></span>
-    <button class="icon-btn theme-btn"></button>
   </footer>
 </div>
 
@@ -660,7 +675,16 @@ function showTile(key, stream, label, isLocal, peerId = 'me') {
   }
   const grow = document.createElement('span');
   grow.className = 'grow';
-  bar.append(grow, button('maximize', 'Fullscreen', () => toggleFullscreen(tile)));
+  bar.append(grow);
+  // pop-out: the browser's own small window, on top of other windows (not in Firefox, which has
+  // its own button on the video instead)
+  if (document.pictureInPictureEnabled) {
+    bar.append(button('popout', 'Pop out', () => {
+      if (document.pictureInPictureElement === v) document.exitPictureInPicture();
+      else v.requestPictureInPicture().catch(() => {});
+    }));
+  }
+  bar.append(button('maximize', 'Fullscreen', () => toggleFullscreen(tile)));
 
   frame.append(v, name, bar);
   tile.append(frame);
@@ -705,7 +729,7 @@ function setTheme(theme, save) {
   if (save) localStorage.setItem('telinha-theme', theme);
   for (const b of document.querySelectorAll('.theme-btn')) {
     b.replaceChildren(icon('sliders'));
-    b.title = 'Theme';
+    b.title = 'Settings';
   }
   fillThemePop();
 }
@@ -889,7 +913,7 @@ async function onServerMessage(msg) {
     pending.delete(msg.id);
     const p = byId(msg.id);
     if (!p) return;
-    if (p.name !== '…') addSystem(`${p.name} left`);
+    if (p.name !== '…') addNotice(`${p.name} left`);
     closePeer(p.key);
   }
   if (msg.type === 'signal') {
@@ -961,7 +985,7 @@ function createPeer(id, initiator) {
     if (!stream) return;
     if (stream.id.startsWith(VOICE)) return attachVoice(peer, stream); // their microphone
     if (stream.id.startsWith(CAMERA)) return showCamera(peer, stream, key); // their camera: its own tile
-    if (!peer.streams.has(stream.id)) addSystem(`${peer.name} started sharing`);
+    if (!peer.streams.has(stream.id)) addNotice(`${peer.name} started sharing`);
     peer.streams.add(stream.id);
     showTile(stream.id, stream, peer.name, false, key);
     renderMembers();
@@ -1029,7 +1053,7 @@ function dropOrphan(peer, replaced = false) {
   if (replaced) return;
   setTimeout(() => {
     const back = peer.cid && [...peers.values()].some((p) => !p.orphan && p.cid === peer.cid);
-    if (!back && peer.name !== '…') addSystem(`${peer.name} left`);
+    if (!back && peer.name !== '…') addNotice(`${peer.name} left`);
   }, 5000);
 }
 
@@ -1090,14 +1114,14 @@ async function onSignal(from, data) {
         if (knownCids.has(peer.cid)) peer.isNew = false; // back after a server restart, not new
         knownCids.add(peer.cid);
       }
-      if (peer.isNew) { addSystem(`${peer.name} joined`); peer.isNew = false; }
+      if (peer.isNew) { addNotice(`${peer.name} joined`); peer.isNew = false; }
       document.querySelectorAll(`.tile[data-peer="${peer.key}"] .label`).forEach((s) => {
         s.textContent = peer.name + (s.closest('.tile').dataset.key.startsWith(CAMERA) ? ' (camera)' : '');
       });
       renderMembers();
       layout();
     } else if (data.cameraOff) {
-      if (peer.cameras.size) addSystem(`${peer.name} turned their camera off`);
+      if (peer.cameras.size) addNotice(`${peer.name} turned their camera off`);
       peer.cameras.forEach(removeTile);
       peer.cameras.clear();
       renderMembers();
@@ -1199,7 +1223,7 @@ function addCameraTrack(peer) {
   }).sender;
 }
 function showCamera(peer, stream, key) {
-  if (!peer.cameras.has(stream.id)) addSystem(`${peer.name} turned their camera on`);
+  if (!peer.cameras.has(stream.id)) addNotice(`${peer.name} turned their camera on`);
   peer.cameras.add(stream.id);
   showTile(stream.id, stream, `${peer.name} (camera)`, false, key);
   renderMembers();
@@ -1446,7 +1470,7 @@ function onVoiceState(peer, m) {
   const key = peer.cid || peer.key;
   const was = voiceSeen.get(key);
   // the first state we hear is how things are; after that, changes are news
-  if (was !== undefined && was !== st.on) addSystem(`${peer.name} ${st.on ? 'joined' : 'left'} voice`);
+  if (was !== undefined && was !== st.on) addNotice(`${peer.name} ${st.on ? 'joined' : 'left'} voice`);
   voiceSeen.set(key, st.on);
   peer.voiceState = st;
   renderMembers();
@@ -1561,10 +1585,8 @@ function messageEl(m) {
   }
   // on continuation lines the name is invisible but still takes its space, so the text stays aligned
   el.dataset.id = m.id;
-  // Reply (on hover), and for a reply: the message it answers, above it (click: go to it)
-  const replyBtn = Object.assign(document.createElement('button'), { className: 'reply-btn', textContent: 'Reply', type: 'button' });
-  replyBtn.onclick = () => replyTo(m);
-  el.append(replyBtn);
+  // right-click: Reply, Copy text; and for a reply: the message it answers, above it (click: go to it)
+  el.oncontextmenu = (e) => openMsgMenu(e, m);
   if (m.reply) {
     const q = document.createElement('div');
     q.className = 'quote';
@@ -1656,6 +1678,13 @@ function addChat(m) {
   if (file && file.from !== cid && isGif(file.name) && file.size <= GIF_AUTO_BYTES) getFile(msg.id, true);
 }
 
+// someone joined, left, started or stopped sharing, turned their camera on or off: in the chat
+// unless the settings say not to (they can flood it)
+let chatNotices = localStorage.getItem('hotaru-chat-notices') !== 'off';
+function addNotice(text) {
+  if (chatNotices) addSystem(text);
+}
+
 function addSystem(text) {
   const msg = { id: 'sys-' + crypto.randomUUID(), ts: Date.now(), text, sys: true };
   seenIds.add(msg.id);
@@ -1680,6 +1709,27 @@ function stopReplying() {
   $('chatForm').classList.remove('replying');
 }
 $('replyBar').querySelector('button').onclick = stopReplying;
+// the right-click menu on a message
+let menuMsg = null;
+function openMsgMenu(e, m) {
+  if (window.getSelection()?.toString()) return; // selected text: the browser's own menu (copy)
+  e.preventDefault();
+  menuMsg = m;
+  const menu = $('msgMenu');
+  menu.querySelector('[data-do="copy"]').hidden = !!m.file;
+  menu.hidden = false;
+  menu.style.left = `${Math.min(e.clientX, innerWidth - menu.offsetWidth - 4)}px`;
+  menu.style.top = `${Math.min(e.clientY, innerHeight - menu.offsetHeight - 4)}px`;
+}
+$('msgMenu').onclick = (e) => {
+  const what = e.target.dataset.do;
+  if (what === 'reply') replyTo(menuMsg);
+  if (what === 'copy') navigator.clipboard?.writeText(menuMsg.text).catch(() => {});
+  $('msgMenu').hidden = true;
+};
+document.addEventListener('click', (e) => { if (!$('msgMenu').contains(e.target)) $('msgMenu').hidden = true; });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('msgMenu').hidden = true; });
+$('messages').addEventListener('scroll', () => { $('msgMenu').hidden = true; });
 $('chatInput').addEventListener('keydown', (e) => { if (e.key === 'Escape' && replying && $('suggestPop').hidden) stopReplying(); });
 // a quote clicked: scroll to the message it answers and light it up (if it's still here)
 function jumpTo(id) {
@@ -1778,6 +1828,11 @@ window.addEventListener('focus', seen);
 
 let messageSound = localStorage.getItem('hotaru-message-sound') !== 'off';
 $('msgSound').checked = messageSound;
+$('chatNotices').checked = chatNotices;
+$('chatNotices').onchange = () => {
+  chatNotices = $('chatNotices').checked;
+  localStorage.setItem('hotaru-chat-notices', chatNotices ? 'on' : 'off');
+};
 $('msgSound').onchange = () => {
   messageSound = $('msgSound').checked;
   localStorage.setItem('hotaru-message-sound', messageSound ? 'on' : 'off');
@@ -1903,18 +1958,73 @@ function showMyAvatar() {
 async function avatarFrom(file) {
   const bitmap = await createImageBitmap(file);
   const side = Math.min(bitmap.width, bitmap.height);
+  return squareJpeg(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side);
+}
+// this square of a picture, 96 px, as a JPEG
+function squareJpeg(bitmap, x, y, side) {
   const c = Object.assign(document.createElement('canvas'), { width: 96, height: 96 });
   const g = c.getContext('2d');
   g.imageSmoothingQuality = 'high';
-  g.drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, 96, 96);
+  g.drawImage(bitmap, x, y, side, side, 0, 0, 96, 96);
   return c.toDataURL('image/jpeg', 0.82);
 }
+// the crop dialog: the picture fitted in 300×300, a square to drag and size (slider or wheel)
+const crop = { bitmap: null, scale: 1, x: 0, y: 0, size: 0, w: 0, h: 0 };
+function drawCrop() {
+  Object.assign($('cropSel').style, { left: `${crop.x}px`, top: `${crop.y}px`, width: `${crop.size}px`, height: `${crop.size}px` });
+  $('cropSize').value = crop.size;
+}
+function resizeCrop(size) {
+  const cx = crop.x + crop.size / 2, cy = crop.y + crop.size / 2;
+  crop.size = Math.max(Math.min(32, crop.w, crop.h), Math.min(size, crop.w, crop.h));
+  crop.x = Math.max(0, Math.min(crop.w - crop.size, cx - crop.size / 2));
+  crop.y = Math.max(0, Math.min(crop.h - crop.size, cy - crop.size / 2));
+  drawCrop();
+}
+async function openCrop(file) {
+  const bitmap = await createImageBitmap(file);
+  crop.bitmap = bitmap;
+  crop.scale = Math.min(300 / bitmap.width, 300 / bitmap.height);
+  crop.w = Math.round(bitmap.width * crop.scale);
+  crop.h = Math.round(bitmap.height * crop.scale);
+  const canvas = $('cropArea').querySelector('canvas');
+  Object.assign(canvas, { width: crop.w, height: crop.h });
+  canvas.getContext('2d').drawImage(bitmap, 0, 0, crop.w, crop.h);
+  Object.assign($('cropArea').style, { width: `${crop.w}px`, height: `${crop.h}px` });
+  crop.size = Math.min(crop.w, crop.h);
+  crop.x = (crop.w - crop.size) / 2;
+  crop.y = (crop.h - crop.size) / 2;
+  Object.assign($('cropSize'), { min: Math.min(32, crop.size), max: crop.size });
+  drawCrop();
+  $('cropPop').hidden = false;
+}
+$('cropArea').onpointerdown = (e) => {
+  e.preventDefault();
+  $('cropArea').setPointerCapture(e.pointerId);
+  const start = { mx: e.clientX, my: e.clientY, x: crop.x, y: crop.y };
+  $('cropArea').onpointermove = (ev) => {
+    crop.x = Math.max(0, Math.min(crop.w - crop.size, start.x + ev.clientX - start.mx));
+    crop.y = Math.max(0, Math.min(crop.h - crop.size, start.y + ev.clientY - start.my));
+    drawCrop();
+  };
+};
+$('cropArea').onpointerup = () => { $('cropArea').onpointermove = null; };
+$('cropArea').onwheel = (e) => { e.preventDefault(); resizeCrop(crop.size + (e.deltaY > 0 ? -12 : 12)); };
+$('cropSize').oninput = () => resizeCrop(Number($('cropSize').value));
+$('cropCancel').onclick = () => { $('cropPop').hidden = true; crop.bitmap = null; };
+$('cropUse').onclick = () => {
+  const s = crop.scale;
+  setMyAvatar(squareJpeg(crop.bitmap, crop.x / s, crop.y / s, crop.size / s));
+  $('cropPop').hidden = true;
+  crop.bitmap = null;
+};
+$('cropPop').onclick = (e) => e.stopPropagation(); // (the settings menu stays open behind it)
 $('avatarPick').onclick = () => $('avatarFile').click();
 $('avatarFile').onchange = async () => {
   const file = $('avatarFile').files[0];
   $('avatarFile').value = '';
   if (!file) return;
-  try { setMyAvatar(await avatarFrom(file)); } catch { addSystem("Couldn't use that picture."); }
+  try { await openCrop(file); } catch { addSystem("Couldn't use that picture."); }
 };
 $('avatarRemove').onclick = () => setMyAvatar('');
 showMyAvatar();

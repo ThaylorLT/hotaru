@@ -9,12 +9,20 @@ export component ChatRow inherits Rectangle {
     // lit up a moment after "jump to the message this answers"
     in property <bool> flash;
     callback file-action(string);
-    callback reply(); // the Reply button (on hover)
+    callback reply(); // right-click → Reply
+    callback copy-text(); // right-click → Copy text
     callback jump(string); // the quote above a reply: show the message it answers
     callback flashed(length); // where this row is, to scroll to it
     changed flash => { if root.flash { root.flashed(root.y); } }
     background: root.flash ? Theme.accent.with-alpha(0.18) : ta.has-hover ? Theme.panel : transparent;
     animate background { duration: 300ms; }
+    // right-click a message: Reply, Copy text
+    ContextMenuArea {
+    enabled: !line.sys && line.id != "";
+    Menu {
+        MenuItem { title: "Reply"; activated => { root.reply(); } }
+        if !line.file: MenuItem { title: "Copy text"; activated => { root.copy-text(); } }
+    }
     // the row's contents inside it: hovering the (selectable) text counts as hovering the row
     ta := TouchArea {
     VerticalLayout {
@@ -159,21 +167,6 @@ export component ChatRow inherits Rectangle {
         }
     }
     }
-        // hovering a message: Reply, at its right
-        if ta.has-hover && !line.sys && line.id != "": Rectangle {
-            x: parent.width - self.width - 8px;
-            y: 2px;
-            width: 54px;
-            height: 20px;
-            border-radius: 3px;
-            border-width: 1px;
-            border-color: Theme.line;
-            background: rb.has-hover ? Theme.hover : Theme.panel2;
-            Text { text: "Reply"; color: Theme.text; font-size: 12px; }
-            rb := TouchArea {
-                mouse-cursor: pointer;
-                clicked => { root.reply(); }
-            }
-        }
+    }
     }
 }

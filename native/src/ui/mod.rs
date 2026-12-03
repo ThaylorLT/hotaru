@@ -32,6 +32,7 @@ slint::include_modules!();
 
 mod avatar;
 mod chat;
+mod popout;
 mod settings;
 mod updater;
 mod volume;
@@ -120,6 +121,16 @@ pub fn run_window() -> Result<()> {
     ui.on_reply_to({
         let view = view.clone();
         move |id| view.borrow_mut().reply_to(&id)
+    });
+    ui.on_copy_line({
+        let view = view.clone();
+        move |id| {
+            let v = view.borrow();
+            if let Some(e) = v.chat.iter().find(|e| e.id == id.as_str())
+                && let Ok(mut clipboard) = arboard::Clipboard::new() {
+                    let _ = clipboard.set_text(e.text.clone());
+                }
+        }
     });
     ui.on_cancel_reply({
         let view = view.clone();
@@ -240,6 +251,10 @@ pub fn run_window() -> Result<()> {
         let view = view.clone();
         move || view.borrow().choose_avatar()
     });
+    ui.on_crop_done({
+        let view = view.clone();
+        move |use_it| view.borrow_mut().crop_done(use_it)
+    });
     ui.on_remove_avatar({
         let view = view.clone();
         move || view.borrow_mut().set_avatar(String::new())
@@ -270,6 +285,13 @@ pub fn run_window() -> Result<()> {
         let view = view.clone();
         move |id| view.borrow_mut().fullscreen(Some(id.to_string()))
     });
+    ui.on_pop_out({
+        let view = view.clone();
+        move |id| {
+            let v = view.clone();
+            view.borrow_mut().pop_out(&id, &v)
+        }
+    });
     ui.on_exit_fullscreen({
         let view = view.clone();
         move || view.borrow_mut().fullscreen(None)
@@ -285,6 +307,7 @@ pub fn run_window() -> Result<()> {
     ui.window().on_close_requested({
         let view = view.clone();
         move || {
+            view.borrow_mut().close_popouts();
             view.borrow().command(Command::Leave);
             slint::CloseRequestResponse::HideWindow
         }
@@ -293,7 +316,10 @@ pub fn run_window() -> Result<()> {
     #[cfg(target_os = "windows")]
     crate::titlebar::attach(&ui, {
         let view = view.clone();
-        move || view.borrow().command(Command::Leave)
+        move || {
+            view.borrow_mut().close_popouts();
+            view.borrow().command(Command::Leave)
+        }
     });
     window_events(&ui, &view);
     ui.on_paste_files({
@@ -456,6 +482,9 @@ struct View {
     /// the message we're answering (the bar above the message box)
     replying: Option<crate::events::Reply>,
     my_avatar: Option<slint::Image>,
+    /// a picture being cropped (avatar.rs), and how much it's shrunk on screen
+    cropping: Option<(image::DynamicImage, f32)>,
+    popouts: HashMap<String, PopOutWindow>, // tile id → its own window (popout.rs)
 }
 
 impl View {
@@ -500,6 +529,8 @@ impl View {
             avatars: HashMap::new(),
             replying: None,
             my_avatar,
+            cropping: None,
+            popouts: HashMap::new(),
         };
         ui.set_members(ModelRc::from(view.members.clone()));
         ui.set_tiles(ModelRc::from(view.tiles.clone()));
@@ -522,6 +553,7 @@ impl View {
         self.lines.set_vec(Vec::new());
         self.take_reply();
         self.tiles.set_vec(Vec::new());
+        self.close_popouts();
         self.sharing = false;
         self.share_description.clear();
         self.audio_status.clear();
@@ -557,7 +589,7 @@ impl View {
                             }
                         }
                         if change == PeerChange::Joined {
-                            self.system(&format!("{name} joined"));
+                            self.notice(&format!("{name} joined"));
                         }
                     }
                     PeerChange::Connected | PeerChange::Failed => {
@@ -570,7 +602,7 @@ impl View {
                         self.peers.retain(|(p, _)| *p != id);
                         self.remove_tile(&id);
                         self.remove_tile(&format!("{id}/camera"));
-                        self.system(&format!("{name} left"));
+                        self.notice(&format!("{name} left"));
                     }
                     PeerChange::Kept => {} // same connection, same row
                     PeerChange::Replaced | PeerChange::Gone => {
@@ -626,7 +658,7 @@ impl View {
                         p.speaking = false;
                     }
                     if news {
-                        self.system(&format!("{name} {} voice", if state.on { "joined" } else { "left" }));
+                        self.notice(&format!("{name} {} voice", if state.on { "joined" } else { "left" }));
                     }
                 }
                 self.refresh();
@@ -652,7 +684,7 @@ impl View {
                     p.screen_audio |= kind == "audio";
                 }
                 if started {
-                    self.system(&format!("{name} started sharing"));
+                    self.notice(&format!("{name} started sharing"));
                 }
                 if self.hidden.contains(&name) {
                     // hidden (the person menu): no tile, no sound
@@ -673,7 +705,7 @@ impl View {
                     p.camera = true;
                 }
                 if turned_on {
-                    self.system(&format!("{name} turned their camera on"));
+                    self.notice(&format!("{name} turned their camera on"));
                 }
                 if !self.hidden.contains(&name) {
                     self.ensure_tile(&id, &format!("{name} (camera)"), false, "Connecting…");
@@ -686,7 +718,7 @@ impl View {
                     p.camera = false;
                 }
                 self.remove_tile(&id);
-                self.system(&format!("{name} turned their camera off"));
+                self.notice(&format!("{name} turned their camera off"));
                 self.refresh();
             }
             Event::CameraOn { .. } => {
@@ -711,7 +743,7 @@ impl View {
                     p.sharing = false;
                 }
                 self.remove_tile(&id);
-                self.system(&format!("{name} stopped sharing"));
+                self.notice(&format!("{name} stopped sharing"));
                 self.refresh();
             }
             Event::Frame { id, frame } => self.show_frame(&id, frame),
@@ -849,6 +881,7 @@ impl View {
         if let Some(i) = self.tiles.iter().position(|t| t.id == id) {
             self.tiles.remove(i);
         }
+        self.close_popout(id);
         if self.fullscreen_id.as_deref() == Some(id) {
             self.fullscreen(None);
         }
@@ -861,6 +894,7 @@ impl View {
     fn show_frame(&mut self, id: &str, frame: Frame) {
         let aspect = frame.width() as f32 / frame.height().max(1) as f32;
         let image = slint::Image::from_rgba8(frame);
+        self.popout_frame(id, &image, aspect);
         self.update_tile(id, |t| {
             t.aspect = aspect;
             t.frame = image;
@@ -918,6 +952,14 @@ impl View {
     }
 
     // --- chat
+
+    /// Someone joined, left, started or stopped sharing, turned their camera on or off: in the
+    /// chat unless the settings say not to (they can flood it).
+    fn notice(&mut self, text: &str) {
+        if self.settings.chat_notices {
+            self.system(text);
+        }
+    }
 
     fn system(&mut self, text: &str) {
         self.insert_chat(ChatEntry {

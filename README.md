@@ -35,12 +35,15 @@ or one at a time, with a chat on the side.
 - **Voice.** Join voice to talk, with or without anyone sharing a screen. Mute (Ctrl+Shift+M),
   deafen (Ctrl+Shift+D), and a green ring shows who's talking.
 - **Camera.** Turn yours on next to (or instead of) a screen share: it shows as its own picture.
+- **Pop out.** Any screen or camera can go in a small window that stays on top of your other
+  windows, so you can keep watching while you do something else.
 - **Pictures, emoji and replies in chat.** Shared pictures show a preview right away, GIFs play in
-  the chat, there's an emoji picker next to the message box, and any message can be replied to.
+  the chat, there's an emoji picker next to the message box, and any message can be replied to
+  (right-click it).
 - **Themes.** Dark, Light, OLED black, Night, and a glossy Frutiger Aero one, each with an accent
   color to pick (or any color you like), in the app's settings and behind the sliders button on
   the website.
-- **Profile pictures.** Pick one in the settings: everyone sees it next to your name.
+- **Profile pictures.** Pick one in the settings and crop it: everyone sees it next to your name.
 - **Per person.** Click someone's name to mute their voice for you, hide their screen, or set
   how loud they are.
 - **Files.** Drop a file in the chat (📎) and anyone in the room can download it, straight from

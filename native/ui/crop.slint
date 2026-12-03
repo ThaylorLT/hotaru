@@ -1,0 +1,113 @@
+// Cropping a new profile picture: a square to move (drag) and size (the slider, or the mouse
+// wheel), over the picture; outside it is dimmed, and the circle is how it will look.
+
+import { Slider } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Btn } from "widgets.slint";
+
+export component CropDialog inherits Rectangle {
+    in property <image> source;
+    // the picture's size on screen (src/ui/avatar.rs fits it in 300×300)
+    in property <length> img-w;
+    in property <length> img-h;
+    // the square, on screen
+    in-out property <length> sel-x;
+    in-out property <length> sel-y;
+    in-out property <length> sel-size;
+    callback use-it();
+    callback cancel();
+    property <length> smallest: min(32px, min(root.img-w, root.img-h));
+    property <length> largest: min(root.img-w, root.img-h);
+
+    // a new size, around the same middle, kept inside the picture
+    function resize(size: length) {
+        let cx = root.sel-x + root.sel-size / 2;
+        let cy = root.sel-y + root.sel-size / 2;
+        root.sel-size = clamp(size, root.smallest, root.largest);
+        root.sel-x = clamp(cx - root.sel-size / 2, 0px, root.img-w - root.sel-size);
+        root.sel-y = clamp(cy - root.sel-size / 2, 0px, root.img-h - root.sel-size);
+    }
+
+    background: #0009;
+    TouchArea { } // nothing behind it gets clicks
+    Rectangle {
+        width: 344px;
+        height: box.preferred-height;
+        background: Theme.popup;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: Theme.line;
+        box := VerticalLayout {
+            padding: 16px;
+            spacing: 10px;
+            Text { text: "Crop your picture"; color: Theme.text; font-weight: 600; font-size: Theme.font + 2px; }
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: root.img-w;
+                    height: root.img-h;
+                    clip: true;
+                    Image {
+                        width: parent.width;
+                        height: parent.height;
+                        source: root.source;
+                        image-fit: fill;
+                    }
+                    // outside the square: dimmed
+                    Rectangle { x: 0; y: 0; width: parent.width; height: root.sel-y; background: #000a; }
+                    Rectangle { x: 0; y: root.sel-y + root.sel-size; width: parent.width; height: parent.height - root.sel-y - root.sel-size; background: #000a; }
+                    Rectangle { x: 0; y: root.sel-y; width: root.sel-x; height: root.sel-size; background: #000a; }
+                    Rectangle { x: root.sel-x + root.sel-size; y: root.sel-y; width: parent.width - root.sel-x - root.sel-size; height: root.sel-size; background: #000a; }
+                    // the square, and the circle it shows as
+                    Rectangle { x: root.sel-x; y: root.sel-y; width: root.sel-size; height: root.sel-size; border-width: 2px; border-color: #ffffff; }
+                    Rectangle {
+                        x: root.sel-x;
+                        y: root.sel-y;
+                        width: root.sel-size;
+                        height: root.sel-size;
+                        border-radius: root.sel-size / 2;
+                        border-width: 1px;
+                        border-color: #ffffff88;
+                    }
+                    drag := TouchArea {
+                        mouse-cursor: move;
+                        property <length> start-x;
+                        property <length> start-y;
+                        pointer-event(e) => {
+                            if e.kind == PointerEventKind.down {
+                                self.start-x = root.sel-x;
+                                self.start-y = root.sel-y;
+                            }
+                        }
+                        moved => {
+                            if self.pressed {
+                                root.sel-x = clamp(self.start-x + self.mouse-x - self.pressed-x, 0px, root.img-w - root.sel-size);
+                                root.sel-y = clamp(self.start-y + self.mouse-y - self.pressed-y, 0px, root.img-h - root.sel-size);
+                            }
+                        }
+                        scroll-event(e) => {
+                            root.resize(root.sel-size + (e.delta-y > 0 ? 12px : -12px));
+                            accept
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "Size"; color: Theme.dim; font-size: 12px; vertical-alignment: center; }
+                Slider {
+                    minimum: root.smallest / 1px;
+                    maximum: root.largest / 1px;
+                    value: root.sel-size / 1px;
+                    changed(v) => { root.resize(v * 1px); }
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 6px;
+                Btn { text: "Cancel"; width: 80px; clicked => { root.cancel(); } }
+                Btn { text: "Use picture"; primary: true; width: 110px; clicked => { root.use-it(); } }
+            }
+        }
+    }
+}

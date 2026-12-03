@@ -10,6 +10,7 @@ export component TileView inherits Rectangle {
     in property <bool> fullscreen;
     callback toggle-focus();
     callback toggle-fullscreen();
+    callback pop-out(); // a small window of its own, on top of other windows
     callback volume-changed(float);
     callback toggle-mute();
     // the picture keeps its shape inside the cell; label and controls stick to the picture
@@ -84,6 +85,16 @@ export component TileView inherits Rectangle {
                         }
                     }
                     Rectangle { horizontal-stretch: 1; }
+                    if !root.fullscreen: VerticalLayout {
+                        alignment: center;
+                        IconBtn {
+                            icon: @image-url("icons/popout.svg");
+                            size: 17px;
+                            tint: #ffffffd9;
+                            hover-tint: #fff;
+                            clicked => { root.pop-out(); }
+                        }
+                    }
                     VerticalLayout {
                         alignment: center;
                         IconBtn {

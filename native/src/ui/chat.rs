@@ -99,30 +99,32 @@ impl View {
         });
     }
 
-    /// Every line again (someone's picture changed).
+    /// Every line again, in place (someone's picture changed).
     pub(super) fn redraw_chat(&mut self) {
-        let lines: Vec<Line> = (0..self.chat.len()).map(|j| self.line(j)).collect();
-        self.lines.set_vec(lines);
+        for j in 0..self.chat.len() {
+            self.lines.set_row_data(j, self.line(j));
+        }
     }
 
+    /// A line into the chat, in time order (history arrives out of order). The model is changed
+    /// in place, not replaced: replacing it rebuilt every row and could reset the scroll. The
+    /// window keeps the chat at the bottom if it was (app.slint: chat-stuck).
     pub(super) fn insert_chat(&mut self, entry: ChatEntry) {
-        let Some(ui) = self.ui.upgrade() else { return };
-        let at_bottom = ui.invoke_chat_at_bottom();
+        let mine = entry.me && !entry.sys;
         let i = self.chat.partition_point(|e| e.ts <= entry.ts);
         self.chat.insert(i, entry);
+        self.lines.insert(i, self.line(i));
+        if i + 1 < self.chat.len() {
+            self.lines.set_row_data(i + 1, self.line(i + 1)); // its grouping may have changed
+        }
         if self.chat.len() > 400 {
             self.chat.remove(0);
+            self.lines.remove(0);
+            self.lines.set_row_data(0, self.line(0));
         }
-        let lines: Vec<Line> = (0..self.chat.len()).map(|j| self.line(j)).collect();
-        self.lines.set_vec(lines);
-        if at_bottom {
-            // after the new line has been laid out
-            let weak = self.ui.clone();
-            slint::Timer::single_shot(Duration::from_millis(15), move || {
-                if let Some(ui) = weak.upgrade() {
-                    ui.invoke_scroll_chat_to_bottom();
-                }
-            });
+        // what we send ourselves: always shown
+        if mine && let Some(ui) = self.ui.upgrade() {
+            ui.invoke_scroll_chat_to_bottom();
         }
     }
 

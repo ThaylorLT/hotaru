@@ -4,6 +4,8 @@
 
 import { ScrollView, Palette } from "std-widgets.slint";
 import { ChatRow } from "chat.slint";
+import { PopOutWindow } from "popout.slint";
+import { CropDialog } from "crop.slint";
 import { JoinView } from "join.slint";
 import { MemberRow, VoiceToggle } from "members.slint";
 import { TileView, TabButton, SourceRow } from "stage.slint";
@@ -14,6 +16,7 @@ import { RowIcon, Btn, Segments, Check, Swatches, PickRow, IconBtn, Field, Color
 
 // for src/ui
 export { Theme } from "theme.slint";
+export { PopOutWindow } from "popout.slint";
 export { Suggestion, Member, Tile, Tab, ShareSource, Line, Avatar } from "types.slint";
 
 export component MainWindow inherits Window {
@@ -53,6 +56,7 @@ export component MainWindow inherits Window {
     in property <string> replying-name;
     in property <string> replying-text;
     callback reply-to(string); // a message's id
+    callback copy-line(string); // a message's id: its text to the clipboard
     callback cancel-reply();
     // the message a quote points at: lit up and scrolled to (cleared again after a moment)
     in property <string> jump-id;
@@ -118,6 +122,7 @@ export component MainWindow inherits Window {
     in property <bool> noise-suppression;
     in property <bool> auto-gain;
     in property <bool> message-sound: true;
+    in property <bool> chat-notices: true; // "Bia joined", "Bia started sharing"… in the chat
     // the settings menu's tab: 0 Profile, 1 Video, 2 Audio, 3 Version
     in-out property <int> settings-tab;
     // the chat's height (the line above it drags), remembered
@@ -126,6 +131,16 @@ export component MainWindow inherits Window {
     // our profile picture (the settings' Profile): pick one, or take it away
     in property <Avatar> my-avatar;
     callback choose-avatar();
+    // cropping a picture just picked (src/ui/avatar.rs): the picture, its size on screen, the square
+    in-out property <bool> crop-open;
+    in property <image> crop-source;
+    in property <length> crop-w;
+    in property <length> crop-h;
+    in-out property <length> crop-x;
+    in-out property <length> crop-y;
+    in-out property <length> crop-size;
+    callback crop-done(bool); // true: use it
+    callback pop-out(string); // a tile's id: its own small window, on top (src/ui/popout.rs)
     callback remove-avatar();
     // the accent's last swatch: any color, picked in the color picker (h 0-360, s and v 0-1)
     in property <color> accent-custom;
@@ -159,10 +174,12 @@ export component MainWindow inherits Window {
 
     property <bool> copied;
 
-    public function chat-at-bottom() -> bool {
-        return chat-scroll.content-y <= chat-scroll.visible-height - chat-scroll.content-height + 40px;
-    }
+    // the chat follows the newest message until you scroll up, and again once you scroll back
+    // down. Only your scrolling changes this, not the window's size: minimized, Windows makes the
+    // window 0×0 for a while, which used to throw the chat back to the top.
+    property <bool> chat-stuck: true;
     public function scroll-chat-to-bottom() {
+        root.chat-stuck = true;
         chat-scroll.content-y = min(0px, chat-scroll.visible-height - chat-scroll.content-height);
     }
     public function show-copied() {
@@ -304,6 +321,15 @@ export component MainWindow inherits Window {
                                     overflow: elide;
                                     horizontal-stretch: 1;
                                 }
+                                // the settings, up here next to the room (not across the window)
+                                VerticalLayout {
+                                    alignment: center;
+                                    IconBtn {
+                                        icon: @image-url("icons/settings.svg");
+                                        size: 16px;
+                                        clicked => { root.open-settings(); }
+                                    }
+                                }
                             }
                             Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
                         }
@@ -440,6 +466,7 @@ export component MainWindow inherits Window {
                                 root.focus-changed();
                             }
                             toggle-fullscreen => { root.enter-fullscreen(tile.id); }
+                            pop-out => { root.pop-out(tile.id); }
                             volume-changed(v) => { root.set-volume(tile.id, v, false); }
                             // unmuting from 0 brings it back to half, like the website
                             toggle-mute => { root.set-volume(tile.id, tile.volume == 0 ? 0.5 : tile.volume, !(tile.muted || tile.volume == 0)); }
@@ -470,6 +497,14 @@ export component MainWindow inherits Window {
                         height: min(root.chat-height, max(60px, root.height - 220px));
                         chat-scroll := ScrollView {
                             vertical-stretch: 1;
+                            scrolled => {
+                                if self.visible-height > 40px {
+                                    root.chat-stuck = self.content-y <= self.visible-height - self.content-height + 40px;
+                                }
+                            }
+                            // new lines, a window coming back from minimized: still at the bottom
+                            changed content-height => { if root.chat-stuck { root.scroll-chat-to-bottom(); } }
+                            changed visible-height => { if root.chat-stuck { root.scroll-chat-to-bottom(); } }
                             VerticalLayout {
                                 padding-top: 3px;
                                 padding-bottom: 6px;
@@ -479,8 +514,9 @@ export component MainWindow inherits Window {
                                     flash: root.jump-id != "" && line.id == root.jump-id;
                                     file-action(action) => { root.file-action(line.id, action); }
                                     reply => { root.reply-to(line.id); chat-field.focus-it(); }
+                                    copy-text => { root.copy-line(line.id); }
                                     jump(id) => { root.jump-to(id); }
-                                    flashed(y) => { chat-scroll.content-y = max(min(0px, chat-scroll.visible-height - chat-scroll.content-height), min(0px, - y + 30px)); }
+                                    flashed(y) => { root.chat-stuck = false; chat-scroll.content-y = max(min(0px, chat-scroll.visible-height - chat-scroll.content-height), min(0px, - y + 30px)); }
                                 }
                             }
                         }
@@ -672,13 +708,6 @@ export component MainWindow inherits Window {
                             }
                         }
                     }
-                    VerticalLayout {
-                        alignment: center;
-                        IconBtn {
-                            icon: @image-url("icons/settings.svg");
-                            clicked => { root.open-settings(); }
-                        }
-                    }
                 }
             }
         }
@@ -820,6 +849,13 @@ export component MainWindow inherits Window {
                         s <=> root.picker-s;
                         v <=> root.picker-v;
                         picked(h, s, v, done) => { root.accent-picked(h, s, v, done); }
+                    }
+                    Rectangle { height: 8px; }
+                    Text { text: "CHAT"; color: Theme.dim; font-size: 11px; font-weight: 600; letter-spacing: 0.5px; }
+                    Check {
+                        text: "Show joins, leaves and sharing in the chat";
+                        checked: root.chat-notices;
+                        toggled => { root.setting("chat-notices", root.chat-notices ? 0 : 1); }
                     }
                 }
                 if root.settings-tab == 1: VerticalLayout {
@@ -1101,5 +1137,16 @@ export component MainWindow inherits Window {
         TouchArea { x: parent.width - g; y: parent.height - g; width: g; height: g; mouse-cursor: nwse-resize; pointer-event(e) => { if e.kind == PointerEventKind.down { root.resize-window("se"); } } }
         TouchArea { x: parent.width - g; y: 0; width: g; height: g; mouse-cursor: nesw-resize; pointer-event(e) => { if e.kind == PointerEventKind.down { root.resize-window("ne"); } } }
         TouchArea { x: 0; y: parent.height - g; width: g; height: g; mouse-cursor: nesw-resize; pointer-event(e) => { if e.kind == PointerEventKind.down { root.resize-window("sw"); } } }
+    }
+    // over everything else, the settings too
+    if root.crop-open: CropDialog {
+        source: root.crop-source;
+        img-w: root.crop-w;
+        img-h: root.crop-h;
+        sel-x <=> root.crop-x;
+        sel-y <=> root.crop-y;
+        sel-size <=> root.crop-size;
+        use-it => { root.crop-done(true); }
+        cancel => { root.crop-done(false); }
     }
 }

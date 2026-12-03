@@ -1,0 +1,37 @@
+// A pop-out: someone's screen or camera in a small window of its own that stays on top of other
+// windows (src/ui/popout.rs), so you can keep watching while you use other apps.
+
+import { Theme } from "theme.slint";
+
+export component PopOutWindow inherits Window {
+    in property <image> frame;
+    in property <bool> has-frame;
+    in property <string> label;
+    in property <float> aspect: 16 / 9;
+    title: root.label + " · hotaru";
+    icon: @image-url("icons/hotaru.png");
+    preferred-width: 480px;
+    preferred-height: 270px;
+    min-width: 160px;
+    min-height: 90px;
+    background: #000000;
+    if root.has-frame: Image {
+        // as big as fits, keeping its shape
+        width: min(parent.width, parent.height * root.aspect);
+        height: min(parent.height, parent.width / root.aspect);
+        source: root.frame;
+        image-fit: fill;
+    }
+    if !root.has-frame: Text { text: "Connecting…"; color: #ffffff99; }
+    // the name, while the mouse is over it
+    if ta.has-hover: Rectangle {
+        x: 6px;
+        y: 6px;
+        width: name.preferred-width + 12px;
+        height: 20px;
+        border-radius: 3px;
+        background: #000000aa;
+        name := Text { text: root.label; color: #ffffff; font-size: 12px; }
+    }
+    ta := TouchArea { }
+}

@@ -71,6 +71,7 @@ impl View {
         ui.set_cameras(ModelRc::new(VecModel::from(cams)));
         ui.set_camera_index(cam_index as i32);
         ui.set_message_sound(self.settings.message_sound);
+        ui.set_chat_notices(self.settings.chat_notices);
         ui.set_my_avatar(self.avatar(&self.settings.name, true));
         ui.set_noise_suppression(m.noise_suppression);
         ui.set_auto_gain(m.auto_gain);
@@ -122,6 +123,14 @@ impl View {
     /// One choice in the settings menu: saved, and the room told (a microphone in use switches
     /// at once).
     pub(super) fn change_setting(&mut self, key: &str, value: i32) {
+        if key == "chat-notices" {
+            self.settings.chat_notices = value != 0;
+            self.settings.save();
+            if let Some(ui) = self.ui.upgrade() {
+                ui.set_chat_notices(self.settings.chat_notices);
+            }
+            return;
+        }
         if key == "message-sound" {
             self.settings.message_sound = value != 0;
             self.settings.save();
@@ -206,6 +215,8 @@ pub(super) struct Settings {
     pub(super) voice_volumes: HashMap<String, i32>,
     /// whose voice is muted for us (the person menu), by name
     pub(super) voice_muted: std::collections::BTreeSet<String>,
+    /// "Bia joined", "Bia started sharing"… in the chat
+    pub(super) chat_notices: bool,
     /// the camera to use, by name ("" = the first there is)
     pub(super) camera: String,
     /// the chat's height in the room, in pixels (the line above it drags)
@@ -276,6 +287,7 @@ impl Settings {
             voice_muted: saved["voiceMuted"].as_array().into_iter().flatten().filter_map(|n| Some(n.as_str()?.to_string())).collect(),
             avatar: saved["avatar"].as_str().filter(|a| a.starts_with("data:image/jpeg;base64,") && a.len() <= 40_000).unwrap_or("").to_string(),
             camera: saved["camera"].as_str().unwrap_or("").to_string(),
+            chat_notices: saved["chatNotices"].as_bool().unwrap_or(true),
             chat_height: saved["chatHeight"].as_f64().map(|h| h.clamp(60.0, 2000.0) as f32).unwrap_or(240.0),
             message_sound: saved["messageSound"].as_bool().unwrap_or(true),
             media: {
@@ -309,6 +321,7 @@ impl Settings {
             "messageSound": self.message_sound,
             "chatHeight": self.chat_height,
             "camera": self.camera,
+            "chatNotices": self.chat_notices,
             "avatar": self.avatar,
             "media": {
                 "mic": self.media.mic,

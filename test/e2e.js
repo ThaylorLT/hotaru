@@ -489,6 +489,21 @@ frames[0].save('${dir}/dance.gif', save_all=True, append_images=frames[1:], dura
         const face = [...document.querySelectorAll('#members .member.peer')].find((r) => r.textContent.includes('Suélen'))?.querySelector('.avatar');
         return face && !face.style.backgroundImage && { letter: face.textContent.replace('\u200b', ''), color: face.style.backgroundColor };
       }));
+      // the crop dialog: a half red, half blue picture; the square moved to the right: blue
+      const cropped = await b.evaluate(async () => {
+        const c = Object.assign(document.createElement('canvas'), { width: 400, height: 200 });
+        const g = c.getContext('2d'); g.fillStyle = '#f00'; g.fillRect(0, 0, 200, 200); g.fillStyle = '#00f'; g.fillRect(200, 0, 200, 200);
+        await openCrop(await new Promise((r) => c.toBlob(r)));
+        const shown = !$('cropPop').hidden && [crop.w, crop.h, crop.size];
+        crop.x = crop.w - crop.size; drawCrop();
+        $('cropUse').click();
+        const img = new Image(); img.src = myAvatar; await img.decode();
+        const k = Object.assign(document.createElement('canvas'), { width: 96, height: 96 }).getContext('2d');
+        k.drawImage(img, 0, 0);
+        const [r, , bl] = k.getImageData(48, 48, 1, 1).data;
+        return { shown, closed: $('cropPop').hidden, r, b: bl };
+      });
+      check('avatar: the crop dialog uses the square you put it on', cropped.shown && cropped.shown[0] === 300 && cropped.shown[2] === 150 && cropped.closed && cropped.b > 200 && cropped.r < 60, JSON.stringify(cropped));
       check('avatar: a picked picture becomes a 96 px square JPEG, saved', made.size[0] === 96 && made.size[1] === 96 && made.chars < 40000 && made.saved && made.mine, JSON.stringify(made));
       check('avatar: Lucas sees it in the list and the chat', !!seen, JSON.stringify(seen));
       check('avatar: taken away: her letter on her color', gone && gone.letter === 'S' && gone.color === 'rgb(79, 166, 91)', JSON.stringify(gone));
@@ -500,7 +515,10 @@ frames[0].save('${dir}/dance.gif', save_all=True, append_images=frames[1:], dura
       await until(() => b.evaluate(() => chatLog.some((m) => m.text === 'alguém quer jogar?')));
       const bar = await b.evaluate(() => {
         const el = [...$('messages').children].find((c) => c.textContent.includes('alguém quer jogar?'));
-        el.querySelector('.reply-btn').click();
+        el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 300, clientY: 300 }));
+        const menu = !$('msgMenu').hidden;
+        $('msgMenu').querySelector('[data-do="reply"]').click();
+        if (!menu) return { shown: false, text: 'no menu' };
         return { shown: !$('replyBar').hidden, text: $('replyBar').textContent };
       });
       await say(b, 'eu topo');
@@ -540,7 +558,7 @@ frames[0].save('${dir}/dance.gif', save_all=True, append_images=frames[1:], dura
 
     // Themes: the menu behind the sliders button picks a theme and an accent, both remembered
     const theme = await a.evaluate(() => {
-      document.querySelector('#status .theme-btn').click();
+      document.querySelector('#roomLabel .theme-btn').click();
       const open = !$('themePop').hidden;
       $('themePop').querySelector('[data-pick="aero"]').click();
       $('themePop').querySelector('[data-accent="#a07cf2"]').click();
