@@ -253,6 +253,10 @@ pub fn run_window() -> Result<()> {
             v.settings.save();
         }
     });
+    ui.on_toggle_camera({
+        let view = view.clone();
+        move || view.borrow_mut().toggle_camera()
+    });
     ui.on_accent_picked({
         let view = view.clone();
         move |h, s, v, done| view.borrow_mut().pick_accent(h, s, v, done)
@@ -393,6 +397,8 @@ struct PeerView {
     speaking: bool,
     /// their screen came with sound
     screen_audio: bool,
+    /// their camera is on
+    camera: bool,
 }
 
 /// What the window shows, kept on the main thread.
@@ -430,6 +436,9 @@ struct View {
     save_timer: slint::Timer,
     /// the settings menu's list of microphones (its first row, "System default", is "")
     mics: Vec<String>,
+    /// the cameras there are (the settings' Video tab), and whether ours is on
+    cameras: Vec<String>,
+    camera_on: bool,
     /// the settings menu's microphone meter
     level_timer: slint::Timer,
     /// is the window in front? (new messages chime and dot the taskbar button when it isn't)
@@ -479,6 +488,8 @@ impl View {
             fullscreen_id: None,
             save_timer: slint::Timer::default(),
             mics: Vec::new(),
+            cameras: Vec::new(),
+            camera_on: false,
             level_timer: slint::Timer::default(),
             focused: true,
             unread: false,
@@ -540,7 +551,7 @@ impl View {
                 match change {
                     PeerChange::Joined | PeerChange::Here => {
                         if !self.peers.iter().any(|(p, _)| *p == id) {
-                            self.peers.push((id.clone(), PeerView { name: name.clone(), state: 0, sharing: false, voice: None, speaking: false, screen_audio: false }));
+                            self.peers.push((id.clone(), PeerView { name: name.clone(), state: 0, sharing: false, voice: None, speaking: false, screen_audio: false, camera: false }));
                             if self.heard_gain(&name) != 1.0 {
                                 self.command(Command::VoiceVolume { id: id.clone(), gain: self.heard_gain(&name) });
                             }
@@ -558,6 +569,7 @@ impl View {
                     PeerChange::Left => {
                         self.peers.retain(|(p, _)| *p != id);
                         self.remove_tile(&id);
+                        self.remove_tile(&format!("{id}/camera"));
                         self.system(&format!("{name} left"));
                     }
                     PeerChange::Kept => {} // same connection, same row
@@ -565,6 +577,7 @@ impl View {
                         // same person, new connection (after a server reconnect): no "left"
                         self.peers.retain(|(p, _)| *p != id);
                         self.remove_tile(&id);
+                        self.remove_tile(&format!("{id}/camera"));
                     }
                 }
                 self.refresh();
@@ -627,7 +640,7 @@ impl View {
                 self.refresh();
             }
             Event::Hearing { .. } => {}
-            Event::RemoteMedia { id, name, kind } => {
+            Event::RemoteMedia { id, name, kind } if kind != "camera" => {
                 if kind != "video" && kind != "audio" {
                     return;
                 }
@@ -649,6 +662,47 @@ impl View {
                     if kind == "audio" {
                         self.update_tile(&id, |t| t.has_audio = true);
                     }
+                }
+                self.refresh();
+            }
+            Event::RemoteMedia { id, name, .. } => {
+                let peer_id = id.trim_end_matches("/camera").to_string();
+                let mut turned_on = false;
+                if let Some((_, p)) = self.peers.iter_mut().find(|(p, _)| *p == peer_id) {
+                    turned_on = !p.camera;
+                    p.camera = true;
+                }
+                if turned_on {
+                    self.system(&format!("{name} turned their camera on"));
+                }
+                if !self.hidden.contains(&name) {
+                    self.ensure_tile(&id, &format!("{name} (camera)"), false, "Connecting…");
+                }
+                self.refresh();
+            }
+            Event::RemoteCameraOff { id, name } => {
+                let peer_id = id.trim_end_matches("/camera");
+                if let Some((_, p)) = self.peers.iter_mut().find(|(p, _)| *p == peer_id) {
+                    p.camera = false;
+                }
+                self.remove_tile(&id);
+                self.system(&format!("{name} turned their camera off"));
+                self.refresh();
+            }
+            Event::CameraOn { .. } => {
+                self.camera_on = true;
+                ui.set_camera_on(true);
+                ui.set_camera_busy(false);
+                self.ensure_tile(&format!("{ME}/camera"), "You (camera)", true, "");
+                self.refresh();
+            }
+            Event::CameraOff { reason } => {
+                self.camera_on = false;
+                ui.set_camera_on(false);
+                ui.set_camera_busy(false);
+                self.remove_tile(&format!("{ME}/camera"));
+                if reason != "turned off" {
+                    self.system(&upper_first(&reason));
                 }
                 self.refresh();
             }
@@ -897,6 +951,7 @@ impl View {
             avatar: self.avatar(&self.my_name.clone(), true),
             voice_off: false,
             hidden: false,
+            camera: self.camera_on,
             voice_gain: 0,
             voice_db: "0 dB".into(),
             voice_louder: "".into(),
@@ -915,6 +970,7 @@ impl View {
                 id: id.clone().into(),
                 avatar: self.avatar(&p.name, false),
                 voice_off: self.settings.voice_muted.contains(&p.name),
+                camera: p.camera,
                 hidden: self.hidden.contains(&p.name),
                 voice_gain: self.settings.voice_volumes.get(&p.name).copied().unwrap_or(0),
                 voice_db: db_text(self.settings.voice_volumes.get(&p.name).copied().unwrap_or(0)).into(),

@@ -34,6 +34,7 @@ or one at a time, with a chat on the side.
   anyone can also just open the link in a browser to watch or share.
 - **Voice.** Join voice to talk, with or without anyone sharing a screen. Mute (Ctrl+Shift+M),
   deafen (Ctrl+Shift+D), and a green ring shows who's talking.
+- **Camera.** Turn yours on next to (or instead of) a screen share: it shows as its own picture.
 - **Pictures, emoji and replies in chat.** Shared pictures show a preview right away, GIFs play in
   the chat, there's an emoji picker next to the message box, and any message can be replied to.
 - **Themes.** Dark, Light, OLED black, Night, and a glossy Frutiger Aero one, each with an accent

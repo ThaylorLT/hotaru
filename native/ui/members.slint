@@ -55,7 +55,7 @@ export component MemberRow inherits Rectangle {
                     toggled => { root.toggle("voice"); }
                 }
                 if !root.member.me: Check {
-                    text: "Hide their screen";
+                    text: "Hide their screen and camera";
                     checked: root.member.hidden;
                     toggled => { root.toggle("screen"); }
                 }
@@ -159,6 +159,11 @@ export component MemberRow inherits Rectangle {
             source: @image-url("icons/screen.svg");
             size: 13px;
             tint: member.hidden ? Theme.danger : Theme.dim; // hidden from us
+        }
+        if member.camera: RowIcon {
+            source: @image-url("icons/camera.svg");
+            size: 13px;
+            tint: member.hidden ? Theme.danger : Theme.dim;
         }
         if member.voice-off: RowIcon { source: @image-url("icons/speaker-off.svg"); size: 13px; tint: Theme.danger; }
         if member.voice: RowIcon {

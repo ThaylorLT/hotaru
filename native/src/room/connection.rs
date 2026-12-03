@@ -49,6 +49,7 @@ pub(super) fn create_peer(app: &Arc<App>, id: &str, initiator: bool) -> Result<A
         volume: Mutex::new((1.0, false)),
         volume_element: Mutex::new(None),
         voice_out: Mutex::new(None),
+        camera_out: Mutex::new(None),
         voice_in: Mutex::new(None),
         voice_state: Mutex::new(None),
         avatar: Mutex::default(),
@@ -158,6 +159,35 @@ pub(super) fn create_peer(app: &Arc<App>, id: &str, initiator: bool) -> Result<A
             app.ui.event(Event::Hearing { name: peer.name() });
             return;
         }
+        // their camera (PROTOCOL.md: Camera): its own tile, next to their screen's
+        if kind == "video" && stream.starts_with("hotaru-camera-") {
+            let id = format!("{}/camera", peer.key);
+            let branch = if app.ui.wants_media() {
+                let (ui, id) = (app.ui.clone(), id.clone());
+                crate::incoming::show_video(&pipeline, pad, move |frame| ui.event(Event::Frame { id: id.clone(), frame }))
+            } else {
+                Err(anyhow::anyhow!("not shown"))
+            };
+            match branch {
+                Ok(branch) => {
+                    if let Some(old) = peer.branches.lock().unwrap().insert("camera".into(), branch)
+                        && old.pad != *pad {
+                            old.remove(&pipeline);
+                        }
+                }
+                Err(e) => {
+                    if app.ui.wants_media() {
+                        app.problem("media", format!("can't show {}'s camera: {e:#}", peer.name()));
+                    }
+                    if let Ok(sink) = gst::ElementFactory::make("fakesink").property("sync", false).property("async", false).build()
+                        && pipeline.add(&sink).is_ok() && sink.sync_state_with_parent().is_ok() {
+                            let _ = pad.link(&sink.static_pad("sink").expect("fakesink has a sink pad"));
+                        }
+                }
+            }
+            app.ui.event(Event::RemoteMedia { id, name: peer.name(), kind: "camera".into() });
+            return;
+        }
         let branch = match kind.as_str() {
             "video" if app.ui.wants_media() => {
                 let (ui, id) = (app.ui.clone(), peer.key.clone());
@@ -244,6 +274,7 @@ pub(super) fn create_peer(app: &Arc<App>, id: &str, initiator: bool) -> Result<A
         peer.can_offer.store(true, Ordering::SeqCst);
         attach_media(app, &peer); // if we're already sharing, the first offer carries it too
         attach_voice(app, &peer); // the same for our voice
+        attach_camera(app, &peer); // and our camera
         negotiate(app, &peer); // in case webrtcbin's request came before we were ready
     }
     Ok(peer)

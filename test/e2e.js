@@ -117,6 +117,26 @@ const tiles = (p) => p.$$eval('.tile', (els) => els.map((t) => {
     check('person menu: hide their screen: no tile, no sound, the screen icon in red', !hide.hidden.shown && hide.hidden.tab === 'All (0)' && hide.hidden.paused
       && !hide.hidden.sound && hide.hidden.icon === '#i-screen' && hide.hidden.note === "Lucas's screen is hidden. Click their name to show it.", JSON.stringify(hide));
     check('person menu: show it again: tile, picture and sound back', hide.back.shown && hide.back.tab === hide.before && hide.back.playing && hide.back.sound, JSON.stringify(hide));
+    // Camera: Lucas turns his on while sharing his screen; Suélen gets it as its own tile next to
+    // the screen; off again: only the camera's tile goes
+    {
+      await a.click('#camBtn');
+      const cam = await until(() => b.evaluate(() => {
+        const t = [...document.querySelectorAll('.tile')].find((x) => x.querySelector('.label')?.textContent === 'Lucas (camera)');
+        const v = t?.querySelector('video');
+        return v && v.videoWidth > 0 && { size: [v.videoWidth, v.videoHeight], tiles: document.querySelectorAll('.tile').length,
+          icon: !!document.querySelector('#members .member.peer .ic use[href="#i-camera"]'), says: chatLog.some((m) => m.sys && m.text === 'Lucas turned their camera on') };
+      }), 20000);
+      const mine = await a.evaluate(() => ({ button: $('camBtn').textContent, tile: !!document.querySelector('.tile .label') && [...document.querySelectorAll('.tile .label')].some((l) => l.textContent === 'You (camera)') }));
+      await a.click('#camBtn');
+      const off = await until(() => b.evaluate(() => {
+        const labels = [...document.querySelectorAll('.tile .label')].map((l) => l.textContent);
+        return !labels.includes('Lucas (camera)') && { labels };
+      }));
+      check('camera: Suélen sees Lucas\'s camera as its own tile, with the icon', cam && cam.tiles >= 2 && cam.icon && cam.says, JSON.stringify(cam));
+      check('camera: Lucas sees himself, the button says Turn off', mine.tile && mine.button === 'Turn off camera', JSON.stringify(mine));
+      check('camera: off again: its tile goes, the screen stays', off && off.labels.includes('Lucas'), JSON.stringify(off));
+    }
     check('peers connected (green)', (await members(b)).some((m) => m.includes('connected')));
 
     // 4. Both share at the same time (offer collision / perfect negotiation through the encrypted queue)

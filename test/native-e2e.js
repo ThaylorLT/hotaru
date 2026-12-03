@@ -52,7 +52,7 @@ function startGameWindow() {
 function startNative(link, name) {
   // HOTARU_FAKE_SCREEN: /share sends a moving test picture instead of opening the screen picker
   // ('2': every other /share or /switch gets another picture and size, to see a switch happen)
-  const env = { ...process.env, HOTARU_FAKE_SCREEN: '2', XDG_DOWNLOAD_DIR: NATIVE_DOWNLOADS, HOTARU_FAKE_MIC: '1', HOTARU_SHOW_SPEAKING: '1', HOTARU_FETCH_PREVIEWS: '1' };
+  const env = { ...process.env, HOTARU_FAKE_SCREEN: '2', XDG_DOWNLOAD_DIR: NATIVE_DOWNLOADS, HOTARU_FAKE_MIC: '1', HOTARU_FAKE_CAMERA: '1', HOTARU_SHOW_SPEAKING: '1', HOTARU_FETCH_PREVIEWS: '1' };
   if (AUDIO) env.HOTARU_FAKE_AUDIO_PID = String(gameWindow.pid);
   const proc = spawn(BIN, ['join', link, '--name', name], { stdio: ['pipe', 'pipe', 'pipe'], env });
   const lines = [];
@@ -184,6 +184,26 @@ function startNative(link, name) {
     await a.evaluate(() => setMyAvatar(''));
     check('native: Lucas took his picture away', await until(() => native.has(/^\[peer\] Lucas's picture: 0 bytes$/)), native.lines.join('\n'));
 
+    // cameras, both ways
+    await a.click('#camBtn');
+    check('native: receives Lucas\'s camera', await until(() => native.has(/^\[media\] receiving camera from Lucas$/), 15000), native.lines.join('\n'));
+    await a.click('#camBtn');
+    check('native: Lucas turned it off', await until(() => native.has(/^\[media\] Lucas turned their camera off$/)), native.lines.join('\n'));
+    // let Lucas's renegotiation (his camera going) finish first: webrtcbin pairs an offer's new
+    // m-line with a transceiver of ours that isn't negotiated yet (upstream behavior), so both
+    // sides adding video at the same moment can cross wires
+    await until(() => a.evaluate(() => [...peers.values()].every((p) => p.pc.signalingState === 'stable' && !p.makingOffer)));
+    await sleep(1500);
+    native.say('/camera');
+    const nativeCam = await until(() => a.evaluate(() => {
+      const t = [...document.querySelectorAll('.tile')].find((x) => x.querySelector('.label')?.textContent === 'Nativo (camera)');
+      const v = t?.querySelector('video');
+      return v && v.videoWidth > 0 && [v.videoWidth, v.videoHeight];
+    }), 20000);
+    check('browser: plays Nativo\'s camera (720p)', nativeCam && nativeCam[0] === 1280 && nativeCam[1] === 720, JSON.stringify(nativeCam));
+    native.say('/camera off');
+    check('browser: Nativo\'s camera tile goes', !!(await until(() => a.evaluate(() => ![...document.querySelectorAll('.tile .label')].some((l) => l.textContent === 'Nativo (camera)')))));
+
     // replies, both ways
     await a.evaluate(() => {
       const m = chatLog.find((x) => x.name === 'Nativo');
@@ -235,7 +255,7 @@ function startNative(link, name) {
     check('native: "sharing your screen"', await until(() => native.has(/^\[media\] sharing your screen/)), native.lines.join('\n'));
     for (const [p, who] of [[a, 'Lucas'], [b, 'Suélen']]) {
       const v = await until(() => playing(p), 20000);
-      check(`browser ${who}: plays Nativo's screen${v ? ` (${v.w}x${v.h})` : ''}`, !!v, `${JSON.stringify(await nativeVideo(p))} ${await inbound(p)}`);
+      check(`browser ${who}: plays Nativo's screen${v ? ` (${v.w}x${v.h})` : ''}`, !!v, `${JSON.stringify(await nativeVideo(p))} ${await inbound(p)} tiles: ${JSON.stringify(await p.evaluate(() => [...document.querySelectorAll('.tile')].map((t) => [t.dataset.key, t.querySelector('.label')?.textContent, t.className])))}`);
     }
     // picture and sound in one tile: its mute button and slider control what you hear
     const nativeTiles = (p) => p.evaluate(() => [...document.querySelectorAll('.tile')]

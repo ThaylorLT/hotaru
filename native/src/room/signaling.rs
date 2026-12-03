@@ -176,6 +176,8 @@ pub(super) fn on_signal(app: &Arc<App>, from: &str, data: Value) {
             (false, false) => PeerChange::Here,
         };
         app.ui.event(Event::Peer { id: peer.key.clone(), name, change });
+    } else if data.get("cameraOff").is_some() {
+        app.ui.event(Event::RemoteCameraOff { id: format!("{}/camera", peer.key), name: peer.name() });
     } else if data.get("stopped").is_some() {
         app.ui.event(Event::RemoteStopped { id: peer.key.clone(), name: peer.name() });
     } else if let Some(desc) = data.get("description") {
@@ -298,6 +300,7 @@ pub(super) fn on_description(app: &Arc<App>, peer: &Arc<Peer>, desc: &Value) {
                     if !peer3.can_offer.swap(true, Ordering::SeqCst) {
                         attach_media(&app, &peer3);
                         attach_voice(&app, &peer3);
+                        attach_camera(&app, &peer3);
                     }
                 }
                 Err(_) => app.problem("webrtc", format!("could not create an answer: {s}")),

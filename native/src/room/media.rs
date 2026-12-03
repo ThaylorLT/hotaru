@@ -283,6 +283,7 @@ pub(super) fn add_input(app: &Arc<App>, peer: &Arc<Peer>, name: &str, pay: gst::
     let sink = peer.webrtc.request_pad_simple("sink_%u").context("webrtcbin refused an input")?;
     if sink.find_property("msid").is_some() {
         sink.set_property("msid", msid); // the screen's video and audio: one stream, one tile
+        debug(format!("{name}: msid {:?}", sink.property::<Option<String>>("msid")));
     }
     let transceiver = sink.property::<WebRTCRTPTransceiver>("transceiver");
     transceiver.set_property("direction", WebRTCRTPTransceiverDirection::Sendonly);

@@ -34,7 +34,7 @@ impl View {
     /// its sound) until we show it again or leave.
     pub(super) fn person_toggle(&mut self, id: &str, what: &str) {
         let Some(p) = self.peers.iter().find(|(p, _)| p == id).map(|(_, p)| p) else { return };
-        let (name, sharing, screen_audio) = (p.name.clone(), p.sharing, p.screen_audio);
+        let (name, sharing, screen_audio, camera) = (p.name.clone(), p.sharing, p.screen_audio, p.camera);
         match what {
             "voice" => {
                 if !self.settings.voice_muted.remove(&name) {
@@ -50,11 +50,15 @@ impl View {
                         self.ensure_tile(id, &name, false, "Connecting…");
                         self.update_tile(id, |t| t.has_audio = screen_audio);
                     }
+                    if camera {
+                        self.ensure_tile(&format!("{id}/camera"), &format!("{name} (camera)"), false, "Connecting…");
+                    }
                     let (volume, muted) = self.settings.volumes.get(&name).copied().unwrap_or((1.0, false));
                     self.command(Command::Volume { id: id.to_string(), volume, muted });
                 } else {
                     self.hidden.insert(name.clone());
                     self.remove_tile(id);
+                    self.remove_tile(&format!("{id}/camera"));
                     self.command(Command::Volume { id: id.to_string(), volume: 0.0, muted: true });
                 }
             }

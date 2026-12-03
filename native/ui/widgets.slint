@@ -400,3 +400,31 @@ export component AvatarView inherits Rectangle {
         vertical-alignment: center;
     }
 }
+
+// tabs over a panel: the picked one's name in the text color, underlined in the accent
+export component TabBar inherits Rectangle {
+    in property <[string]> tabs;
+    in-out property <int> selected;
+    height: 28px;
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+    HorizontalLayout {
+        alignment: start;
+        spacing: 2px;
+        for t[i] in root.tabs: Rectangle {
+            width: label.preferred-width + 20px;
+            background: tab.has-hover && i != root.selected ? Theme.panel2 : transparent;
+            border-radius: 3px;
+            label := Text {
+                text: t;
+                color: i == root.selected ? Theme.text : Theme.dim;
+                font-size: Theme.font;
+                font-weight: i == root.selected ? 600 : 400;
+            }
+            if i == root.selected: Rectangle { y: parent.height - 2px; height: 2px; background: Theme.accent; }
+            tab := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.selected = i; }
+            }
+        }
+    }
+}

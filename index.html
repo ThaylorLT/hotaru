@@ -315,6 +315,7 @@
   <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></symbol>
   <symbol id="i-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></symbol>
   <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+  <symbol id="i-camera" viewBox="0 0 24 24"><rect x="2.5" y="6.5" width="13" height="11" rx="2"/><path d="M15.5 10.5l6-3.5v10l-6-3.5z"/></symbol>
   <symbol id="i-screen" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8M12 16v4"/></symbol>
   <symbol id="i-speaker" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></symbol>
   <symbol id="i-speaker-off" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="m16 9 6 6m0-6-6 6"/></symbol>
@@ -352,6 +353,7 @@
         <button id="deafBtn" class="vbtn" title="Deafen (Ctrl+Shift+D)"></button>
         <button id="leaveVoiceBtn" class="danger">Leave voice</button>
       </div>
+      <button id="camBtn">Turn on camera</button>
       <button id="shareBtn" class="primary">Share screen</button>
       <button id="stopBtn" class="danger" style="display:none">Stop sharing</button>
       <button id="copyBtn">Copy room link</button>
@@ -363,7 +365,7 @@
     <div id="splitter" title="Drag to resize"></div>
     <section id="chat">
       <div id="messages"></div>
-      <div id="volPop" hidden><div class="vp-face"></div><div class="vp-name"></div><button id="vpChange">Change picture…</button><div class="vp-others"><label><input type="checkbox" id="vpMute"> Mute their voice</label><label><input type="checkbox" id="vpHide"> Hide their screen</label><div class="vp-head"><div class="vp-title"></div><button id="vpReset">Reset</button></div><div class="vp-row"><button id="vpDown">−</button><span id="vpVal"><span id="vpDb">0 dB</span></span><button id="vpUp">+</button><small id="vpLouder"></small></div></div></div>
+      <div id="volPop" hidden><div class="vp-face"></div><div class="vp-name"></div><button id="vpChange">Change picture…</button><div class="vp-others"><label><input type="checkbox" id="vpMute"> Mute their voice</label><label><input type="checkbox" id="vpHide"> Hide their screen and camera</label><div class="vp-head"><div class="vp-title"></div><button id="vpReset">Reset</button></div><div class="vp-row"><button id="vpDown">−</button><span id="vpVal"><span id="vpDb">0 dB</span></span><button id="vpUp">+</button><small id="vpLouder"></small></div></div></div>
       <form id="chatForm"><button type="button" id="attach" class="icon-btn" title="Share files"></button><button type="button" id="emojiBtn" class="icon-btn" title="Emoji"></button><div id="emojiPop" hidden></div><div id="suggestPop" hidden></div><div id="replyBar" hidden>Replying to <b></b><span></span><button type="button" title="Stop replying (Esc)">✕</button></div><div id="typing" hidden><span></span><b>.</b><b>.</b><b>.</b></div><input id="chatInput" placeholder="Message" maxlength="2000" autocomplete="off"><input type="file" id="filePick" multiple hidden></form>
     </section>
   </main>
@@ -506,6 +508,11 @@ function memberRow(name, cls, tag) {
     if (tag.hidden) ic.classList.add('off');
     t.append(ic);
   }
+  if (tag.camera) {
+    const ic = icon('camera', tag.hidden ? 'Camera on (hidden)' : 'Camera on');
+    if (tag.hidden) ic.classList.add('off');
+    t.append(ic);
+  }
   if (tag.voiceOff) {
     const ic = icon('speaker-off', 'Muted for you');
     ic.classList.add('off');
@@ -524,7 +531,7 @@ function memberRow(name, cls, tag) {
 
 function renderMembers() {
   const box = $('members');
-  const self = memberRow(`${myName} (you)`, 'self connected' + (me.speaking ? ' speaking' : ''), { sharing: !!localStream, voice: me.voice, who: myName, me: true });
+  const self = memberRow(`${myName} (you)`, 'self connected' + (me.speaking ? ' speaking' : ''), { sharing: !!localStream, camera: !!cameraStream, voice: me.voice, who: myName, me: true });
   self.title = 'Your picture';
   self.onclick = (e) => { e.stopPropagation(); openVolume(null, self); };
   box.replaceChildren(self);
@@ -536,7 +543,7 @@ function renderMembers() {
     const cls = st === 'connected' ? 'connected' : st === 'failed' ? 'failed' : 'connecting';
     const text = [p.relay && 'relay', st === 'failed' && 'failed'].filter(Boolean).join(' · ');
     const talking = p.speaking && p.voiceState?.on && !p.voiceState.muted;
-    const row = memberRow(p.name, cls + ' peer' + (talking ? ' speaking' : ''), { sharing: p.streams.size > 0, text, voice: p.voiceState, gain: voiceVolumes[p.name] || 0,
+    const row = memberRow(p.name, cls + ' peer' + (talking ? ' speaking' : ''), { sharing: p.streams.size > 0, camera: p.cameras.size > 0, text, voice: p.voiceState, gain: voiceVolumes[p.name] || 0,
       voiceOff: mutedVoices.has(p.name), hidden: hiddenScreens.has(p.name) });
     row.title = 'Mute, hide or set their volume';
     row.onclick = (e) => { e.stopPropagation(); openVolume(p, row); };
@@ -570,7 +577,7 @@ function layout() {
   if (focus && !tiles.some((t) => t.dataset.key === focus)) focus = null;
   $('empty').style.display = tiles.length ? 'none' : '';
   // only screens we've hidden (the person menu): say so, the same as the app
-  const hidden = [...peers.values()].filter((p) => p.streams.size && hiddenScreens.has(p.name)).map((p) => p.name);
+  const hidden = [...peers.values()].filter((p) => (p.streams.size || p.cameras.size) && hiddenScreens.has(p.name)).map((p) => p.name);
   $('empty').textContent = !hidden.length ? 'Nobody is sharing yet.' : hidden.length === 1
     ? `${hidden[0]}'s screen is hidden. Click their name to show it.` : 'The screens shared are hidden. Click a name to show one.';
   stage.classList.toggle('single', !!focus);
@@ -647,7 +654,7 @@ function showTile(key, stream, label, isLocal, peerId = 'me') {
       if (hide) { v.pause(); for (const t of stream.getAudioTracks()) t.enabled = false; }
       else { v.play().catch(() => {}); applyMute(); }
     };
-    if (hiddenScreens.has(label)) tile.setHidden(true);
+    if (hiddenScreens.has([...peers.values()].find((p) => p.key === peerId)?.name ?? label)) tile.setHidden(true);
   } else {
     v.play().catch(() => {});
   }
@@ -923,7 +930,7 @@ function createPeer(id, initiator) {
   // "<session>-<id>", unless that's the failed connection this one replaces (rebuild)
   let key = keyOf(id);
   if (peers.has(key)) key += `-${++rebuilds}`;
-  const peer = { id, key, cid: null, orphan: false, retired: false, canRebuild: false, made: Date.now(), pc, name: '…', polite: Number(myId) > Number(id), makingOffer: false, ignoreOffer: false, senders: [], streams: new Set() };
+  const peer = { id, key, cid: null, orphan: false, retired: false, canRebuild: false, made: Date.now(), pc, name: '…', polite: Number(myId) > Number(id), makingOffer: false, ignoreOffer: false, senders: [], streams: new Set(), cameras: new Set() };
   peers.set(key, peer);
   // a connection from before a server restart can't be renegotiated: its id means someone else now
   const send = (data) => { if (!peer.orphan) signal(peer.id, data); };
@@ -953,6 +960,7 @@ function createPeer(id, initiator) {
   pc.ontrack = ({ streams: [stream] }) => {
     if (!stream) return;
     if (stream.id.startsWith(VOICE)) return attachVoice(peer, stream); // their microphone
+    if (stream.id.startsWith(CAMERA)) return showCamera(peer, stream, key); // their camera: its own tile
     if (!peer.streams.has(stream.id)) addSystem(`${peer.name} started sharing`);
     peer.streams.add(stream.id);
     showTile(stream.id, stream, peer.name, false, key);
@@ -970,7 +978,7 @@ function createPeer(id, initiator) {
   peer.deferTracks = !initiator;
 
   if (localStream && !peer.deferTracks) addLocalTracks(peer);
-  if (!peer.deferTracks) addVoiceTrack(peer);
+  if (!peer.deferTracks) { addVoiceTrack(peer); addCameraTrack(peer); }
   renderMembers();
   return peer;
 }
@@ -1006,6 +1014,7 @@ function closePeer(key) {
   if (!p) return;
   detachVoice(p);
   p.streams.forEach(removeTile);
+  p.cameras.forEach(removeTile);
   p.pc.close();
   peers.delete(key);
   renderMembers();
@@ -1050,6 +1059,7 @@ function adopt(id, theirCid) {
   peer.isNew = false;
   // whatever changed while it couldn't be renegotiated
   addVoiceTrack(peer);
+  addCameraTrack(peer);
   if (peer.missedOffer) {
     peer.missedOffer = false;
     setTimeout(() => { if (!peer.makingOffer && peer.pc.signalingState === 'stable') peer.pc.onnegotiationneeded(); });
@@ -1081,9 +1091,16 @@ async function onSignal(from, data) {
         knownCids.add(peer.cid);
       }
       if (peer.isNew) { addSystem(`${peer.name} joined`); peer.isNew = false; }
-      document.querySelectorAll(`.tile[data-peer="${peer.key}"] .label`).forEach((s) => { s.textContent = peer.name; });
+      document.querySelectorAll(`.tile[data-peer="${peer.key}"] .label`).forEach((s) => {
+        s.textContent = peer.name + (s.closest('.tile').dataset.key.startsWith(CAMERA) ? ' (camera)' : '');
+      });
       renderMembers();
       layout();
+    } else if (data.cameraOff) {
+      if (peer.cameras.size) addSystem(`${peer.name} turned their camera off`);
+      peer.cameras.forEach(removeTile);
+      peer.cameras.clear();
+      renderMembers();
     } else if (data.stopped) {
       peer.streams.forEach(removeTile);
       peer.streams.clear();
@@ -1103,6 +1120,7 @@ async function onSignal(from, data) {
           peer.deferTracks = false;
           if (localStream) addLocalTracks(peer);
           addVoiceTrack(peer);
+          addCameraTrack(peer);
         }
       }
     } else if (data.candidate) {
@@ -1167,6 +1185,65 @@ function stopShare() {
 }
 $('stopBtn').onclick = stopShare;
 
+// ---------- camera (PROTOCOL.md: Camera) ----------
+// Our camera goes as one more video track, in a stream of its own (its id renamed to start with
+// "hotaru-camera-" in what we send, as the voice's): its own tile on the other side.
+const CAMERA = 'hotaru-camera-';
+let cameraStream = null;
+const cameraIds = new Set();
+function addCameraTrack(peer) {
+  if (!cameraStream || peer.cameraSender || peer.orphan) return;
+  const [track] = cameraStream.getVideoTracks();
+  peer.cameraSender = peer.pc.addTransceiver(track, {
+    direction: 'sendonly', streams: [cameraStream], sendEncodings: [{ maxBitrate: 1_500_000, maxFramerate: 30 }],
+  }).sender;
+}
+function showCamera(peer, stream, key) {
+  if (!peer.cameras.has(stream.id)) addSystem(`${peer.name} turned their camera on`);
+  peer.cameras.add(stream.id);
+  showTile(stream.id, stream, `${peer.name} (camera)`, false, key);
+  renderMembers();
+  stream.onremovetrack = () => {
+    if (stream.getTracks().length) return;
+    peer.cameras.delete(stream.id);
+    removeTile(stream.id);
+    renderMembers();
+  };
+}
+async function startCamera() {
+  if (!navigator.mediaDevices?.getUserMedia) return addSystem("This browser can't use a camera.");
+  $('camBtn').disabled = true;
+  $('camBtn').textContent = 'Starting camera…';
+  try {
+    cameraStream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } } });
+  } catch (e) {
+    addSystem(`Could not turn the camera on: ${e.message || e.name}`);
+    cameraStream = null;
+  }
+  $('camBtn').disabled = false;
+  if (!cameraStream) { $('camBtn').textContent = 'Turn on camera'; return; }
+  cameraIds.add(cameraStream.id);
+  cameraStream.getVideoTracks()[0].onended = stopCamera; // unplugged, or the browser took it back
+  showTile(cameraStream.id, cameraStream, 'You (camera)', true);
+  for (const p of peers.values()) if (!p.deferTracks) addCameraTrack(p);
+  $('camBtn').textContent = 'Turn off camera';
+  renderMembers();
+}
+function stopCamera() {
+  if (!cameraStream) return;
+  for (const p of peers.values()) {
+    if (p.cameraSender) { try { p.pc.removeTrack(p.cameraSender); } catch {} }
+    p.cameraSender = null;
+    if (!p.orphan) signal(p.id, { cameraOff: true });
+  }
+  cameraStream.getTracks().forEach((t) => t.stop());
+  removeTile(cameraStream.id);
+  cameraStream = null;
+  $('camBtn').textContent = 'Turn on camera';
+  renderMembers();
+}
+$('camBtn').onclick = () => (cameraStream ? stopCamera() : startCamera());
+
 // ---------- voice (PROTOCOL.md: Voice) ----------
 // Our microphone goes as one more audio track to everyone; theirs play through hidden <audio>
 // elements. A voice stream's id starts with "hotaru-voice-": browsers pick their own stream ids,
@@ -1184,6 +1261,7 @@ document.addEventListener('pointerdown', () => { if (audioCtx.state !== 'running
 function outgoing(desc) {
   let sdp = desc.sdp;
   for (const id of voiceIds) sdp = sdp.split(id).join(VOICE + id);
+  for (const id of cameraIds) sdp = sdp.split(id).join(CAMERA + id);
   return { type: desc.type, sdp };
 }
 

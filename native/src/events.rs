@@ -134,6 +134,11 @@ pub enum Event {
     /// someone's screen (or its audio) started arriving
     RemoteMedia { id: String, name: String, kind: String },
     RemoteStopped { id: String, name: String },
+    /// they turned their camera off (`id`: their tile's, "<peer>/camera")
+    RemoteCameraOff { id: String, name: String },
+    /// our camera is on (its name), or went off (why)
+    CameraOn { name: String },
+    CameraOff { reason: String },
     /// a new picture from someone's screen (only when the frontend `wants_media`)
     Frame { id: String, frame: Frame },
     /// our own share: started (with a description) or stopped (with the reason)
@@ -170,6 +175,9 @@ pub enum Command {
     Chat { text: String, reply: Option<Reply> },
     /// (the terminal's /reply, for tests) answer the last message someone else sent
     ReplyLast(String),
+    /// turn our camera on (this one, by name; "" = the first) or off
+    CameraOn(String),
+    CameraOff,
     /// we're typing a message (the window sends this at most every few seconds)
     Typing,
     /// our profile picture changed (a JPEG data URL; "" = none): everyone gets it
@@ -350,6 +358,9 @@ impl Frontend for Terminal {
             Event::Preview { id, path } => println!("[file] {id}: preview at {}", path.display()),
             Event::RemoteMedia { name, kind, .. } => println!("[media] receiving {kind} from {name}"),
             Event::RemoteStopped { name, .. } => println!("[media] {name} stopped sharing"),
+            Event::RemoteCameraOff { name, .. } => println!("[media] {name} turned their camera off"),
+            Event::CameraOn { name } => println!("[media] camera on: {name}"),
+            Event::CameraOff { reason } => println!("[media] camera off: {reason}"),
             Event::Frame { .. } => {}
             Event::Sharing { description } => println!("[media] sharing your screen ({description})"),
             Event::ShareStopped { reason } => println!("[media] {reason}"),

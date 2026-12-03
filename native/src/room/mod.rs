@@ -42,6 +42,7 @@ use crate::share::picker;
 use crate::share::{Inputs, Share};
 use crate::util::now_ms;
 
+mod camera;
 mod chat;
 mod connection;
 mod media;
@@ -50,6 +51,7 @@ mod signaling;
 mod transfer;
 mod voice;
 
+use camera::*;
 use chat::*;
 use connection::*;
 use media::*;
@@ -155,6 +157,9 @@ struct App {
     ice: Ice,
     /// our screen, while we're sharing it
     share: Mutex<Option<Share>>,
+    /// our camera, while it's on (PROTOCOL.md: Camera), and its stream's id
+    camera: Mutex<Option<crate::share::camera::Camera>>,
+    camera_msid: String,
     bitrate_kbps: Option<u32>,
     /// the settings menu's microphone and stream choices
     media: Mutex<MediaSettings>,
@@ -282,6 +287,8 @@ struct Peer {
     volume_element: Mutex<Option<gst::Element>>,
     /// our voice going to them (kept after leaving voice, like `media`)
     voice_out: Mutex<Option<(gst_app::AppSrc, WebRTCRTPTransceiver)>>,
+    /// our camera going to them
+    camera_out: Mutex<Option<(gst_app::AppSrc, WebRTCRTPTransceiver)>>,
     /// their voice: its volume element (muted while we're deafened), and their voice state
     voice_in: Mutex<Option<gst::Element>>,
     voice_state: Mutex<Option<VoiceState>>,
@@ -349,6 +356,8 @@ pub async fn join(args: impl Iterator<Item = String>) -> Result<()> {
                 "/share" => Command::Share,
                 "/switch" => Command::Switch,
                 "/stop" => Command::Stop,
+                "/camera" => Command::CameraOn(String::new()),
+                "/camera off" => Command::CameraOff,
                 "" => continue,
                 "/voice" => Command::JoinVoice,
                 "/typing" => Command::Typing, // (for tests: the window sends it while you type)
@@ -414,6 +423,8 @@ pub async fn run(opts: Options, ui: Arc<dyn Frontend>, mut commands: mpsc::Unbou
         chat: Mutex::default(),
         ice,
         share: Mutex::default(),
+        camera: Mutex::default(),
+        camera_msid: format!("hotaru-camera-{}", uuid::Uuid::new_v4()),
         bitrate_kbps: opts.bitrate_kbps,
         media: Mutex::new(opts.media.clone()),
         msid: format!("hotaru-{}", uuid::Uuid::new_v4()),
@@ -468,6 +479,8 @@ pub async fn run(opts: Options, ui: Arc<dyn Frontend>, mut commands: mpsc::Unbou
                 Command::Share => start_share(&worker).await,
                 Command::Switch => switch_share(&worker).await,
                 Command::Stop => stop_share(&worker, "stopped sharing"),
+                Command::CameraOn(name) => start_camera(&worker, &name),
+                Command::CameraOff => stop_camera(&worker, "turned off"),
                 Command::Leave => break,
                 Command::Settings(media) => change_settings(&worker, media),
                 Command::Rebuild(name) => {
@@ -640,6 +653,9 @@ fn drop_orphan(app: &Arc<App>, peer: &Arc<Peer>, change: PeerChange) {
     if let Some(share) = app.share.lock().unwrap().as_ref() {
         share.remove_outputs(&peer.key);
     }
+    if let Some(camera) = app.camera.lock().unwrap().as_ref() {
+        camera.remove_output(&peer.key);
+    }
     let _ = peer.pipeline.set_state(gst::State::Null);
     crate::util::release_bus_watch(&peer.pipeline);
     if !wait_for_them {
@@ -664,6 +680,9 @@ fn close_peer(app: &Arc<App>, peer: &Arc<Peer>, change: PeerChange) {
     }
     if let Some(share) = app.share.lock().unwrap().as_ref() {
         share.remove_outputs(&peer.key);
+    }
+    if let Some(camera) = app.camera.lock().unwrap().as_ref() {
+        camera.remove_output(&peer.key);
     }
     // stopping a connection waits for webrtcbin to finish what it's doing: not on the room's loop,
     // which has the rest of the room (and leaving it) to handle meanwhile

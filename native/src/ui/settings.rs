@@ -24,11 +24,13 @@ impl View {
         });
         std::thread::spawn(|| {
             let mics = crate::voice::microphones();
+            let cameras = crate::share::camera::cameras();
             let _ = slint::invoke_from_event_loop(move || {
                 VIEW.with(|v| {
                     if let Some(view) = v.borrow().as_ref() {
                         let mut view = view.borrow_mut();
                         view.mics = mics;
+                        view.cameras = cameras;
                         if let Some(ui) = view.ui.upgrade() {
                             view.show_settings(&ui);
                         }
@@ -58,6 +60,16 @@ impl View {
         ui.set_accents(ModelRc::new(VecModel::from(crate::themes::swatches(&self.settings.theme))));
         self.show_accent(ui);
         ui.set_mic_index(index as i32);
+        // cameras: the saved one, else the first
+        let mut cams = self.cameras.clone();
+        let mut cam_index = cams.iter().position(|n| *n == self.settings.camera).unwrap_or(0);
+        if !self.settings.camera.is_empty() && !cams.contains(&self.settings.camera) {
+            cams.push(format!("{} (not connected)", self.settings.camera));
+            cam_index = cams.len() - 1;
+        }
+        let cams: Vec<SharedString> = cams.into_iter().map(Into::into).collect();
+        ui.set_cameras(ModelRc::new(VecModel::from(cams)));
+        ui.set_camera_index(cam_index as i32);
         ui.set_message_sound(self.settings.message_sound);
         ui.set_my_avatar(self.avatar(&self.settings.name, true));
         ui.set_noise_suppression(m.noise_suppression);
@@ -95,6 +107,18 @@ impl View {
         }
     }
 
+    /// The camera button: on (the camera picked in the settings) or off.
+    pub(super) fn toggle_camera(&mut self) {
+        if self.camera_on {
+            self.command(Command::CameraOff);
+        } else {
+            if let Some(ui) = self.ui.upgrade() {
+                ui.set_camera_busy(true);
+            }
+            self.command(Command::CameraOn(self.settings.camera.clone()));
+        }
+    }
+
     /// One choice in the settings menu: saved, and the room told (a microphone in use switches
     /// at once).
     pub(super) fn change_setting(&mut self, key: &str, value: i32) {
@@ -116,6 +140,21 @@ impl View {
             self.settings.save();
             if let Some(ui) = self.ui.upgrade() {
                 crate::themes::apply(&ui, &self.settings.theme, &self.settings.accent);
+                self.show_settings(&ui);
+            }
+            return;
+        }
+        if key == "camera" {
+            if let Some(name) = self.cameras.get(value.max(0) as usize).cloned() {
+                self.settings.camera = name;
+                self.settings.save();
+                if self.camera_on {
+                    // the new one now
+                    self.command(Command::CameraOff);
+                    self.command(Command::CameraOn(self.settings.camera.clone()));
+                }
+            }
+            if let Some(ui) = self.ui.upgrade() {
                 self.show_settings(&ui);
             }
             return;
@@ -167,6 +206,8 @@ pub(super) struct Settings {
     pub(super) voice_volumes: HashMap<String, i32>,
     /// whose voice is muted for us (the person menu), by name
     pub(super) voice_muted: std::collections::BTreeSet<String>,
+    /// the camera to use, by name ("" = the first there is)
+    pub(super) camera: String,
     /// the chat's height in the room, in pixels (the line above it drags)
     pub(super) chat_height: f32,
     /// our profile picture: a small JPEG data URL ("" = none)
@@ -234,6 +275,7 @@ impl Settings {
             },
             voice_muted: saved["voiceMuted"].as_array().into_iter().flatten().filter_map(|n| Some(n.as_str()?.to_string())).collect(),
             avatar: saved["avatar"].as_str().filter(|a| a.starts_with("data:image/jpeg;base64,") && a.len() <= 40_000).unwrap_or("").to_string(),
+            camera: saved["camera"].as_str().unwrap_or("").to_string(),
             chat_height: saved["chatHeight"].as_f64().map(|h| h.clamp(60.0, 2000.0) as f32).unwrap_or(240.0),
             message_sound: saved["messageSound"].as_bool().unwrap_or(true),
             media: {
@@ -266,6 +308,7 @@ impl Settings {
             "voiceMuted": self.voice_muted,
             "messageSound": self.message_sound,
             "chatHeight": self.chat_height,
+            "camera": self.camera,
             "avatar": self.avatar,
             "media": {
                 "mic": self.media.mic,

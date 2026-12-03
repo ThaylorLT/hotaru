@@ -15,7 +15,7 @@ use gstreamer as gst;
 use gstreamer::prelude::*;
 use gstreamer_app as gst_app;
 
-type Outputs = Arc<Mutex<Vec<(String, gst_app::AppSrc)>>>;
+pub(crate) type Outputs = Arc<Mutex<Vec<(String, gst_app::AppSrc)>>>;
 
 /// How often the level meters report (and so how quickly the speaking ring reacts).
 pub const METER_INTERVAL: Duration = Duration::from_millis(100);
@@ -243,7 +243,12 @@ fn processing(mic: &MicSettings) -> String {
 /// Every Opus packet to every connection, stamped with its running time (all pipelines share one
 /// clock, see util::use_shared_clock), as share/ does for the screen's sound.
 fn fan_out(pipeline: &gst::Pipeline, outputs: Outputs) -> Result<()> {
-    let appsink = pipeline.by_name("out").context("output missing")?.downcast::<gst_app::AppSink>().unwrap();
+    fan_out_sink(&pipeline.by_name("out").context("output missing")?, outputs)
+}
+
+/// Everything this appsink gets goes to each connection's appsrc (the camera does the same).
+pub(crate) fn fan_out_sink(appsink: &gst::Element, outputs: Outputs) -> Result<()> {
+    let appsink = appsink.clone().downcast::<gst_app::AppSink>().map_err(|_| anyhow::anyhow!("not an appsink"))?;
     let outs = outputs.clone();
     appsink.set_callbacks(
         gst_app::AppSinkCallbacks::builder()

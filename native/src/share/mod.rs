@@ -40,6 +40,7 @@ use picker::{Hypr, Target, parent_from_proc, wanted};
 use portal::Portal;
 
 pub mod app_audio;
+pub mod camera;
 mod encoder;
 pub mod picker;
 mod portal;
