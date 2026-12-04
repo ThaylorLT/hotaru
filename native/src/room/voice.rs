@@ -64,7 +64,7 @@ pub(super) fn change_settings(app: &Arc<App>, media: MediaSettings) {
     }
 }
 
-pub(super) fn join_voice(app: &Arc<App>) {
+pub(super) fn join_voice(app: &Arc<App>, start_muted: bool) {
     if app.voice.lock().unwrap().is_some() {
         return;
     }
@@ -78,8 +78,11 @@ pub(super) fn join_voice(app: &Arc<App>) {
         Ok(voice) => voice,
         Err(e) => return app.problem("voice", format!("couldn't use your microphone: {e:#}")),
     };
+    if start_muted {
+        voice.set_muted(true);
+    }
     *app.voice.lock().unwrap() = Some(voice);
-    set_voice(app, |v| *v = VoiceState { on: true, muted: false, deaf: false });
+    set_voice(app, |v| *v = VoiceState { on: true, muted: start_muted, deaf: false });
     for peer in app.peers.lock().unwrap().values().cloned().collect::<Vec<_>>() {
         attach_voice(app, &peer);
     }

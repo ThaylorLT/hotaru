@@ -189,11 +189,17 @@ pub fn run_window() -> Result<()> {
     });
     ui.on_join_voice({
         let view = view.clone();
-        move || view.borrow().command(Command::JoinVoice)
+        move || {
+            let muted = view.borrow().settings.push_to_talk;
+            view.borrow().command(Command::JoinVoice { muted });
+        }
     });
     ui.on_leave_voice({
         let view = view.clone();
-        move || view.borrow().command(Command::LeaveVoice)
+        move || {
+            view.borrow_mut().set_ptt(false);
+            view.borrow().command(Command::LeaveVoice);
+        }
     });
     ui.on_toggle_mute({
         let view = view.clone();
@@ -205,9 +211,45 @@ pub fn run_window() -> Result<()> {
     ui.on_toggle_deaf({
         let view = view.clone();
         move || {
-            let v = view.borrow().voice;
-            view.borrow().command(Command::Deafen(!v.deaf));
+            let mut view = view.borrow_mut();
+            let deaf = !view.voice.deaf;
+            if deaf {
+                view.set_ptt(false);
+            }
+            view.command(Command::Deafen(deaf));
         }
+    });
+    ui.on_ptt_key_pressed({
+        let view = view.clone();
+        move |text| {
+            let mut view = view.borrow_mut();
+            if settings::ptt_key_matches(&view.settings.ptt_key, &text) {
+                view.set_ptt(true);
+                true
+            } else {
+                false
+            }
+        }
+    });
+    ui.on_ptt_key_released({
+        let view = view.clone();
+        move |text| {
+            let mut view = view.borrow_mut();
+            if settings::ptt_key_matches(&view.settings.ptt_key, &text) {
+                view.set_ptt(false);
+                true
+            } else {
+                false
+            }
+        }
+    });
+    ui.on_ptt_hold({
+        let view = view.clone();
+        move |down| view.borrow_mut().set_ptt(down)
+    });
+    ui.on_ptt_bind({
+        let view = view.clone();
+        move |text| view.borrow_mut().bind_ptt_key(&text)
     });
     ui.on_copy_link({
         let (view, ui) = (view.clone(), ui.as_weak());
@@ -450,6 +492,8 @@ struct View {
     /// our voice, and whether we're talking
     voice: VoiceState,
     speaking: bool,
+    /// whether push-to-talk is currently held
+    ptt_active: bool,
     sharing: bool,
     share_description: String,
     audio_status: String,
@@ -490,6 +534,8 @@ struct View {
 impl View {
     fn new(ui: &MainWindow, settings: Settings) -> View {
         let my_avatar = crate::preview::decode_thumb(&settings.avatar);
+        let push_to_talk = settings.push_to_talk;
+        let ptt_label = settings::ptt_key_label(&settings.ptt_key);
         let view = View {
             ui: ui.as_weak(),
             settings,
@@ -508,6 +554,7 @@ impl View {
             gif_timer: slint::Timer::default(),
             voice: VoiceState::default(),
             speaking: false,
+            ptt_active: false,
             sharing: false,
             share_description: String::new(),
             audio_status: String::new(),
@@ -536,7 +583,23 @@ impl View {
         ui.set_tiles(ModelRc::from(view.tiles.clone()));
         ui.set_tabs(ModelRc::from(view.tabs.clone()));
         ui.set_lines(ModelRc::from(view.lines.clone()));
+        ui.set_push_to_talk(push_to_talk);
+        ui.set_ptt_key_label(ptt_label.into());
         view
+    }
+
+    pub(super) fn set_ptt(&mut self, active: bool) {
+        let active = active && self.voice.on && self.settings.push_to_talk && !self.voice.deaf;
+        if active == self.ptt_active {
+            return;
+        }
+        self.ptt_active = active;
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_ptt_active(active);
+        }
+        if self.voice.on && self.settings.push_to_talk && !self.voice.deaf {
+            self.command(Command::Mute(!active));
+        }
     }
 
     fn command(&self, command: Command) {
@@ -647,8 +710,12 @@ impl View {
                         self.system(if state.on { "You joined voice." } else { "You left voice." });
                     }
                     self.voice = state;
-                    if !state.on {
-                        self.speaking = false;
+                    if !state.on || state.deaf {
+                        if !state.on {
+                            self.speaking = false;
+                        }
+                        self.ptt_active = false;
+                        ui.set_ptt_active(false);
                     }
                 } else if let Some((_, p)) = self.peers.iter_mut().find(|(p, _)| *p == id) {
                     // the first state we hear is how things are; after that, changes are news
@@ -805,6 +872,8 @@ impl View {
                 self.source_question = None;
                 self.voice = VoiceState::default();
                 self.speaking = false;
+                self.ptt_active = false;
+                ui.set_ptt_active(false);
                 self.typing.clear();
                 self.show_typing();
                 ui.set_in_room(false);
