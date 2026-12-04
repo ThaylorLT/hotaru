@@ -31,11 +31,25 @@ jobs:
           $v = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
           if ("v$v" -ne "${{ github.ref_name }}") { throw "tag ${{ github.ref_name }} but Cargo.toml says $v" }
 
+      # GStreamer's installer, kept between runs: their server is sometimes down
+      - name: Cache the GStreamer installer
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/gst-installer
+          key: gstreamer-msvc-${{ env.GST_VERSION }}
+
       - name: Install GStreamer (MSVC, devel)
         working-directory: ${{ runner.temp }}
         run: |
-          $exe = "gstreamer-1.0-msvc-x86_64-$env:GST_VERSION.exe"
-          Invoke-WebRequest "https://gstreamer.freedesktop.org/data/pkg/windows/$env:GST_VERSION/msvc/$exe" -OutFile $exe
+          New-Item -ItemType Directory -Force gst-installer | Out-Null
+          $exe = "gst-installer\gstreamer-1.0-msvc-x86_64-$env:GST_VERSION.exe"
+          # not cached yet: downloaded, a few tries (their server sometimes cuts it off)
+          $url = "https://gstreamer.freedesktop.org/data/pkg/windows/$env:GST_VERSION/msvc/gstreamer-1.0-msvc-x86_64-$env:GST_VERSION.exe"
+          foreach ($try in 1..5) {
+            if (Test-Path $exe) { break }
+            try { Invoke-WebRequest $url -OutFile "$exe.part"; Move-Item "$exe.part" $exe }
+            catch { if ($try -eq 5) { throw }; Write-Host "download failed ($_), trying again"; Start-Sleep -Seconds (15 * $try) }
+          }
           Start-Process -Wait -FilePath ".\$exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/ALLUSERS", "/TYPE=devel"
           $root = "C:\Program Files\gstreamer\1.0\msvc_x86_64"
           if (-not (Test-Path "$root\bin\gstreamer-1.0-0.dll")) { throw "GStreamer didn't install to $root" }
