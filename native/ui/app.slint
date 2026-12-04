@@ -107,8 +107,10 @@ export component MainWindow inherits Window {
     callback toggle-deaf();
     in property <bool> push-to-talk;
     in property <bool> ptt-active;
+    in property <bool> ptt-global-available: true;
     in property <string> ptt-key-label: "Space";
     in-out property <bool> ptt-binding;
+    out property <bool> chat-focused: chat-field.has-focus;
     callback ptt-key-pressed(string) -> bool;
     callback ptt-key-released(string) -> bool;
     callback ptt-hold(bool);
@@ -1016,6 +1018,12 @@ export component MainWindow inherits Window {
                                 }
                             }
                         }
+                    }
+                    if root.push-to-talk && !root.ptt-global-available: Text {
+                        text: "Global push-to-talk needs read access to /dev/input on Wayland (add your user to the input group, then log out and back in).";
+                        color: Theme.dim;
+                        font-size: 12px;
+                        wrap: word-wrap;
                     }
                     if !(root.auto-gain && root.mic-processing): HorizontalLayout {
                         spacing: 4px;

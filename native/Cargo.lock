@@ -2203,6 +2203,7 @@ dependencies = [
  "gstreamer-webrtc",
  "hkdf",
  "image",
+ "libc",
  "percent-encoding",
  "pipewire",
  "rfd",
