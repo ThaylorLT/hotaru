@@ -178,22 +178,38 @@ export component MemberRow inherits Rectangle {
 export component VoiceToggle inherits Rectangle {
     in property <image> icon;
     in property <bool> off;
+    in property <bool> live;
+    in property <bool> hold;
     in property <string> tip;
     callback clicked();
+    callback pressed-changed(bool);
     width: 34px;
     height: 26px;
     border-width: 1px;
     border-radius: 2px;
-    border-color: off ? Theme.danger : Theme.line;
+    border-color: live ? Theme.ok : off ? Theme.danger : Theme.line;
     background: ta.has-hover ? (off ? Theme.danger-hover : Theme.button-hover-bg) : (off ? transparent : Theme.button-bg);
     Icon {
         source: root.icon;
         width: 15px;
         height: 15px;
-        tint: root.off ? Theme.danger : Theme.text;
+        tint: root.live ? Theme.ok : root.off ? Theme.danger : Theme.text;
     }
     ta := TouchArea {
         mouse-cursor: pointer;
-        clicked => { root.clicked(); }
+        clicked => {
+            if !root.hold {
+                root.clicked();
+            }
+        }
+        pointer-event(ev) => {
+            if root.hold && ev.button == PointerEventButton.left {
+                if ev.kind == PointerEventKind.down {
+                    root.pressed-changed(true);
+                } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+                    root.pressed-changed(false);
+                }
+            }
+        }
     }
 }

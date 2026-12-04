@@ -33,6 +33,9 @@ impl View {
     /// The window came to the front or went behind others.
     pub(super) fn window_focused(&mut self, focused: bool) {
         self.focused = focused;
+        if !focused {
+            self.set_ptt(false);
+        }
         if focused && self.unread {
             self.unread = false;
             if let Some(ui) = self.ui.upgrade() {

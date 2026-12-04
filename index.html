@@ -121,6 +121,11 @@
   #voiceOn .vbtn { flex: none; width: 34px; display: inline-flex; align-items: center; justify-content: center; padding: 4px 0; }
   #voiceOn .vbtn .ic { width: 15px; height: 15px; }
   #voiceOn .vbtn.off { color: var(--danger); border-color: var(--danger); background: transparent; }
+  #voiceOn .vbtn.live { color: var(--ok); border-color: var(--ok); }
+  #pttHint { font-size: 11px; color: var(--dim); text-align: center; }
+  #pttHint.live { color: var(--ok); }
+  .tp-ptt-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; }
+  .tp-ptt-row[hidden], #pttHint[hidden] { display: none; }
   #leaveVoiceBtn { flex: 1; }
   .member .dot { transition: box-shadow .1s; }
   .member.speaking .dot { box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 50%, transparent); }
@@ -325,7 +330,7 @@
 </head>
 <body>
 <div id="bubbles"><i style="left:12%;top:22%;width:140px;height:140px;margin:-70px"></i><i style="left:20%;top:70%;width:76px;height:76px;margin:-38px"></i><i style="left:82%;top:18%;width:92px;height:92px;margin:-46px"></i><i style="left:88%;top:62%;width:180px;height:180px;margin:-90px"></i><i style="left:70%;top:86%;width:56px;height:56px;margin:-28px"></i><i style="left:35%;top:90%;width:40px;height:40px;margin:-20px"></i></div>
-<div id="themePop" hidden><div class="tp-title">Profile picture</div><div class="tp-profile"><span class="avatar" id="myAvatar"></span><button id="avatarPick">Choose…</button><button id="avatarRemove">Remove</button><input type="file" id="avatarFile" accept="image/*" hidden></div><div class="tp-title">Theme</div><div class="tp-themes"></div><div class="tp-title">Accent</div><div class="tp-accents"></div><div class="tp-title tp-chat">Chat</div><label><input type="checkbox" id="msgSound"> Message sound</label><label><input type="checkbox" id="chatNotices"> Show joins, leaves and sharing</label></div>
+<div id="themePop" hidden><div class="tp-title">Profile picture</div><div class="tp-profile"><span class="avatar" id="myAvatar"></span><button id="avatarPick">Choose…</button><button id="avatarRemove">Remove</button><input type="file" id="avatarFile" accept="image/*" hidden></div><div class="tp-title">Theme</div><div class="tp-themes"></div><div class="tp-title">Accent</div><div class="tp-accents"></div><div class="tp-title tp-chat">Voice</div><label><input type="checkbox" id="pttMode"> Push to talk</label><div class="tp-ptt-row" id="pttKeyRow" hidden><small>Key</small><button type="button" id="pttKeyBtn">Space</button></div><div class="tp-title tp-chat">Chat</div><label><input type="checkbox" id="msgSound"> Message sound</label><label><input type="checkbox" id="chatNotices"> Show joins, leaves and sharing</label></div>
 <svg style="display:none" aria-hidden="true">
   <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></symbol>
   <symbol id="i-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></symbol>
@@ -369,6 +374,7 @@
         <button id="deafBtn" class="vbtn" title="Deafen (Ctrl+Shift+D)"></button>
         <button id="leaveVoiceBtn" class="danger">Leave voice</button>
       </div>
+      <div id="pttHint" hidden></div>
       <button id="camBtn">Turn on camera</button>
       <button id="shareBtn" class="primary">Share screen</button>
       <button id="stopBtn" class="danger" style="display:none">Stop sharing</button>
@@ -1480,20 +1486,56 @@ function announceVoice() {
   for (const p of peers.values()) dcSend(p, { type: 'voice', ...me.voice });
 }
 
+let pttMode = localStorage.getItem('hotaru-ptt') === 'on';
+let pttKey = localStorage.getItem('hotaru-ptt-key') || 'Space';
+let pttActive = false;
+let pttBinding = false;
+
+function pttKeyLabel(code) {
+  if (!code || code === 'Space') return 'Space';
+  if (code.startsWith('Key') && code.length === 4) return code.slice(3);
+  if (code.startsWith('Digit') && code.length === 6) return code.slice(5);
+  return code;
+}
+
+function showPttSettings() {
+  $('pttMode').checked = pttMode;
+  $('pttKeyRow').hidden = !pttMode;
+  $('pttKeyBtn').textContent = pttBinding ? 'Press a key…' : pttKeyLabel(pttKey);
+}
+
 // the mic sends sound only while we're neither muted nor deafened
 function applyVoice() {
   voiceStream?.getAudioTracks().forEach((t) => { t.enabled = !(me.voice.muted || me.voice.deaf); });
   for (const p of peers.values()) applyVoiceVolume(p);
   const { on, muted, deaf } = me.voice;
+  const live = on && pttMode && pttActive && !deaf;
   $('voiceBtn').style.display = on ? 'none' : '';
   $('voiceOn').style.display = on ? '' : 'none';
   $('micBtn').replaceChildren(icon(muted || deaf ? 'mic-off' : 'mic'));
-  $('micBtn').classList.toggle('off', muted || deaf);
-  $('micBtn').title = (muted || deaf ? 'Unmute' : 'Mute') + ' (Ctrl+Shift+M)';
+  $('micBtn').classList.toggle('off', (muted || deaf) && !live);
+  $('micBtn').classList.toggle('live', live);
+  $('micBtn').title = pttMode
+    ? (live ? 'Talking…' : `Hold ${pttKeyLabel(pttKey)} to talk`)
+    : (muted || deaf ? 'Unmute' : 'Mute') + ' (Ctrl+Shift+M)';
   $('deafBtn').replaceChildren(icon(deaf ? 'headphones-off' : 'headphones'));
   $('deafBtn').classList.toggle('off', deaf);
   $('deafBtn').title = (deaf ? 'Undeafen' : 'Deafen') + ' (Ctrl+Shift+D)';
+  $('pttHint').hidden = !(on && pttMode);
+  $('pttHint').classList.toggle('live', live);
+  $('pttHint').textContent = deaf ? 'Deafened' : live ? 'Talking…' : `Hold ${pttKeyLabel(pttKey)} to talk`;
   renderMembers();
+}
+
+function setPtt(active) {
+  const next = !!(active && me.voice.on && pttMode && !me.voice.deaf);
+  if (next === pttActive) return;
+  pttActive = next;
+  if (me.voice.on && pttMode && !me.voice.deaf) {
+    setMuted(!next);
+  } else {
+    applyVoice();
+  }
 }
 
 async function joinVoice() {
@@ -1505,7 +1547,8 @@ async function joinVoice() {
     return;
   }
   voiceIds.add(voiceStream.id);
-  me.voice = { on: true, muted: false, deaf: false };
+  pttActive = false;
+  me.voice = { on: true, muted: pttMode, deaf: false };
   me.meter = meter(voiceStream, (on) => { me.speaking = on; renderMembers(); });
   for (const p of peers.values()) if (!p.deferTracks) addVoiceTrack(p);
   applyVoice();
@@ -1523,6 +1566,7 @@ function leaveVoice() {
   voiceStream = null;
   me.meter?.stop();
   me.speaking = false;
+  pttActive = false;
   me.voice = { on: false, muted: false, deaf: false };
   applyVoice();
   announceVoice();
@@ -1537,21 +1581,69 @@ function setMuted(muted) {
 }
 
 function setDeaf(deaf) {
+  if (deaf) pttActive = false;
   me.voice.deaf = deaf;
   applyVoice();
   announceVoice();
 }
 
+$('pttMode').onchange = () => {
+  pttMode = $('pttMode').checked;
+  pttBinding = false;
+  pttActive = false;
+  localStorage.setItem('hotaru-ptt', pttMode ? 'on' : 'off');
+  showPttSettings();
+  if (me.voice.on) {
+    if (pttMode) setMuted(true);
+    else if (!me.voice.deaf) setMuted(false);
+    else applyVoice();
+  }
+};
+$('pttKeyBtn').onclick = () => {
+  pttBinding = !pttBinding;
+  showPttSettings();
+};
 $('voiceBtn').onclick = joinVoice;
 $('leaveVoiceBtn').onclick = leaveVoice;
-$('micBtn').onclick = () => setMuted(!(me.voice.muted || me.voice.deaf));
+$('micBtn').onclick = () => { if (!pttMode) setMuted(!(me.voice.muted || me.voice.deaf)); };
+$('micBtn').onpointerdown = (e) => { if (pttMode && e.button === 0) setPtt(true); };
+$('micBtn').onpointerup = () => { if (pttMode) setPtt(false); };
+$('micBtn').onpointercancel = () => { if (pttMode) setPtt(false); };
+$('micBtn').onpointerleave = () => { if (pttMode) setPtt(false); };
 $('deafBtn').onclick = () => setDeaf(!me.voice.deaf);
 document.addEventListener('keydown', (e) => {
-  if (!me.voice.on || !e.ctrlKey || !e.shiftKey) return;
-  const k = e.key.toLowerCase();
-  if (k === 'm') { e.preventDefault(); setMuted(!(me.voice.muted || me.voice.deaf)); }
-  else if (k === 'd') { e.preventDefault(); setDeaf(!me.voice.deaf); }
+  if (pttBinding) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key !== 'Escape' && e.code) {
+      pttKey = e.code;
+      localStorage.setItem('hotaru-ptt-key', pttKey);
+    }
+    pttBinding = false;
+    showPttSettings();
+    applyVoice();
+    return;
+  }
+  if (me.voice.on && e.ctrlKey && e.shiftKey) {
+    const k = e.key.toLowerCase();
+    if (k === 'm') { e.preventDefault(); setMuted(!(me.voice.muted || me.voice.deaf)); return; }
+    if (k === 'd') { e.preventDefault(); setDeaf(!me.voice.deaf); return; }
+  }
+  if (!me.voice.on || !pttMode || me.voice.deaf || e.repeat) return;
+  if (e.code !== pttKey) return;
+  const tag = document.activeElement?.tagName;
+  const isFKey = /^F\d{1,2}$/.test(e.code);
+  if ((tag === 'INPUT' || tag === 'TEXTAREA') && !isFKey) return;
+  e.preventDefault();
+  setPtt(true);
 });
+document.addEventListener('keyup', (e) => {
+  if (pttActive && e.code === pttKey) setPtt(false);
+});
+window.addEventListener('blur', () => {
+  if (pttActive) setPtt(false);
+});
+showPttSettings();
 applyVoice();
 
 // ---------- chat ----------

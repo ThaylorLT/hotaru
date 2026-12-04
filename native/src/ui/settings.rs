@@ -75,6 +75,8 @@ impl View {
         ui.set_my_avatar(self.avatar(&self.settings.name, true));
         ui.set_noise_suppression(m.noise_suppression);
         ui.set_auto_gain(m.auto_gain);
+        ui.set_push_to_talk(self.settings.push_to_talk);
+        ui.set_ptt_key_label(ptt_key_label(&self.settings.ptt_key).into());
         ui.set_mic_volume(m.mic_volume as i32);
         ui.set_resolution_index(RESOLUTIONS.iter().position(|h| *h == m.max_height).unwrap_or(0) as i32);
         ui.set_fps_index(FRAME_RATES.iter().position(|f| *f == m.fps).unwrap_or(0) as i32);
@@ -168,6 +170,25 @@ impl View {
             }
             return;
         }
+        if key == "push-to-talk" {
+            let on = value != 0;
+            self.settings.push_to_talk = on;
+            self.settings.save();
+            self.ptt_active = false;
+            if let Some(ui) = self.ui.upgrade() {
+                ui.set_push_to_talk(on);
+                ui.set_ptt_active(false);
+            }
+            if self.voice.on {
+                // Turning PTT on mutes until the key is held; turning it off unmutes unless deafened
+                if on {
+                    self.command(Command::Mute(true));
+                } else if !self.voice.deaf {
+                    self.command(Command::Mute(false));
+                }
+            }
+            return;
+        }
         let mut m = self.settings.media.clone();
         match key {
             "mic" => {
@@ -195,6 +216,78 @@ impl View {
             self.show_settings(&ui);
         }
     }
+
+    pub(super) fn bind_ptt_key(&mut self, text: &str) {
+        let key = normalize_ptt_key(text);
+        if key.is_empty() {
+            return;
+        }
+        self.settings.ptt_key = key;
+        self.settings.save();
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_ptt_key_label(ptt_key_label(&self.settings.ptt_key).into());
+        }
+    }
+}
+
+pub(super) fn normalize_ptt_key(raw: &str) -> String {
+    if raw.is_empty() {
+        return String::new();
+    }
+    if raw == " " {
+        return " ".into();
+    }
+    // Single printable ASCII letters normalize to lowercase so Shift doesn't break matching
+    if raw.len() == 1 && raw.as_bytes()[0].is_ascii_alphabetic() {
+        raw.to_ascii_lowercase()
+    } else {
+        raw.to_string()
+    }
+}
+
+pub(super) fn ptt_key_matches(stored: &str, pressed: &str) -> bool {
+    !stored.is_empty() && normalize_ptt_key(stored) == normalize_ptt_key(pressed)
+}
+
+pub(super) fn ptt_key_label(raw: &str) -> String {
+    use slint::platform::Key;
+    if raw.is_empty() || raw == " " {
+        return "Space".into();
+    }
+    let named: &[(Key, &str)] = &[
+        (Key::Tab, "Tab"),
+        (Key::Backspace, "Backspace"),
+        (Key::Return, "Enter"),
+        (Key::Insert, "Insert"),
+        (Key::Delete, "Delete"),
+        (Key::Home, "Home"),
+        (Key::End, "End"),
+        (Key::PageUp, "PageUp"),
+        (Key::PageDown, "PageDown"),
+        (Key::UpArrow, "Up"),
+        (Key::DownArrow, "Down"),
+        (Key::LeftArrow, "Left"),
+        (Key::RightArrow, "Right"),
+        (Key::CapsLock, "CapsLock"),
+        (Key::F1, "F1"),
+        (Key::F2, "F2"),
+        (Key::F3, "F3"),
+        (Key::F4, "F4"),
+        (Key::F5, "F5"),
+        (Key::F6, "F6"),
+        (Key::F7, "F7"),
+        (Key::F8, "F8"),
+        (Key::F9, "F9"),
+        (Key::F10, "F10"),
+        (Key::F11, "F11"),
+        (Key::F12, "F12"),
+    ];
+    for (key, label) in named {
+        if raw == SharedString::from(*key).as_str() {
+            return (*label).into();
+        }
+    }
+    raw.to_uppercase()
 }
 
 /// The settings menu's stream choices, in its order (0: as captured).
@@ -227,6 +320,10 @@ pub(super) struct Settings {
     pub(super) media: MediaSettings,
     /// chime for new messages while the window is behind others
     pub(super) message_sound: bool,
+    /// push-to-talk mode: mic stays muted until `ptt_key` is held
+    pub(super) push_to_talk: bool,
+    /// raw Slint key text for push-to-talk (default: " " for Space)
+    pub(super) ptt_key: String,
 }
 
 impl Settings {
@@ -290,6 +387,8 @@ impl Settings {
             chat_notices: saved["chatNotices"].as_bool().unwrap_or(true),
             chat_height: saved["chatHeight"].as_f64().map(|h| h.clamp(60.0, 2000.0) as f32).unwrap_or(240.0),
             message_sound: saved["messageSound"].as_bool().unwrap_or(true),
+            push_to_talk: saved["pushToTalk"].as_bool().unwrap_or(false),
+            ptt_key: saved["pttKey"].as_str().filter(|k| !k.is_empty()).map(normalize_ptt_key).unwrap_or_else(|| " ".into()),
             media: {
                 let d = MediaSettings::default();
                 let m = &saved["media"];
@@ -319,6 +418,8 @@ impl Settings {
             "voiceDb": self.voice_volumes,
             "voiceMuted": self.voice_muted,
             "messageSound": self.message_sound,
+            "pushToTalk": self.push_to_talk,
+            "pttKey": self.ptt_key,
             "chatHeight": self.chat_height,
             "camera": self.camera,
             "chatNotices": self.chat_notices,
@@ -333,5 +434,22 @@ impl Settings {
             },
         });
         let _ = std::fs::write(path, serde_json::to_string_pretty(&body).unwrap_or_default());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ptt_key_labels_and_matching() {
+        assert_eq!(ptt_key_label(" "), "Space");
+        assert_eq!(ptt_key_label(""), "Space");
+        assert_eq!(ptt_key_label("v"), "V");
+        assert_eq!(ptt_key_label(SharedString::from(slint::platform::Key::F2).as_str()), "F2");
+        assert!(ptt_key_matches("v", "V"));
+        assert!(ptt_key_matches(" ", " "));
+        assert!(!ptt_key_matches("v", "b"));
+        assert!(!ptt_key_matches("", "v"));
     }
 }
