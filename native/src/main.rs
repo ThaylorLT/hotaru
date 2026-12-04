@@ -33,6 +33,12 @@ use gstreamer as gst;
 
 fn main() -> Result<()> {
     util::use_bundled_gstreamer();
+    // Windows: right-click menus (chat) drawn by Slint in the app's colors, not the system's
+    // own white menu. Set first thing, before any other thread exists.
+    #[cfg(target_os = "windows")]
+    unsafe {
+        std::env::set_var("SLINT_NO_MUDA", "1");
+    }
     #[cfg(all(target_os = "windows", feature = "packaged"))]
     attach_to_terminal();
     let mut args = std::env::args().skip(1).peekable();

@@ -12,7 +12,7 @@ import { TileView, TabButton, SourceRow } from "stage.slint";
 import { Theme } from "theme.slint";
 import { TitleBar } from "titlebar.slint";
 import { Suggestion, Member, Tile, Tab, ShareSource, Line, Avatar } from "types.slint";
-import { RowIcon, Btn, Segments, Check, Swatches, PickRow, IconBtn, Field, ColorPicker, AvatarView, TabBar, ToolBtn } from "widgets.slint";
+import { RowIcon, Btn, Segments, Check, Swatches, PickRow, IconBtn, Field, ColorPicker, AvatarView, TabBar, ToolBtn, Icon } from "widgets.slint";
 
 // for src/ui
 export { Theme } from "theme.slint";
@@ -635,7 +635,7 @@ export component MainWindow inherits Window {
                                         width: 22px;
                                         border-radius: 3px;
                                         background: cx.has-hover ? Theme.hover : transparent;
-                                        Text { text: "✕"; color: Theme.dim; font-size: 12px; }
+                                        Icon { source: @image-url("icons/x.svg"); width: 12px; height: 12px; }
                                         cx := TouchArea {
                                             mouse-cursor: pointer;
                                             clicked => { root.cancel-reply(); }
