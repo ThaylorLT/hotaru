@@ -947,6 +947,19 @@ export component MainWindow inherits Window {
                         checked: root.chat-notices;
                         toggled => { root.setting("chat-notices", root.chat-notices ? 0 : 1); }
                     }
+                    Text {
+                        text: "Each room's chat is saved on this computer (up to 500 messages), so it's still there after everyone leaves.";
+                        color: Theme.dim;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        Btn {
+                            text: "Delete saved chats";
+                            clicked => { root.setting("clear-history", 1); }
+                        }
+                    }
                 }
                 if root.settings-tab == 1: VerticalLayout {
                     spacing: 6px;

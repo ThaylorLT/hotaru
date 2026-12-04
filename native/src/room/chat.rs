@@ -7,16 +7,19 @@ use super::*;
 pub(super) struct Chat {
     pub(super) log: Vec<ChatMsg>, // sorted by ts
     pub(super) seen: HashSet<String>,
+    /// something new since the history was last saved (history.rs)
+    pub(super) dirty: bool,
 }
 
 impl Chat {
     /// Adds a message unless we've seen its id; returns whether it was new.
-    fn add(&mut self, m: ChatMsg) -> bool {
+    pub(super) fn add(&mut self, m: ChatMsg) -> bool {
         if !self.seen.insert(m.id.clone()) {
             return false;
         }
         let i = self.log.partition_point(|x| x.ts <= m.ts);
         self.log.insert(i, m);
+        self.dirty = true;
         if self.log.len() > MAX_HISTORY {
             let oldest = self.log.remove(0);
             self.seen.remove(&oldest.id);

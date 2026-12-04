@@ -45,6 +45,7 @@ use crate::util::now_ms;
 mod camera;
 mod chat;
 mod connection;
+pub mod history;
 mod media;
 mod sdp;
 mod signaling;
@@ -54,6 +55,7 @@ mod voice;
 use camera::*;
 use chat::*;
 use connection::*;
+use history::{keep_saved, load as load_history, save as save_history};
 use media::*;
 use sdp::*;
 use signaling::*;
@@ -62,7 +64,8 @@ use voice::*;
 
 pub const USAGE: &str = "join <room link> [--name NAME] [--bitrate KBPS]";
 
-const MAX_HISTORY: usize = 200;
+/// Messages kept per room (in memory, on disk, and sent to newcomers).
+const MAX_HISTORY: usize = 500;
 
 pub struct Options {
     pub link: String,
@@ -70,6 +73,9 @@ pub struct Options {
     /// --bitrate; otherwise it follows the stream settings (MediaSettings::bitrate_kbps)
     pub bitrate_kbps: Option<u32>,
     pub media: MediaSettings,
+    /// where rooms' chat history is saved (history.rs); None: not saved (the terminal, unless
+    /// HOTARU_HISTORY says where)
+    pub history: Option<std::path::PathBuf>,
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options> {
@@ -86,7 +92,8 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options> {
     }
     let name = truncate(name.trim(), 32);
     let name = if name.is_empty() { "anon".into() } else { name };
-    Ok(Options { link: link.context(format!("usage: hotaru {USAGE}"))?, name, bitrate_kbps, media: MediaSettings::default() })
+    let history = std::env::var_os("HOTARU_HISTORY").map(std::path::PathBuf::from);
+    Ok(Options { link: link.context(format!("usage: hotaru {USAGE}"))?, name, bitrate_kbps, media: MediaSettings::default(), history })
 }
 
 /// HOTARU_DEBUG=1 prints every negotiation step.
@@ -145,6 +152,8 @@ struct App {
     /// connections rebuilt so far (their keys get the count)
     rebuilds: AtomicU64,
     chat: Mutex<Chat>,
+    /// this room's saved chat history (history.rs)
+    history: Option<std::path::PathBuf>,
     /// files we share and download (files.rs)
     files: crate::files::Files,
     /// our microphone while we're in voice, and our voice state (voice.rs, PROTOCOL.md: Voice)
@@ -414,6 +423,7 @@ pub async fn join(args: impl Iterator<Item = String>) -> Result<()> {
 pub async fn run(opts: Options, ui: Arc<dyn Frontend>, mut commands: mpsc::UnboundedReceiver<Command>) -> Result<()> {
     check_plugins()?;
     let room = Room::from_link(&opts.link)?;
+    let room_id = room.room_id.clone();
     let ice = fetch_ice(&room.origin, ui.as_ref()).await;
 
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
@@ -430,6 +440,7 @@ pub async fn run(opts: Options, ui: Arc<dyn Frontend>, mut commands: mpsc::Unbou
         out: out_tx.clone(),
         peers: Mutex::default(),
         chat: Mutex::default(),
+        history: opts.history.as_ref().map(|dir| history::file(dir, &room_id)),
         ice,
         share: Mutex::default(),
         camera: Mutex::default(),
@@ -445,6 +456,10 @@ pub async fn run(opts: Options, ui: Arc<dyn Frontend>, mut commands: mpsc::Unbou
         runtime: tokio::runtime::Handle::current(),
         ui,
     });
+
+    // this room's chat from before (saved on our disk), and kept saved from now on
+    load_history(&app);
+    keep_saved(&app);
 
     // what the person asks for; sharing waits for the screen picker, so it gets its own task
     let (leave_tx, mut leave_rx) = mpsc::unbounded_channel::<()>();
@@ -599,6 +614,7 @@ pub async fn run(opts: Options, ui: Arc<dyn Frontend>, mut commands: mpsc::Unbou
     .await;
     // whatever ended it: stop sharing, close every connection
     command_task.abort();
+    save_history(&app);
     leave(&app);
     let ui = app.ui.clone();
     ui.event(Event::Closed { reason: "left".into() });

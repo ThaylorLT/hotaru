@@ -607,6 +607,26 @@ frames[0].save('${dir}/dance.gif', save_all=True, append_images=frames[1:], dura
     });
     check('message redirected to another peer rejected', redirect === 'rejected');
 
+    // 8b. Saved history: everyone keeps what they saw (in their browser), so the chat survives
+    // everyone leaving. Pedro (another browser profile, nothing saved) comes to an empty room; when
+    // Lucas comes back, he brings the chat.
+    {
+      const h1 = await openPage(browser, BASE, 'Lucas', 'guardados');
+      const hlink = await h1.evaluate(() => location.href);
+      await say(h1, 'isso fica salvo');
+      await sleep(2600); // saved within 2 s
+      await h1.close();
+      const other = await browser.createBrowserContext();
+      const p = await openPage(other, hlink, 'Pedro');
+      await sleep(1500);
+      check('history: nobody here, nothing to see', (await msgs(p)).length === 0, JSON.stringify(await msgs(p)));
+      const h2 = await openPage(browser, hlink, 'Lucas');
+      check('history: saved on Lucas\'s side, shown again', !!(await until(async () => (await msgs(h2)).some((m) => m.text.includes('isso fica salvo')))));
+      check('history: Lucas brings it to Pedro', !!(await until(async () => (await msgs(p)).some((m) => m.text.includes('isso fica salvo')))), JSON.stringify(await msgs(p)));
+      await h2.close();
+      await other.close();
+    }
+
     // 9. Wrong secret = different room, sees nobody
     const wrong = link.replace(/.$/, (c) => (c === 'A' ? 'B' : 'A'));
     const c = await openPage(browser, wrong, 'Intruso');

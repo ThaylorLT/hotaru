@@ -148,6 +148,13 @@ impl View {
             }
             return;
         }
+        if key == "clear-history" {
+            if let Some(dir) = Settings::history_dir() {
+                crate::room::history::clear(&dir);
+            }
+            self.system("Saved chats deleted from this computer. (Anyone in a room still has theirs, and sends it when you join.)");
+            return;
+        }
         if key == "message-sound" {
             self.settings.message_sound = value != 0;
             self.settings.save();
@@ -272,6 +279,11 @@ impl Settings {
     /// nobody loses their name and volumes to the rename.
     pub(super) fn old_path() -> Option<std::path::PathBuf> {
         Some(Self::config_dir()?.join("telinha").join("settings.json"))
+    }
+
+    /// Rooms' saved chat (room/history.rs): next to the settings file.
+    pub(super) fn history_dir() -> Option<std::path::PathBuf> {
+        Some(Self::path()?.parent()?.join("history"))
     }
 
     pub(super) fn config_dir() -> Option<std::path::PathBuf> {

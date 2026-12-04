@@ -278,6 +278,7 @@
   #themePop .sw.custom:not(.on)::after { background: conic-gradient(#f44, #fd4, #4d6, #4cf, #66f, #e5e, #f44); }
   #themePop .sw.custom input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; height: 100%; padding: 0; border: 0; }
   #themePop .tp-chat { margin-top: 10px; }
+  #themePop #clearHistory { margin-top: 6px; padding: 3px 10px; }
   #themePop .tp-input { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin-bottom: 6px; }
   #themePop .tp-input button { padding: 3px 0; }
   #themePop .tp-input button.on { background: var(--accent-bg); border-color: var(--accent); color: var(--on-accent); }
@@ -346,7 +347,7 @@
 </head>
 <body>
 <div id="bubbles"><i style="left:12%;top:22%;width:140px;height:140px;margin:-70px"></i><i style="left:20%;top:70%;width:76px;height:76px;margin:-38px"></i><i style="left:82%;top:18%;width:92px;height:92px;margin:-46px"></i><i style="left:88%;top:62%;width:180px;height:180px;margin:-90px"></i><i style="left:70%;top:86%;width:56px;height:56px;margin:-28px"></i><i style="left:35%;top:90%;width:40px;height:40px;margin:-20px"></i></div>
-<div id="themePop" hidden><div class="tp-title">Profile picture</div><div class="tp-profile"><span class="avatar" id="myAvatar"></span><button id="avatarPick">Choose…</button><button id="avatarRemove">Remove</button><input type="file" id="avatarFile" accept="image/*" hidden></div><div class="tp-title">Theme</div><div class="tp-themes"></div><div class="tp-title">Accent</div><div class="tp-accents"></div><div class="tp-title tp-chat">Chat</div><label><input type="checkbox" id="msgSound"> Message sound</label><label><input type="checkbox" id="chatNotices"> Show joins, leaves and sharing</label><div class="tp-title tp-chat">Voice</div><div class="tp-input"><button type="button" data-ptt="0">Voice activity</button><button type="button" data-ptt="1">Push to talk</button></div><div class="tp-sens"><div class="tp-row"><span>Mic sensitivity</span><b id="sensValue"></b></div><div id="sensBar"><i></i><u></u></div><small id="sensHint"></small></div><div class="tp-ptt"><div class="tp-row"><span>Key</span><button type="button" id="pttKey"></button></div><small>Works while this tab has focus (browsers allow no more). The app works in any window.</small></div></div>
+<div id="themePop" hidden><div class="tp-title">Profile picture</div><div class="tp-profile"><span class="avatar" id="myAvatar"></span><button id="avatarPick">Choose…</button><button id="avatarRemove">Remove</button><input type="file" id="avatarFile" accept="image/*" hidden></div><div class="tp-title">Theme</div><div class="tp-themes"></div><div class="tp-title">Accent</div><div class="tp-accents"></div><div class="tp-title tp-chat">Chat</div><label><input type="checkbox" id="msgSound"> Message sound</label><label><input type="checkbox" id="chatNotices"> Show joins, leaves and sharing</label><button type="button" id="clearHistory">Delete saved chats</button><div class="tp-title tp-chat">Voice</div><div class="tp-input"><button type="button" data-ptt="0">Voice activity</button><button type="button" data-ptt="1">Push to talk</button></div><div class="tp-sens"><div class="tp-row"><span>Mic sensitivity</span><b id="sensValue"></b></div><div id="sensBar"><i></i><u></u></div><small id="sensHint"></small></div><div class="tp-ptt"><div class="tp-row"><span>Key</span><button type="button" id="pttKey"></button></div><small>Works while this tab has focus (browsers allow no more). The app works in any window.</small></div></div>
 <svg style="display:none" aria-hidden="true">
   <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></symbol>
   <symbol id="i-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></symbol>
@@ -863,6 +864,7 @@ $('joinBtn').onclick = async () => {
   roomLabel = parseFragment(frag).label || 'room';
   history.replaceState(null, '', location.pathname + '#' + frag);
   await deriveRoom(frag);
+  loadHistory(); // this room's chat from before
   iceServers = await fetch('/ice').then((r) => r.json());
   connect();
 };
@@ -1697,7 +1699,9 @@ applyVoice();
 // ---------- chat ----------
 // Messages go peer-to-peer over the data channels (DTLS, end-to-end). Nothing is stored on a server:
 // whoever is in the room sends the recent history to newcomers, duplicates are dropped by id.
-const MAX_HISTORY = 200;
+// Everyone also keeps what they saw (this browser's storage, by room id), so a room's chat survives
+// everyone leaving: whoever comes back brings it.
+const MAX_HISTORY = 500;
 const chatLog = [];          // sorted by ts: { id, ts, name, text, sys? }
 const seenIds = new Set();
 const myIds = new Set();
@@ -1781,7 +1785,44 @@ function insertMessage(msg) {
     regroup(0);
   }
   if (atBottom || myIds.has(msg.id)) box.scrollTop = box.scrollHeight;
+  if (!msg.sys) saveHistorySoon();
 }
+
+$('clearHistory').onclick = () => {
+  for (const k of Object.keys(localStorage)) if (k.startsWith('hotaru-history-')) localStorage.removeItem(k);
+  clearTimeout(historyTimer);
+  historyTimer = null;
+  $('clearHistory').textContent = 'Deleted';
+  setTimeout(() => { $('clearHistory').textContent = 'Delete saved chats'; }, 1500);
+};
+const historyKey = () => `hotaru-history-${roomId}`;
+let historyTimer = null;
+function saveHistorySoon() {
+  if (!historyTimer) historyTimer = setTimeout(saveHistory, 2000);
+}
+function saveHistory() {
+  clearTimeout(historyTimer);
+  historyTimer = null;
+  if (!roomId) return;
+  const msgs = chatLog.filter((m) => !m.sys);
+  try {
+    localStorage.setItem(historyKey(), JSON.stringify(msgs));
+  } catch {
+    // storage full: without the pictures' thumbnails
+    const small = msgs.map((m) => (m.file?.thumb ? { ...m, file: { name: m.file.name, size: m.file.size, from: m.file.from } } : m));
+    try { localStorage.setItem(historyKey(), JSON.stringify(small)); } catch {}
+  }
+}
+function loadHistory() {
+  let saved = [];
+  try { saved = JSON.parse(localStorage.getItem(historyKey()) || '[]'); } catch {}
+  if (!Array.isArray(saved)) return;
+  for (const m of saved) {
+    if (m && typeof m.id === 'string' && m.name === myName) myIds.add(m.id.slice(0, 64));
+    addChat(m);
+  }
+}
+addEventListener('pagehide', () => { if (historyTimer) saveHistory(); });
 
 function addChat(m) {
   if (!m || typeof m.id !== 'string' || seenIds.has(m.id)) return;

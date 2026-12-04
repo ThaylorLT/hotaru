@@ -75,10 +75,10 @@ Text frames, JSON: `{"type":"chat","id":"<uuid>","ts":<ms epoch>,"name":"Lucas",
 
 - `text` ≤ 2000 chars, `name` ≤ 32, `id` ≤ 64. Render as plain text, and only linkify `http(s)://` URLs.
 - A reply also carries `"reply":{"id":"<the answered message's id>","name":"Suélen","text":"<its first 100 chars>"}` (`id` ≤ 64, `name` ≤ 32; a file's text is `📎 <file name>`). The quote shows from this even when the answered message isn't in the history anymore; a `reply` that isn't shaped like this is ignored.
-- On channel open, each side sends its whole history (last 200 messages) as normal `chat` frames. Receivers drop ids they've already seen and keep the log sorted by `ts`.
+- On channel open, each side sends its whole history (last 500 messages) as normal `chat` frames. Receivers drop ids they've already seen and keep the log sorted by `ts`.
 - `{"type":"sync"}` asks the other side to send its history again. The native app sends it once its side of the channel is open: GStreamer's webrtcbin sometimes drops the first messages on a channel it's still setting up.
 - `{"type":"typing"}`: the sender is typing a message. Sent at most every 3 seconds while the message box isn't empty; the other side shows it for 5 seconds after the last one, or until a message from that person arrives.
-- No server storage: history lives only in the clients that are in the room.
+- No server storage: history lives only in the clients. Each keeps what it saw on its own disk (the app: `history/<room id>.json` next to its settings; the website: `localStorage["hotaru-history-<room id>"]`), so a room's chat comes back with whoever returns.
 - Receivers add `stereo=1;sprop-stereo=1;maxaveragebitrate=256000` to Opus `fmtp` lines of incoming SDP.
 
 ## Camera

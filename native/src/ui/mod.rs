@@ -103,7 +103,7 @@ pub fn run_window() -> Result<()> {
             }
             view.borrow_mut().commands = Some(commands);
             let frontend = Arc::new(Window::default());
-            let opts = Options { link, name, bitrate_kbps: None, media: view.borrow().settings.media.clone() };
+            let opts = Options { link, name, bitrate_kbps: None, media: view.borrow().settings.media.clone(), history: Settings::history_dir() };
             handle.spawn(async move {
                 let result = run(opts, frontend.clone(), rx).await;
                 if let Err(e) = result {
