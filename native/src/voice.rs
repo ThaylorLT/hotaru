@@ -1,7 +1,8 @@
 //! Voice (PROTOCOL.md: Voice): our microphone while we're in voice, and how loud voices are.
 //!
 //! One pipeline for everyone: microphone → noise suppression and automatic gain (webrtcdsp, when
-//! the settings want them and GStreamer has it) → mute → level meter → Opus → appsink, and every
+//! the settings want them and GStreamer has it) → our volume → the gate's level meter → mute →
+//! gate (mic sensitivity or push-to-talk) → level meter (speaking) → Opus → appsink, and every
 //! connection gets a copy (`add_output`, like the screen share's fan-out in share/). Incoming
 //! voices are played by incoming.rs; their level meters post the same "level" messages, which
 //! `Meter` turns into speaking / not speaking.
@@ -23,6 +24,12 @@ pub const METER_INTERVAL: Duration = Duration::from_millis(100);
 const SPEAKING_DB: f64 = -45.0;
 /// Speaking stays on this long after the last loud moment, so words don't make it flicker.
 const HOLD: Duration = Duration::from_millis(300);
+/// How often the gate looks at the microphone: quick, so first syllables aren't cut.
+const GATE_INTERVAL: Duration = Duration::from_millis(20);
+/// The gate stays open this long after the voice drops under the sensitivity (ends of words)…
+const GATE_HOLD: Duration = Duration::from_millis(400);
+/// …and after the push-to-talk key is let go (the last word).
+const PTT_RELEASE: Duration = Duration::from_millis(200);
 
 type OnSpeaking = Arc<dyn Fn(bool) + Send + Sync>;
 
@@ -30,6 +37,7 @@ pub struct Voice {
     pipeline: gst::Pipeline,
     outputs: Outputs,
     mute: gst::Element,
+    gain: gst::Element,
     on_speaking: OnSpeaking,
 }
 
@@ -48,6 +56,47 @@ pub struct MicSettings {
 /// whether a microphone is open at all.
 static LEVEL: AtomicU32 = AtomicU32::new(0);
 static OPEN: AtomicBool = AtomicBool::new(false);
+
+/// When the microphone is sent (the settings menu's Input part): push-to-talk, or voice activity
+/// above a sensitivity (0–1 on the meter's scale, 0: always); and whether the key is held now.
+static PUSH_TO_TALK: AtomicBool = AtomicBool::new(false);
+static SENSITIVITY: AtomicU32 = AtomicU32::new(0);
+static TALKING: AtomicBool = AtomicBool::new(false);
+
+/// The settings: push-to-talk or voice activity, and the sensitivity (0–1, 0: always send).
+pub fn set_gate(push_to_talk: bool, sensitivity: f32) {
+    PUSH_TO_TALK.store(push_to_talk, Ordering::Relaxed);
+    SENSITIVITY.store(sensitivity.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+}
+
+/// The push-to-talk key went down or up (ptt.rs, the window, the terminal's /talk).
+pub fn set_talking(down: bool) {
+    TALKING.store(down, Ordering::Relaxed);
+}
+
+/// Whether the microphone is let through right now, from the gate's meter (0–1).
+#[derive(Default)]
+struct Gate {
+    open: bool,
+    until: Option<Instant>,
+}
+
+impl Gate {
+    fn update(&mut self, level: f32) -> bool {
+        let wants = if PUSH_TO_TALK.load(Ordering::Relaxed) {
+            TALKING.load(Ordering::Relaxed)
+        } else {
+            let threshold = f32::from_bits(SENSITIVITY.load(Ordering::Relaxed));
+            threshold <= 0.0 || level >= threshold
+        };
+        let hold = if PUSH_TO_TALK.load(Ordering::Relaxed) { PTT_RELEASE } else { GATE_HOLD };
+        if wants {
+            self.until = Some(Instant::now() + hold);
+        }
+        self.open = self.until.is_some_and(|t| Instant::now() < t);
+        self.open
+    }
+}
 
 /// The microphone's level for the settings menu: None when it isn't open (not in voice).
 pub fn level() -> Option<f32> {
@@ -71,10 +120,12 @@ impl Voice {
         let processing = processing(mic);
         let desc = format!(
             "queue name=micq max-size-time=200000000 leaky=downstream ! audioconvert ! audioresample \
-             ! audio/x-raw,rate=48000,channels=1 {processing}! volume name=mute \
+             ! audio/x-raw,rate=48000,channels=1 {processing}! volume name=gain \
+             ! level name=gatemeter interval={} post-messages=true ! volume name=mute ! volume name=gate \
              ! level name=mymeter interval={} post-messages=true \
              ! opusenc name=enc bitrate=48000 frame-size=20 inband-fec=true \
              ! appsink name=out sync=false async=false",
+            GATE_INTERVAL.as_nanos(),
             METER_INTERVAL.as_nanos()
         );
         let pipeline = gst::parse::launch(&desc)
@@ -87,7 +138,9 @@ impl Voice {
         }
         let mute = pipeline.by_name("mute").context("mute missing")?;
         mute.set_property("mute", muted);
-        mute.set_property("volume", mic.volume.clamp(0.0, 2.0));
+        let gain = pipeline.by_name("gain").context("volume missing")?;
+        gain.set_property("volume", mic.volume.clamp(0.0, 2.0));
+        let gate_element = pipeline.by_name("gate").context("gate missing")?;
         let source = mic_source(&mic.device)?;
         pipeline.add(&source)?;
         source.link(&pipeline.by_name("micq").context("queue missing")?).context("can't connect the microphone")?;
@@ -105,17 +158,29 @@ impl Voice {
         std::thread::spawn(move || {
             let on_speaking = speaking;
             let mut meter = Meter::default();
+            let mut gate = Gate::default();
+            let mut gate_was = None;
             for msg in bus.iter_timed(gst::ClockTime::NONE) {
                 if crate::util::is_bus_watch_done(&msg) {
                     break;
                 }
                 match msg.view() {
-                    gst::MessageView::Element(e) => {
+                    // before mute and gate: how loud the microphone is, and whether it goes out
+                    gst::MessageView::Element(e) if e.src().is_some_and(|s| s.name() == "gatemeter") => {
                         if let Some(db) = e.structure().and_then(rms_db) {
                             // -60 dB (quiet room) to 0 dB (as loud as it gets)
-                            LEVEL.store((((db + 60.0) / 60.0).clamp(0.0, 1.0) as f32).to_bits(), Ordering::Relaxed);
+                            let level = ((db + 60.0) / 60.0).clamp(0.0, 1.0) as f32;
+                            LEVEL.store(level.to_bits(), Ordering::Relaxed);
                             OPEN.store(true, Ordering::Relaxed);
+                            let open = gate.update(level);
+                            if gate_was != Some(open) {
+                                gate_was = Some(open);
+                                gate_element.set_property("mute", !open);
+                            }
                         }
+                    }
+                    // after them: what others hear, so speaking (the ring) is what goes out
+                    gst::MessageView::Element(e) => {
                         if let Some(change) = e.structure().and_then(|s| meter.update(s)) {
                             on_speaking(change);
                         }
@@ -131,12 +196,12 @@ impl Voice {
             LEVEL.store(0, Ordering::Relaxed);
             on_speaking(false);
         });
-        Ok(Voice { pipeline, outputs, mute, on_speaking })
+        Ok(Voice { pipeline, outputs, mute, gain, on_speaking })
     }
 
     /// Our own volume (the settings menu), right away.
     pub fn set_volume(&self, volume: f64) {
-        self.mute.set_property("volume", volume.clamp(0.0, 2.0));
+        self.gain.set_property("volume", volume.clamp(0.0, 2.0));
     }
 
     /// Silence the microphone (muted or deafened): others get silence, not nothing.
@@ -310,6 +375,29 @@ impl Meter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gate_follows_sensitivity_and_key() {
+        set_gate(false, 0.0);
+        let mut g = Gate::default();
+        assert!(g.update(0.0), "sensitivity 0: always open");
+        set_gate(false, 0.5);
+        let mut g = Gate::default();
+        assert!(!g.update(0.2), "quieter than the sensitivity: closed");
+        assert!(g.update(0.6), "louder: open");
+        assert!(g.update(0.1), "and held open a moment after");
+        set_gate(true, 0.5);
+        set_talking(false);
+        let mut g = Gate::default();
+        assert!(!g.update(0.9), "push-to-talk: loud is not enough");
+        set_talking(true);
+        assert!(g.update(0.0), "the key opens it, quiet or not");
+        set_talking(false);
+        assert!(g.update(0.0), "held a moment after letting go");
+        g.until = Some(Instant::now());
+        assert!(!g.update(0.0), "then closed");
+        set_gate(false, 0.0);
+    }
 
     #[test]
     fn speaking_holds_briefly() {

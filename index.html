@@ -265,7 +265,7 @@
   #stShare .ic { color: var(--ok); }
 
   /* the theme menu (the sliders button) */
-  #themePop { position: fixed; z-index: 60; width: 268px; padding: 10px; background: var(--popup); border: 1px solid var(--line); border-radius: 3px; box-shadow: 0 4px 14px #0006; }
+  #themePop { position: fixed; z-index: 60; width: 268px; max-height: calc(100vh - 12px); overflow-y: auto; padding: 10px; background: var(--popup); border: 1px solid var(--line); border-radius: 3px; box-shadow: 0 4px 14px #0006; }
   #themePop .tp-title { color: var(--dim); font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; margin-bottom: 6px; }
   #themePop .tp-themes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; margin-bottom: 10px; }
   #themePop .tp-themes button { padding: 3px 0; }
@@ -278,6 +278,20 @@
   #themePop .sw.custom:not(.on)::after { background: conic-gradient(#f44, #fd4, #4d6, #4cf, #66f, #e5e, #f44); }
   #themePop .sw.custom input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; height: 100%; padding: 0; border: 0; }
   #themePop .tp-chat { margin-top: 10px; }
+  #themePop .tp-input { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin-bottom: 6px; }
+  #themePop .tp-input button { padding: 3px 0; }
+  #themePop .tp-input button.on { background: var(--accent-bg); border-color: var(--accent); color: var(--on-accent); }
+  #themePop .tp-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+  #themePop .tp-row b { color: var(--accent); font-weight: 600; }
+  #themePop .tp-row b.off { color: var(--dim); font-weight: 400; }
+  #themePop small { display: block; color: var(--dim); font-size: 11px; margin-top: 4px; }
+  #themePop.ptt .tp-sens, #themePop:not(.ptt) .tp-ptt { display: none; }
+  #sensBar { position: relative; height: 12px; border: 1px solid var(--line); border-radius: 4px; background: var(--field); cursor: pointer; touch-action: none; }
+  #sensBar i { position: absolute; left: 0; top: 0; bottom: 0; width: 0; border-radius: 3px; background: var(--ok); transition: width 70ms; }
+  #sensBar i.under { background: var(--dim); }
+  #sensBar u { position: absolute; top: -3px; bottom: -3px; width: 3px; margin-left: -1px; border-radius: 1px; background: var(--accent); }
+  #pttKey { min-width: 140px; padding: 3px 8px; }
+  #pttKey.picking { border-color: var(--accent); color: var(--accent); }
   #themePop .tp-profile { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
   #themePop .tp-profile .avatar { width: 32px; height: 32px; font-size: 18px; }
   #themePop .tp-profile button { padding: 3px 10px; }
@@ -332,7 +346,7 @@
 </head>
 <body>
 <div id="bubbles"><i style="left:12%;top:22%;width:140px;height:140px;margin:-70px"></i><i style="left:20%;top:70%;width:76px;height:76px;margin:-38px"></i><i style="left:82%;top:18%;width:92px;height:92px;margin:-46px"></i><i style="left:88%;top:62%;width:180px;height:180px;margin:-90px"></i><i style="left:70%;top:86%;width:56px;height:56px;margin:-28px"></i><i style="left:35%;top:90%;width:40px;height:40px;margin:-20px"></i></div>
-<div id="themePop" hidden><div class="tp-title">Profile picture</div><div class="tp-profile"><span class="avatar" id="myAvatar"></span><button id="avatarPick">Choose…</button><button id="avatarRemove">Remove</button><input type="file" id="avatarFile" accept="image/*" hidden></div><div class="tp-title">Theme</div><div class="tp-themes"></div><div class="tp-title">Accent</div><div class="tp-accents"></div><div class="tp-title tp-chat">Chat</div><label><input type="checkbox" id="msgSound"> Message sound</label><label><input type="checkbox" id="chatNotices"> Show joins, leaves and sharing</label></div>
+<div id="themePop" hidden><div class="tp-title">Profile picture</div><div class="tp-profile"><span class="avatar" id="myAvatar"></span><button id="avatarPick">Choose…</button><button id="avatarRemove">Remove</button><input type="file" id="avatarFile" accept="image/*" hidden></div><div class="tp-title">Theme</div><div class="tp-themes"></div><div class="tp-title">Accent</div><div class="tp-accents"></div><div class="tp-title tp-chat">Chat</div><label><input type="checkbox" id="msgSound"> Message sound</label><label><input type="checkbox" id="chatNotices"> Show joins, leaves and sharing</label><div class="tp-title tp-chat">Voice</div><div class="tp-input"><button type="button" data-ptt="0">Voice activity</button><button type="button" data-ptt="1">Push to talk</button></div><div class="tp-sens"><div class="tp-row"><span>Mic sensitivity</span><b id="sensValue"></b></div><div id="sensBar"><i></i><u></u></div><small id="sensHint"></small></div><div class="tp-ptt"><div class="tp-row"><span>Key</span><button type="button" id="pttKey"></button></div><small>Works while this tab has focus (browsers allow no more). The app works in any window.</small></div></div>
 <svg style="display:none" aria-hidden="true">
   <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></symbol>
   <symbol id="i-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></symbol>
@@ -798,6 +812,7 @@ for (const b of document.querySelectorAll('.theme-btn')) {
     if (!pop.hidden) { pop.hidden = true; return; }
     pop.hidden = false;
     showMyAvatar(); // with the name as typed so far
+    drawSens();
     const r = b.getBoundingClientRect();
     pop.style.left = Math.max(6, Math.min(innerWidth - pop.offsetWidth - 6, r.right - pop.offsetWidth)) + 'px';
     pop.style.top = (r.top > innerHeight / 2 ? r.top - pop.offsetHeight - 6 : r.bottom + 6) + 'px';
@@ -1496,7 +1511,7 @@ function announceVoice() {
 
 // the mic sends sound only while we're neither muted nor deafened
 function applyVoice() {
-  voiceStream?.getAudioTracks().forEach((t) => { t.enabled = !(me.voice.muted || me.voice.deaf); });
+  voiceStream?.getAudioTracks().forEach((t) => { t.enabled = !(me.voice.muted || me.voice.deaf) && gate.open; });
   for (const p of peers.values()) applyVoiceVolume(p);
   const { on, muted, deaf } = me.voice;
   $('voiceBtn').style.display = on ? 'none' : '';
@@ -1513,6 +1528,112 @@ function applyVoice() {
   renderMembers();
 }
 
+// ---- when the microphone goes out: voice activity above a sensitivity, or push-to-talk ----
+// (as in the app: the level 0–1 is -60 dB to 0 dB; sensitivity 0 sends always)
+const gate = {
+  ptt: localStorage.getItem('hotaru-ptt') === 'on',
+  sensitivity: Math.max(0, Math.min(100, +localStorage.getItem('hotaru-sensitivity') || 0)) / 100,
+  key: localStorage.getItem('hotaru-ptt-key') || '',
+  talking: false, open: true, until: 0, level: 0, live: false, timer: null, probe: null,
+};
+// a key (or mouse side button) by the same names the app saves
+function keyName(e) {
+  if (e.button === 3) return 'Mouse4';
+  if (e.button === 4) return 'Mouse5';
+  const c = e.code || '';
+  if (/^Key[A-Z]$/.test(c)) return c.slice(3);
+  if (/^Digit\d$/.test(c)) return c.slice(5);
+  if (/^F\d{1,2}$/.test(c)) return c;
+  const named = { Space: 'Space', Tab: 'Tab', CapsLock: 'CapsLock', ShiftLeft: 'Shift', ShiftRight: 'Shift', ControlLeft: 'Ctrl', ControlRight: 'Ctrl',
+    AltLeft: 'Alt', AltRight: 'Alt', Insert: 'Insert', Delete: 'Delete', Home: 'Home', End: 'End', PageUp: 'PageUp', PageDown: 'PageDown',
+    Pause: 'Pause', ScrollLock: 'ScrollLock', ArrowLeft: 'Left', ArrowRight: 'Right', ArrowUp: 'Up', ArrowDown: 'Down', Backquote: '`' };
+  return named[c] || '';
+}
+const keyLabel = (k) => ({ '': 'Not set', Mouse4: 'Mouse button 4', Mouse5: 'Mouse button 5' }[k] ?? k);
+function gateTick() {
+  if (gate.probe) {
+    gate.probe.an.getFloatTimeDomainData(gate.probe.buf);
+    let sum = 0;
+    for (const x of gate.probe.buf) sum += x * x;
+    const db = 20 * Math.log10(Math.sqrt(sum / gate.probe.buf.length) || 1e-9);
+    gate.level = Math.max(0, Math.min(1, (db + 60) / 60));
+  }
+  const wants = gate.ptt ? gate.talking : gate.sensitivity <= 0 || gate.level >= gate.sensitivity;
+  if (wants) gate.until = Date.now() + (gate.ptt ? 200 : 400);
+  const open = Date.now() < gate.until;
+  if (open !== gate.open) { gate.open = open; applyVoice(); }
+  if (!$('themePop').hidden) drawSens();
+}
+// the gate listens to a copy of the microphone (the one sent is switched off while closed)
+function startGate() {
+  stopGate();
+  const track = voiceStream?.getAudioTracks()[0]?.clone();
+  if (track) {
+    const src = audioCtx.createMediaStreamSource(new MediaStream([track]));
+    const an = audioCtx.createAnalyser();
+    an.fftSize = 512;
+    src.connect(an);
+    gate.probe = { track, src, an, buf: new Float32Array(an.fftSize) };
+  }
+  gate.timer = setInterval(gateTick, 20);
+}
+function stopGate() {
+  clearInterval(gate.timer);
+  gate.timer = null;
+  if (gate.probe) { gate.probe.src.disconnect(); gate.probe.track.stop(); gate.probe = null; }
+  gate.level = 0;
+}
+function drawSens() {
+  const pop = $('themePop');
+  pop.classList.toggle('ptt', gate.ptt);
+  pop.querySelectorAll('.tp-input button').forEach((b) => b.classList.toggle('on', (b.dataset.ptt === '1') === gate.ptt));
+  const v = $('sensValue');
+  v.textContent = gate.sensitivity <= 0 ? 'Always send' : `${Math.round(gate.sensitivity * 100)}%`;
+  v.classList.toggle('off', gate.sensitivity <= 0);
+  const bar = $('sensBar');
+  bar.querySelector('i').style.width = `${(voiceStream ? gate.level : 0) * 100}%`;
+  bar.querySelector('i').classList.toggle('under', gate.level < gate.sensitivity);
+  bar.querySelector('u').style.left = `${gate.sensitivity * 100}%`;
+  $('sensHint').textContent = 'Drag the line: anything quieter isn\'t sent.' + (voiceStream ? '' : ' Join voice to see your level.');
+  if (!$('pttKey').classList.contains('picking')) $('pttKey').textContent = keyLabel(gate.key);
+}
+function setSensitivity(e) {
+  const r = $('sensBar').getBoundingClientRect();
+  gate.sensitivity = Math.round(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * 100) / 100;
+  localStorage.setItem('hotaru-sensitivity', String(Math.round(gate.sensitivity * 100)));
+  drawSens();
+}
+$('sensBar').onpointerdown = (e) => { $('sensBar').setPointerCapture(e.pointerId); setSensitivity(e); };
+$('sensBar').onpointermove = (e) => { if (e.buttons & 1) setSensitivity(e); };
+$('themePop').querySelectorAll('.tp-input button').forEach((b) => b.onclick = () => {
+  gate.ptt = b.dataset.ptt === '1';
+  localStorage.setItem('hotaru-ptt', gate.ptt ? 'on' : 'off');
+  gate.talking = false;
+  drawSens();
+});
+// the key box: click, then press the key (or a mouse side button); Escape cancels
+function pickKey(name) {
+  $('pttKey').classList.remove('picking');
+  if (name) { gate.key = name; localStorage.setItem('hotaru-ptt-key', name); }
+  drawSens();
+}
+$('pttKey').onclick = () => { $('pttKey').classList.add('picking'); $('pttKey').textContent = 'Press a key…'; };
+$('pttKey').onmousedown = (e) => { if ($('pttKey').classList.contains('picking') && (e.button === 3 || e.button === 4)) { e.preventDefault(); pickKey(keyName(e)); } };
+const pttDown = (e, down) => {
+  if ($('pttKey').classList.contains('picking')) {
+    if (down) { e.preventDefault(); pickKey(e.key === 'Escape' ? '' : keyName(e)); }
+    return;
+  }
+  if (!gate.ptt || !gate.key || keyName(e) !== gate.key || (down && e.repeat)) return;
+  gate.talking = down;
+  if (e.button !== undefined) e.preventDefault(); // (mouse 4/5: not back/forward)
+};
+document.addEventListener('keydown', (e) => pttDown(e, true), true);
+document.addEventListener('keyup', (e) => pttDown(e, false), true);
+document.addEventListener('mousedown', (e) => { if (e.button === 3 || e.button === 4) pttDown(e, true); }, true);
+document.addEventListener('mouseup', (e) => { if (e.button === 3 || e.button === 4) pttDown(e, false); }, true);
+window.addEventListener('blur', () => { gate.talking = false; }); // a key let go elsewhere
+
 async function joinVoice() {
   if (voiceStream || !joined) return;
   try {
@@ -1522,6 +1643,7 @@ async function joinVoice() {
     return;
   }
   voiceIds.add(voiceStream.id);
+  startGate();
   me.voice = { ...me.voice, on: true }; // muted or deafened before joining: still so
   me.meter = meter(voiceStream, (on) => { me.speaking = on; renderMembers(); });
   for (const p of peers.values()) if (!p.deferTracks) addVoiceTrack(p);
@@ -1538,6 +1660,7 @@ function leaveVoice() {
   }
   voiceStream.getTracks().forEach((t) => t.stop());
   voiceStream = null;
+  stopGate();
   me.meter?.stop();
   me.speaking = false;
   me.voice = { ...me.voice, on: false }; // muted or deafened stays for next time

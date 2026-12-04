@@ -15,6 +15,8 @@ pub(super) fn set(media: &mut MediaSettings, what: &str) -> Result<()> {
         "noise" => media.noise_suppression = on()?,
         "gain" => media.auto_gain = on()?,
         "volume" => media.mic_volume = value.parse::<u32>().ok().filter(|v| *v <= 200).context("volume is a percentage, 0 to 200")?,
+        "ptt" => media.push_to_talk = on()?,
+        "sensitivity" => media.sensitivity = value.parse::<u32>().ok().filter(|v| *v <= 100).context("sensitivity is 0 to 100 (0: always send)")?,
         "height" => media.max_height = value.parse().context("height is a number of pixels, or 0")?,
         "fps" => media.fps = value.parse::<u32>().ok().filter(|f| (1..=60).contains(f)).context("fps is 1 to 60")?,
         _ => bail!("no setting {key:?}"),
@@ -24,6 +26,11 @@ pub(super) fn set(media: &mut MediaSettings, what: &str) -> Result<()> {
 
 pub(super) fn quality(media: &MediaSettings) -> crate::share::Quality {
     crate::share::Quality { max_height: media.max_height, fps: media.fps }
+}
+
+/// When the microphone goes out: push-to-talk, or above the sensitivity.
+pub(super) fn apply_gate(media: &MediaSettings) {
+    crate::voice::set_gate(media.push_to_talk, media.sensitivity.min(100) as f32 / 100.0);
 }
 
 pub(super) fn mic_settings(media: &MediaSettings) -> crate::voice::MicSettings {
@@ -39,6 +46,7 @@ pub(super) fn mic_settings(media: &MediaSettings) -> crate::voice::MicSettings {
 /// The settings menu changed something: a microphone in use switches at once (everyone keeps
 /// hearing us); the stream settings are for the next share or switch.
 pub(super) fn change_settings(app: &Arc<App>, media: MediaSettings) {
+    apply_gate(&media);
     let old = std::mem::replace(&mut *app.media.lock().unwrap(), media.clone());
     if old.mic_volume != media.mic_volume
         && let Some(voice) = app.voice.lock().unwrap().as_ref() {
@@ -69,6 +77,7 @@ pub(super) fn join_voice(app: &Arc<App>) {
         return;
     }
     let weak = Arc::downgrade(app);
+    apply_gate(&app.media.lock().unwrap());
     let mic = mic_settings(&app.media.lock().unwrap());
     let voice = match crate::voice::Voice::start(&mic, move |speaking| {
         if let Some(app) = weak.upgrade() {

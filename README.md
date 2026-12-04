@@ -35,6 +35,9 @@ or one at a time, with a chat on the side.
 - **Voice.** Join voice to talk, with or without anyone sharing a screen. Mute (Ctrl+Shift+M),
   deafen (Ctrl+Shift+D), and a green ring shows who's talking.
 - **Camera.** Turn yours on next to (or instead of) a screen share: it shows as its own picture.
+- **Push-to-talk and mic sensitivity.** Send your voice only while a key is held (in any app, on
+  Windows; on Linux through the desktop's global shortcuts), or only when you're louder than a line
+  you drag in the settings.
 - **Pop out.** Any screen or camera can go in a small window that stays on top of your other
   windows, so you can keep watching while you do something else.
 - **Pictures, emoji and replies in chat.** Shared pictures show a preview right away, GIFs play in

@@ -218,6 +218,10 @@ pub struct MediaSettings {
     pub auto_gain: bool,
     /// our own voice's volume: percent, 0–200
     pub mic_volume: u32,
+    /// send the microphone only while the push-to-talk key is held
+    pub push_to_talk: bool,
+    /// otherwise: only when louder than this (percent of the meter, 0: always)
+    pub sensitivity: u32,
     /// the stream's height at most (scaled down, never up); 0: as captured
     pub max_height: u32,
     pub fps: u32,
@@ -225,7 +229,16 @@ pub struct MediaSettings {
 
 impl Default for MediaSettings {
     fn default() -> Self {
-        MediaSettings { mic: String::new(), noise_suppression: true, auto_gain: true, mic_volume: 100, max_height: 0, fps: 60 }
+        MediaSettings {
+            mic: String::new(),
+            noise_suppression: true,
+            auto_gain: true,
+            mic_volume: 100,
+            push_to_talk: false,
+            sensitivity: 0,
+            max_height: 0,
+            fps: 60,
+        }
     }
 }
 

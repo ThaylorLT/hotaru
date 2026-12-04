@@ -389,6 +389,21 @@ function startNative(link, name) {
       check('browser: hears nothing at mic volume 0%', !!(await until(async () => (await nativeVoice(a)).level < 0.002)), JSON.stringify(await nativeVoice(a)));
       native.say('/set volume 100');
       check('browser: hears the app again at 100%', !!(await until(async () => (await nativeVoice(a)).level > 0.01)), JSON.stringify(await nativeVoice(a)));
+      // mic sensitivity: louder than the steady tone, nothing goes out; just above silence, it does
+      native.say('/set sensitivity 100');
+      check('browser: hears nothing under the mic sensitivity', !!(await until(async () => (await nativeVoice(a)).level < 0.002)), JSON.stringify(await nativeVoice(a)));
+      native.say('/set sensitivity 1');
+      check('browser: hears the app above the mic sensitivity', !!(await until(async () => (await nativeVoice(a)).level > 0.01)), JSON.stringify(await nativeVoice(a)));
+      native.say('/set sensitivity 0');
+      // push-to-talk: silent until the key is held
+      native.say('/set ptt on');
+      check('browser: push-to-talk, key up: nothing', !!(await until(async () => (await nativeVoice(a)).level < 0.002)), JSON.stringify(await nativeVoice(a)));
+      native.say('/talk');
+      check('browser: push-to-talk, key held: sound', !!(await until(async () => (await nativeVoice(a)).level > 0.01)), JSON.stringify(await nativeVoice(a)));
+      native.say('/talk off');
+      check('browser: push-to-talk, let go: nothing again', !!(await until(async () => (await nativeVoice(a)).level < 0.002)), JSON.stringify(await nativeVoice(a)));
+      native.say('/set ptt off');
+      check('browser: voice activity again: sound', !!(await until(async () => (await nativeVoice(a)).level > 0.01)), JSON.stringify(await nativeVoice(a)));
       check('native: a volume change is no microphone switch', native.lines.filter((l) => l === '[voice] microphone switched').length === 1, native.lines.filter((l) => l.startsWith('[voice]')).join('\n'));
       native.say('/deaf');
       check('browser: sees the app deafened', !!(await until(async () => (await nativeVoice(a)).state?.deaf)));

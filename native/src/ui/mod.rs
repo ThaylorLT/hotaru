@@ -56,6 +56,10 @@ pub fn run_window() -> Result<()> {
     ui.set_room_input(settings.last_link.clone().into());
     ui.set_room_is_link(looks_like_link(&settings.last_link));
 
+    crate::ptt::init(runtime.handle().clone());
+    if settings.media.push_to_talk {
+        crate::ptt::watch(&settings.ptt_key);
+    }
     let view = Rc::new(RefCell::new(View::new(&ui, settings)));
     VIEW.with(|v| *v.borrow_mut() = Some(view.clone()));
 
@@ -284,6 +288,22 @@ pub fn run_window() -> Result<()> {
     ui.on_enter_fullscreen({
         let view = view.clone();
         move |id| view.borrow_mut().fullscreen(Some(id.to_string()))
+    });
+    // push-to-talk: the key in the window, and picking it in the settings
+    ui.on_ptt_key_event(|text, down| crate::ptt::window_key(&text, down));
+    ui.on_ptt_pick({
+        let view = view.clone();
+        move |text| {
+            let name = if text == "Mouse4" || text == "Mouse5" { Some(text.to_string()) } else { crate::ptt::key_name(&text) };
+            match name {
+                Some(name) => view.borrow_mut().pick_ptt_key(name),
+                None => {
+                    if let Some(ui) = view.borrow().ui.upgrade() {
+                        ui.set_picking_ptt_key(false); // Escape, or a key that can't be it
+                    }
+                }
+            }
+        }
     });
     ui.on_pop_out({
         let view = view.clone();

@@ -76,6 +76,10 @@ impl View {
         ui.set_noise_suppression(m.noise_suppression);
         ui.set_auto_gain(m.auto_gain);
         ui.set_mic_volume(m.mic_volume as i32);
+        ui.set_push_to_talk(m.push_to_talk);
+        ui.set_sensitivity(m.sensitivity as f32 / 100.0);
+        ui.set_ptt_key(crate::ptt::label(&self.settings.ptt_key).into());
+        ui.set_ptt_hint(PTT_HINT.into());
         ui.set_resolution_index(RESOLUTIONS.iter().position(|h| *h == m.max_height).unwrap_or(0) as i32);
         ui.set_fps_index(FRAME_RATES.iter().position(|f| *f == m.fps).unwrap_or(0) as i32);
     }
@@ -117,6 +121,19 @@ impl View {
                 ui.set_camera_busy(true);
             }
             self.command(Command::CameraOn(self.settings.camera.clone()));
+        }
+    }
+
+    /// The settings menu's "press a key" box got one: push-to-talk's key from now on.
+    pub(super) fn pick_ptt_key(&mut self, name: String) {
+        self.settings.ptt_key = name;
+        self.settings.save();
+        if self.settings.media.push_to_talk {
+            crate::ptt::watch(&self.settings.ptt_key);
+        }
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_picking_ptt_key(false);
+            self.show_settings(&ui);
         }
     }
 
@@ -181,12 +198,17 @@ impl View {
             "noise-suppression" => m.noise_suppression = value != 0,
             "auto-gain" => m.auto_gain = value != 0,
             "mic-volume" => m.mic_volume = value.clamp(0, 200) as u32,
+            "push-to-talk" => m.push_to_talk = value != 0,
+            "sensitivity" => m.sensitivity = value.clamp(0, 100) as u32,
             "resolution" => m.max_height = RESOLUTIONS.get(value.max(0) as usize).copied().unwrap_or(0),
             "fps" => m.fps = FRAME_RATES.get(value.max(0) as usize).copied().unwrap_or(60),
             _ => return,
         }
         if m == self.settings.media {
             return;
+        }
+        if m.push_to_talk {
+            crate::ptt::watch(&self.settings.ptt_key);
         }
         self.settings.media = m.clone();
         self.settings.save();
@@ -196,6 +218,13 @@ impl View {
         }
     }
 }
+
+/// Where push-to-talk works, under its key.
+const PTT_HINT: &str = if cfg!(target_os = "windows") {
+    "Works in any app, games too. Mouse side buttons work as well: click the box, then the button."
+} else {
+    "Works while hotaru has focus. In other apps it's the desktop's global shortcut \"Push to talk\": KDE and GNOME ask for the key; Hyprland: run hyprctl globalshortcuts and bind it, e.g. bind = , F13, global, <its name>."
+};
 
 /// The settings menu's stream choices, in its order (0: as captured).
 pub(super) const RESOLUTIONS: [u32; 4] = [0, 1440, 1080, 720];
@@ -225,6 +254,8 @@ pub(super) struct Settings {
     pub(super) avatar: String,
     /// the settings menu: microphone and stream
     pub(super) media: MediaSettings,
+    /// push-to-talk's key, by name (ptt.rs; "" = not picked yet)
+    pub(super) ptt_key: String,
     /// chime for new messages while the window is behind others
     pub(super) message_sound: bool,
 }
@@ -288,6 +319,7 @@ impl Settings {
             avatar: saved["avatar"].as_str().filter(|a| a.starts_with("data:image/jpeg;base64,") && a.len() <= 40_000).unwrap_or("").to_string(),
             camera: saved["camera"].as_str().unwrap_or("").to_string(),
             chat_notices: saved["chatNotices"].as_bool().unwrap_or(true),
+            ptt_key: saved["pttKey"].as_str().unwrap_or("").to_string(),
             chat_height: saved["chatHeight"].as_f64().map(|h| h.clamp(60.0, 2000.0) as f32).unwrap_or(240.0),
             message_sound: saved["messageSound"].as_bool().unwrap_or(true),
             media: {
@@ -298,6 +330,8 @@ impl Settings {
                     noise_suppression: m["noiseSuppression"].as_bool().unwrap_or(d.noise_suppression),
                     auto_gain: m["autoGain"].as_bool().unwrap_or(d.auto_gain),
                     mic_volume: m["micVolume"].as_u64().map(|v| v.min(200) as u32).unwrap_or(d.mic_volume),
+                    push_to_talk: m["pushToTalk"].as_bool().unwrap_or(d.push_to_talk),
+                    sensitivity: m["sensitivity"].as_u64().map(|v| v.min(100) as u32).unwrap_or(d.sensitivity),
                     max_height: m["maxHeight"].as_u64().map(|h| h as u32).filter(|h| RESOLUTIONS.contains(h)).unwrap_or(d.max_height),
                     fps: m["fps"].as_u64().map(|f| f as u32).filter(|f| FRAME_RATES.contains(f)).unwrap_or(d.fps),
                 }
@@ -322,12 +356,15 @@ impl Settings {
             "chatHeight": self.chat_height,
             "camera": self.camera,
             "chatNotices": self.chat_notices,
+            "pttKey": self.ptt_key,
             "avatar": self.avatar,
             "media": {
                 "mic": self.media.mic,
                 "noiseSuppression": self.media.noise_suppression,
                 "autoGain": self.media.auto_gain,
                 "micVolume": self.media.mic_volume,
+                "pushToTalk": self.media.push_to_talk,
+                "sensitivity": self.media.sensitivity,
                 "maxHeight": self.media.max_height,
                 "fps": self.media.fps,
             },

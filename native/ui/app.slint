@@ -154,6 +154,14 @@ export component MainWindow inherits Window {
     in property <int> mic-volume; // percent
     in property <bool> mic-live; // in voice: the meter shows the microphone
     in property <float> mic-level; // 0–1
+    // when the microphone goes out: push-to-talk (its key), or above a sensitivity (0–1, 0: always)
+    in property <bool> push-to-talk;
+    in property <float> sensitivity;
+    in property <string> ptt-key;
+    in property <string> ptt-hint;
+    in-out property <bool> picking-ptt-key;
+    callback ptt-pick(string); // the "press a key" box got one (or Escape)
+    callback ptt-key-event(string, bool); // a key down / up in the window (ptt.rs)
     in property <int> resolution-index; // as captured, 1440p, 1080p, 720p
     in property <int> fps-index; // 60, 30
     callback open-settings();
@@ -253,7 +261,12 @@ export component MainWindow inherits Window {
     // files or a picture on the clipboard shares them (before the chat box would paste text)
     FocusScope {
         visible: root.in-room;
+        capture-key-released(event) => {
+            if root.push-to-talk { root.ptt-key-event(event.text, false); }
+            reject
+        }
         capture-key-pressed(event) => {
+            if root.push-to-talk && !event.repeat { root.ptt-key-event(event.text, true); }
             // shortcode suggestions showing: the arrows pick, Enter/Tab take it, Esc closes
             if root.suggestions.length > 0 {
                 if event.text == Key.UpArrow {
@@ -1054,9 +1067,25 @@ export component MainWindow inherits Window {
                             clicked => { root.setting("mic-volume", 100); }
                         }
                     }
-                    // how loud you are (while in voice), to set the volume by
+                    Rectangle { height: 4px; }
+                    Text { text: "INPUT"; color: Theme.dim; font-size: 11px; font-weight: 600; letter-spacing: 0.5px; }
+                    Segments {
+                        options: ["Voice activity", "Push to talk"];
+                        selected: root.push-to-talk ? 1 : 0;
+                        chosen(i) => { root.setting("push-to-talk", i); }
+                    }
+                    if !root.push-to-talk: HorizontalLayout {
+                        Text { text: "Mic sensitivity"; color: Theme.text; font-size: Theme.font; horizontal-stretch: 1; }
+                        Text {
+                            text: root.sensitivity <= 0 ? "Always send" : round(root.sensitivity * 100) + "%";
+                            color: root.sensitivity <= 0 ? Theme.dim : Theme.accent;
+                            font-size: Theme.font;
+                        }
+                    }
+                    // how loud you are (while in voice); with voice activity, also the sensitivity:
+                    // drag the line, quieter than it isn't sent
                     Rectangle {
-                        height: 8px;
+                        height: root.push-to-talk ? 8px : 14px;
                         border-radius: 4px;
                         background: Theme.field;
                         border-width: 1px;
@@ -1065,14 +1094,87 @@ export component MainWindow inherits Window {
                             x: 0;
                             width: parent.width * (root.mic-live ? root.mic-level : 0);
                             border-radius: 4px;
-                            background: root.mic-level > 0.92 ? Theme.bad : Theme.ok;
+                            background: root.mic-level > 0.92 ? Theme.bad
+                                : !root.push-to-talk && root.mic-level < root.sensitivity ? Theme.dim
+                                : Theme.ok;
                             animate width { duration: 70ms; }
+                        }
+                        if !root.push-to-talk: Rectangle {
+                            x: max(0, min(parent.width - 3px, parent.width * root.sensitivity - 1px));
+                            width: 3px;
+                            height: parent.height + 6px;
+                            y: -3px;
+                            border-radius: 1px;
+                            background: Theme.accent;
+                        }
+                        if !root.push-to-talk: TouchArea {
+                            mouse-cursor: pointer;
+                            moved => {
+                                if self.pressed {
+                                    root.setting("sensitivity", round(max(0, min(1, self.mouse-x / self.width)) * 100));
+                                }
+                            }
+                            pointer-event(e) => {
+                                if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                                    root.setting("sensitivity", round(max(0, min(1, self.mouse-x / self.width)) * 100));
+                                }
+                            }
                         }
                     }
                     if !root.mic-live: Text {
-                        text: "Join voice to see how loud you are.";
+                        text: root.push-to-talk ? "Join voice to see how loud you are." : "Join voice to see how loud you are. Drag the line: anything quieter isn't sent (all the way left: always send).";
                         color: Theme.dim;
                         font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                    if root.push-to-talk: HorizontalLayout {
+                        spacing: 6px;
+                        Text { text: "Key"; color: Theme.text; font-size: Theme.font; vertical-alignment: center; horizontal-stretch: 1; }
+                        key-box := FocusScope {
+                            width: 190px;
+                            height: 26px;
+                            key-pressed(event) => {
+                                if root.picking-ptt-key {
+                                    root.ptt-pick(event.text);
+                                    return accept;
+                                }
+                                reject
+                            }
+                            focus-changed-event => {
+                                if !self.has-focus { root.picking-ptt-key = false; }
+                            }
+                            Rectangle {
+                                border-width: 1px;
+                                border-radius: Theme.radius;
+                                border-color: root.picking-ptt-key ? Theme.accent : Theme.line;
+                                background: key-ta.has-hover ? Theme.button-hover-bg : Theme.button-bg;
+                                Text {
+                                    text: root.picking-ptt-key ? "Press a key…" : root.ptt-key;
+                                    color: root.picking-ptt-key ? Theme.accent : Theme.text;
+                                    font-size: Theme.font;
+                                }
+                                key-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    pointer-event(e) => {
+                                        if e.kind != PointerEventKind.down { return; }
+                                        if root.picking-ptt-key && e.button == PointerEventButton.back {
+                                            root.ptt-pick("Mouse4");
+                                        } else if root.picking-ptt-key && e.button == PointerEventButton.forward {
+                                            root.ptt-pick("Mouse5");
+                                        } else if e.button == PointerEventButton.left {
+                                            root.picking-ptt-key = !root.picking-ptt-key;
+                                            key-box.focus();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if root.push-to-talk && root.ptt-hint != "": Text {
+                        text: root.ptt-hint;
+                        color: Theme.dim;
+                        font-size: 12px;
+                        wrap: word-wrap;
                     }
                     if !root.mic-processing: Text {
                         text: "Noise suppression needs GStreamer's webrtcdsp plugin (gst-plugins-bad), which isn't installed.";

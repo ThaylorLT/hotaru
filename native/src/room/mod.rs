@@ -367,18 +367,27 @@ pub async fn join(args: impl Iterator<Item = String>) -> Result<()> {
                 "/unmute" => Command::Mute(false),
                 "/deaf" => Command::Deafen(true),
                 "/undeaf" => Command::Deafen(false),
+                // push-to-talk's key, held and let go (the window: ptt.rs)
+                "/talk" | "/talk on" => {
+                    crate::voice::set_talking(true);
+                    continue;
+                }
+                "/talk off" => {
+                    crate::voice::set_talking(false);
+                    continue;
+                }
                 cmd if cmd.starts_with("/send ") => Command::SendFile(cmd[6..].trim().into()),
                 cmd if cmd.starts_with("/get ") => Command::GetFile(cmd[5..].trim().into()),
                 cmd if cmd.starts_with("/rebuild ") => Command::Rebuild(cmd[9..].trim().into()),
                 cmd if cmd.starts_with("/set ") => match set(&mut media, cmd[5..].trim()) {
                     Ok(()) => Command::Settings(media.clone()),
                     Err(e) => {
-                        println!("[room] {e} (/set mic NAME|default, /set noise on|off, /set gain on|off, /set volume 0-200, /set height N|0, /set fps N)");
+                        println!("[room] {e} (/set mic NAME|default, /set noise on|off, /set gain on|off, /set volume 0-200, /set ptt on|off, /set sensitivity 0-100, /set height N|0, /set fps N)");
                         continue;
                     }
                 },
                 cmd if cmd.starts_with('/') && !cmd.contains(' ') => {
-                    println!("[room] commands: /share, /switch, /stop, /send FILE, /get ID, /voice, /mute, /unmute, /deaf, /undeaf, /leavevoice, /set, /quit");
+                    println!("[room] commands: /share, /switch, /stop, /send FILE, /get ID, /voice, /mute, /unmute, /deaf, /undeaf, /talk [off], /leavevoice, /set, /quit");
                     continue;
                 }
                 // (tests) answer the last message someone else sent
