@@ -245,7 +245,11 @@ pub fn run_window() -> Result<()> {
     });
     ui.on_ptt_hold({
         let view = view.clone();
-        move |down| view.borrow_mut().set_ptt(down)
+        move |down| {
+            let mut view = view.borrow_mut();
+            view.ptt_mouse_held = down;
+            view.set_ptt(down);
+        }
     });
     ui.on_ptt_bind({
         let view = view.clone();
@@ -494,6 +498,12 @@ struct View {
     speaking: bool,
     /// whether push-to-talk is currently held
     ptt_active: bool,
+    /// whether the mic button itself is being held down with the mouse
+    ptt_mouse_held: bool,
+    /// OS-level global key state tracker (Windows GetAsyncKeyState, Linux evdev/X11)
+    ptt_global: crate::ptt::GlobalPtt,
+    /// 20ms poller for global push-to-talk while in voice
+    ptt_timer: slint::Timer,
     sharing: bool,
     share_description: String,
     audio_status: String,
@@ -536,6 +546,8 @@ impl View {
         let my_avatar = crate::preview::decode_thumb(&settings.avatar);
         let push_to_talk = settings.push_to_talk;
         let ptt_label = settings::ptt_key_label(&settings.ptt_key);
+        let ptt_global = crate::ptt::GlobalPtt::new();
+        let ptt_global_avail = ptt_global.is_available();
         let view = View {
             ui: ui.as_weak(),
             settings,
@@ -555,6 +567,9 @@ impl View {
             voice: VoiceState::default(),
             speaking: false,
             ptt_active: false,
+            ptt_mouse_held: false,
+            ptt_global,
+            ptt_timer: slint::Timer::default(),
             sharing: false,
             share_description: String::new(),
             audio_status: String::new(),
@@ -584,6 +599,7 @@ impl View {
         ui.set_tabs(ModelRc::from(view.tabs.clone()));
         ui.set_lines(ModelRc::from(view.lines.clone()));
         ui.set_push_to_talk(push_to_talk);
+        ui.set_ptt_global_available(ptt_global_avail);
         ui.set_ptt_key_label(ptt_label.into());
         view
     }
@@ -599,6 +615,45 @@ impl View {
         }
         if self.voice.on && self.settings.push_to_talk && !self.voice.deaf {
             self.command(Command::Mute(!active));
+        }
+    }
+
+    pub(super) fn sync_ptt_poller(&mut self) {
+        let should_run = self.voice.on && self.settings.push_to_talk && !self.voice.deaf && self.ptt_global.is_available();
+        if should_run {
+            if !self.ptt_timer.running() {
+                self.ptt_timer.start(slint::TimerMode::Repeated, Duration::from_millis(20), || {
+                    VIEW.with(|v| {
+                        if let Some(view) = v.borrow().as_ref() {
+                            view.borrow_mut().poll_global_ptt();
+                        }
+                    });
+                });
+            }
+        } else {
+            self.ptt_timer.stop();
+        }
+    }
+
+    fn poll_global_ptt(&mut self) {
+        if !self.voice.on || !self.settings.push_to_talk || self.voice.deaf {
+            self.ptt_timer.stop();
+            return;
+        }
+        if self.ptt_mouse_held {
+            return;
+        }
+        if let Some(ui) = self.ui.upgrade() {
+            if ui.get_ptt_binding() {
+                return;
+            }
+            if self.focused && ui.get_chat_focused() && !crate::ptt::is_function_key(&self.settings.ptt_key) {
+                return;
+            }
+        }
+        let key = self.settings.ptt_key.clone();
+        if let Some(pressed) = self.ptt_global.is_pressed(&key) {
+            self.set_ptt(pressed);
         }
     }
 
@@ -715,8 +770,10 @@ impl View {
                             self.speaking = false;
                         }
                         self.ptt_active = false;
+                        self.ptt_mouse_held = false;
                         ui.set_ptt_active(false);
                     }
+                    self.sync_ptt_poller();
                 } else if let Some((_, p)) = self.peers.iter_mut().find(|(p, _)| *p == id) {
                     // the first state we hear is how things are; after that, changes are news
                     let news = p.voice.is_some_and(|old| old.on != state.on);
@@ -873,6 +930,8 @@ impl View {
                 self.voice = VoiceState::default();
                 self.speaking = false;
                 self.ptt_active = false;
+                self.ptt_mouse_held = false;
+                self.ptt_timer.stop();
                 ui.set_ptt_active(false);
                 self.typing.clear();
                 self.show_typing();

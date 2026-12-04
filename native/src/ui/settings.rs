@@ -76,6 +76,7 @@ impl View {
         ui.set_noise_suppression(m.noise_suppression);
         ui.set_auto_gain(m.auto_gain);
         ui.set_push_to_talk(self.settings.push_to_talk);
+        ui.set_ptt_global_available(self.ptt_global.is_available());
         ui.set_ptt_key_label(ptt_key_label(&self.settings.ptt_key).into());
         ui.set_mic_volume(m.mic_volume as i32);
         ui.set_resolution_index(RESOLUTIONS.iter().position(|h| *h == m.max_height).unwrap_or(0) as i32);
@@ -175,9 +176,11 @@ impl View {
             self.settings.push_to_talk = on;
             self.settings.save();
             self.ptt_active = false;
+            self.ptt_mouse_held = false;
             if let Some(ui) = self.ui.upgrade() {
                 ui.set_push_to_talk(on);
                 ui.set_ptt_active(false);
+                ui.set_ptt_global_available(self.ptt_global.is_available());
             }
             if self.voice.on {
                 // Turning PTT on mutes until the key is held; turning it off unmutes unless deafened
@@ -187,6 +190,7 @@ impl View {
                     self.command(Command::Mute(false));
                 }
             }
+            self.sync_ptt_poller();
             return;
         }
         let mut m = self.settings.media.clone();
@@ -269,6 +273,9 @@ pub(super) fn ptt_key_label(raw: &str) -> String {
         (Key::LeftArrow, "Left"),
         (Key::RightArrow, "Right"),
         (Key::CapsLock, "CapsLock"),
+        (Key::Shift, "Shift"),
+        (Key::Control, "Ctrl"),
+        (Key::Alt, "Alt"),
         (Key::F1, "F1"),
         (Key::F2, "F2"),
         (Key::F3, "F3"),

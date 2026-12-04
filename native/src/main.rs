@@ -19,6 +19,7 @@ mod events;
 mod files;
 mod incoming;
 mod preview;
+mod ptt;
 mod room;
 mod share;
 mod themes;
