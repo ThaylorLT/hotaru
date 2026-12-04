@@ -428,3 +428,34 @@ export component TabBar inherits Rectangle {
         }
     }
 }
+
+// a square icon button in the sidebar's row (mic, sound, camera, screen): filled with the accent
+// while it's on, red while it's off (muted), dimmed while it doesn't apply yet (not in voice)
+export component ToolBtn inherits Rectangle {
+    in property <image> icon;
+    in property <bool> on;
+    in property <bool> off;
+    in property <bool> dim;
+    in property <bool> enabled: true;
+    out property <bool> hovered: ta.has-hover;
+    callback clicked();
+    height: 30px;
+    border-width: 1px;
+    border-radius: Theme.radius;
+    border-color: off ? Theme.danger : on ? Theme.accent : Theme.line;
+    background: on ? (ta.has-hover ? Theme.accent-hover-bg : Theme.accent-bg)
+        : off ? (ta.has-hover ? Theme.danger-hover : transparent)
+        : (ta.has-hover ? Theme.button-hover-bg : Theme.button-bg);
+    opacity: enabled ? 1 : 0.6;
+    Icon {
+        source: root.icon;
+        width: 16px;
+        height: 16px;
+        tint: root.on ? Theme.on-accent : root.off ? Theme.danger : root.dim ? Theme.dim : Theme.text;
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}

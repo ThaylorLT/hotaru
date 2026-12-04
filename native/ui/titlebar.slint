@@ -2,17 +2,17 @@
 
 import { Theme } from "theme.slint";
 
-// a caption button: minimize, maximize/restore, close (red on hover, like Windows)
+// a caption button: minimize, maximize/restore, close. Only the icon lights up on hover
+// (brighter; the X red), not the whole button.
 export component CaptionButton inherits Rectangle {
     in property <string> kind; // min, max, restore, close
     callback clicked();
     width: 46px;
-    background: ta.has-hover ? (kind == "close" ? #c42b1c : Theme.hover) : transparent;
-    property <brush> ink: ta.has-hover && kind == "close" ? #ffffff : Theme.dim;
-    if kind == "min": Path { width: 10px; height: 10px; commands: "M 0 5 L 10 5"; stroke: root.ink; stroke-width: 1px; viewbox-width: 10; viewbox-height: 10; }
-    if kind == "max": Path { width: 10px; height: 10px; commands: "M 0.5 0.5 L 9.5 0.5 L 9.5 9.5 L 0.5 9.5 Z"; stroke: root.ink; stroke-width: 1px; viewbox-width: 10; viewbox-height: 10; }
-    if kind == "restore": Path { width: 10px; height: 10px; commands: "M 0.5 2.5 L 7.5 2.5 L 7.5 9.5 L 0.5 9.5 Z M 2.5 2.5 L 2.5 0.5 L 9.5 0.5 L 9.5 7.5 L 7.5 7.5"; stroke: root.ink; stroke-width: 1px; viewbox-width: 10; viewbox-height: 10; }
-    if kind == "close": Path { width: 10px; height: 10px; commands: "M 0 0 L 10 10 M 10 0 L 0 10"; stroke: root.ink; stroke-width: 1px; viewbox-width: 10; viewbox-height: 10; }
+    property <brush> ink: !ta.has-hover ? Theme.dim : kind == "close" ? #e81123 : Theme.text;
+    if kind == "min": Path { width: 10px; height: 10px; commands: "M 0 5 L 10 5"; stroke: root.ink; stroke-width: 1.2px; viewbox-width: 10; viewbox-height: 10; }
+    if kind == "max": Path { width: 10px; height: 10px; commands: "M 0.5 0.5 L 9.5 0.5 L 9.5 9.5 L 0.5 9.5 Z"; stroke: root.ink; stroke-width: 1.2px; viewbox-width: 10; viewbox-height: 10; }
+    if kind == "restore": Path { width: 10px; height: 10px; commands: "M 0.5 2.5 L 7.5 2.5 L 7.5 9.5 L 0.5 9.5 Z M 2.5 2.5 L 2.5 0.5 L 9.5 0.5 L 9.5 7.5 L 7.5 7.5"; stroke: root.ink; stroke-width: 1.2px; viewbox-width: 10; viewbox-height: 10; }
+    if kind == "close": Path { width: 10px; height: 10px; commands: "M 0 0 L 10 10 M 10 0 L 0 10"; stroke: root.ink; stroke-width: 1.2px; viewbox-width: 10; viewbox-height: 10; }
     ta := TouchArea { clicked => { root.clicked(); } }
 }
 

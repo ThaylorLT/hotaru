@@ -7,12 +7,12 @@ import { ChatRow } from "chat.slint";
 import { PopOutWindow } from "popout.slint";
 import { CropDialog } from "crop.slint";
 import { JoinView } from "join.slint";
-import { MemberRow, VoiceToggle } from "members.slint";
+import { MemberRow } from "members.slint";
 import { TileView, TabButton, SourceRow } from "stage.slint";
 import { Theme } from "theme.slint";
 import { TitleBar } from "titlebar.slint";
 import { Suggestion, Member, Tile, Tab, ShareSource, Line, Avatar } from "types.slint";
-import { RowIcon, Btn, Segments, Check, Swatches, PickRow, IconBtn, Field, ColorPicker, AvatarView, TabBar } from "widgets.slint";
+import { RowIcon, Btn, Segments, Check, Swatches, PickRow, IconBtn, Field, ColorPicker, AvatarView, TabBar, ToolBtn } from "widgets.slint";
 
 // for src/ui
 export { Theme } from "theme.slint";
@@ -286,7 +286,7 @@ export component MainWindow inherits Window {
             reject
         }
         key-pressed(event) => {
-            if root.in-voice && event.modifiers.control && event.modifiers.shift {
+            if root.in-room && event.modifiers.control && event.modifiers.shift {
                 if event.text == "m" || event.text == "M" {
                     root.toggle-mute();
                     return accept;
@@ -321,7 +321,16 @@ export component MainWindow inherits Window {
                                     overflow: elide;
                                     horizontal-stretch: 1;
                                 }
-                                // the settings, up here next to the room (not across the window)
+                                // the room's own things up here: its link, the settings, leaving it
+                                VerticalLayout {
+                                    alignment: center;
+                                    IconBtn {
+                                        icon: root.copied ? @image-url("icons/check.svg") : @image-url("icons/link.svg");
+                                        size: 16px;
+                                        tint: root.copied ? Theme.ok : Theme.dim;
+                                        clicked => { root.copy-link(); }
+                                    }
+                                }
                                 VerticalLayout {
                                     alignment: center;
                                     IconBtn {
@@ -330,8 +339,42 @@ export component MainWindow inherits Window {
                                         clicked => { root.open-settings(); }
                                     }
                                 }
+                                VerticalLayout {
+                                    alignment: center;
+                                    leave-btn := IconBtn {
+                                        icon: @image-url("icons/leave.svg");
+                                        size: 16px;
+                                        tint: Theme.danger;
+                                        hover-tint: Theme.danger;
+                                        clicked => { leave-popup.show(); }
+                                    }
+                                }
                             }
                             Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+                            leave-popup := PopupWindow {
+                                x: parent.width - 150px - 6px;
+                                y: parent.height + 2px;
+                                width: 150px;
+                                close-policy: close-on-click-outside;
+                                Rectangle {
+                                    background: Theme.popup;
+                                    border-width: 1px;
+                                    border-color: Theme.line;
+                                    border-radius: 3px;
+                                    drop-shadow-blur: 8px;
+                                    drop-shadow-color: #00000060;
+                                    VerticalLayout {
+                                        padding: 6px;
+                                        spacing: 5px;
+                                        Text { text: "Leave this room?"; color: Theme.text; font-size: Theme.font; horizontal-alignment: center; }
+                                        Btn {
+                                            text: "Leave room";
+                                            danger: true;
+                                            clicked => { leave-popup.close(); root.leave(); }
+                                        }
+                                    }
+                                }
+                            }
                         }
                         HorizontalLayout {
                             padding-left: 10px;
@@ -359,58 +402,92 @@ export component MainWindow inherits Window {
                             }
                         }
                         Rectangle { height: 1px; background: Theme.line; }
-                        VerticalLayout {
-                            padding: 8px;
-                            spacing: 5px;
-                            if !root.in-voice: Btn {
-                                text: "Join voice";
-                                clicked => { root.join-voice(); }
-                            }
-                            if root.in-voice: HorizontalLayout {
+                        // mic, sound, camera, screen as icons; joining voice as the one wide button
+                        tools := Rectangle {
+                            VerticalLayout {
+                                padding: 8px;
                                 spacing: 5px;
-                                VoiceToggle {
-                                    icon: root.voice-muted || root.voice-deaf ? @image-url("icons/mic-off.svg") : @image-url("icons/mic.svg");
-                                    off: root.voice-muted || root.voice-deaf;
-                                    clicked => { root.toggle-mute(); }
-                                }
-                                VoiceToggle {
-                                    icon: root.voice-deaf ? @image-url("icons/headphones-off.svg") : @image-url("icons/headphones.svg");
-                                    off: root.voice-deaf;
-                                    clicked => { root.toggle-deaf(); }
+                                HorizontalLayout {
+                                    spacing: 5px;
+                                    mic := ToolBtn {
+                                        icon: root.voice-muted || root.voice-deaf ? @image-url("icons/mic-off.svg") : @image-url("icons/mic.svg");
+                                        off: root.voice-muted || root.voice-deaf;
+                                        dim: !root.in-voice;
+                                        clicked => { root.toggle-mute(); }
+                                    }
+                                    sound := ToolBtn {
+                                        icon: root.voice-deaf ? @image-url("icons/headphones-off.svg") : @image-url("icons/headphones.svg");
+                                        off: root.voice-deaf;
+                                        dim: !root.in-voice;
+                                        clicked => { root.toggle-deaf(); }
+                                    }
+                                    cam := ToolBtn {
+                                        icon: @image-url("icons/camera.svg");
+                                        on: root.camera-on;
+                                        enabled: !root.camera-busy;
+                                        clicked => { root.toggle-camera(); }
+                                    }
+                                    screen := ToolBtn {
+                                        icon: @image-url("icons/screen.svg");
+                                        on: root.sharing;
+                                        enabled: !root.share-busy;
+                                        clicked => {
+                                            if root.sharing { share-popup.show(); } else { root.share(); }
+                                        }
+                                    }
                                 }
                                 Btn {
-                                    text: "Leave voice";
-                                    danger: true;
-                                    clicked => { root.leave-voice(); }
+                                    text: root.in-voice ? "Leave voice" : "Join voice";
+                                    danger: root.in-voice;
+                                    clicked => {
+                                        if root.in-voice { root.leave-voice(); } else { root.join-voice(); }
+                                    }
                                 }
                             }
-                            Btn {
-                                text: root.camera-busy ? "Starting camera…" : root.camera-on ? "Turn off camera" : "Turn on camera";
-                                enabled: !root.camera-busy;
-                                clicked => { root.toggle-camera(); }
+                            // what the hovered icon does, just above the row
+                            property <string> tip:
+                                mic.hovered ? ((root.voice-muted || root.voice-deaf ? "Unmute" : root.in-voice ? "Mute" : "Mute before joining") + " (Ctrl+Shift+M)")
+                                : sound.hovered ? ((root.voice-deaf ? "Undeafen" : root.in-voice ? "Deafen" : "Deafen before joining") + " (Ctrl+Shift+D)")
+                                : cam.hovered ? (root.camera-busy ? "Starting camera…" : root.camera-on ? "Turn off camera" : "Turn on camera")
+                                : screen.hovered ? (root.share-busy ? "Pick a screen…" : root.sharing ? "Switch or stop sharing" : "Share screen")
+                                : "";
+                            if tools.tip != "": Rectangle {
+                                x: (parent.width - self.width) / 2;
+                                y: -self.height + 4px;
+                                width: tip-text.preferred-width + 14px;
+                                height: 22px;
+                                border-radius: 3px;
+                                background: Theme.popup;
+                                border-width: 1px;
+                                border-color: Theme.line;
+                                tip-text := Text { text: tools.tip; color: Theme.text; font-size: 12px; }
                             }
-                            if !root.sharing: Btn {
-                                text: root.share-busy ? "Pick a screen…" : "Share screen";
-                                primary: true;
-                                enabled: !root.share-busy;
-                                clicked => { root.share(); }
-                            }
-                            if root.sharing: Btn {
-                                text: "Switch screen or window";
-                                clicked => { root.switch-share(); }
-                            }
-                            if root.sharing: Btn {
-                                text: "Stop sharing";
-                                danger: true;
-                                clicked => { root.stop(); }
-                            }
-                            Btn {
-                                text: root.copied ? "Copied!" : "Copy room link";
-                                clicked => { root.copy-link(); }
-                            }
-                            Btn {
-                                text: "Leave room";
-                                clicked => { root.leave(); }
+                            share-popup := PopupWindow {
+                                x: parent.width - 184px - 8px;
+                                y: 8px - 70px;
+                                width: 184px;
+                                close-policy: close-on-click-outside;
+                                Rectangle {
+                                    background: Theme.popup;
+                                    border-width: 1px;
+                                    border-color: Theme.line;
+                                    border-radius: 3px;
+                                    drop-shadow-blur: 8px;
+                                    drop-shadow-color: #00000060;
+                                    VerticalLayout {
+                                        padding: 6px;
+                                        spacing: 5px;
+                                        Btn {
+                                            text: "Switch screen or window";
+                                            clicked => { share-popup.close(); root.switch-share(); }
+                                        }
+                                        Btn {
+                                            text: "Stop sharing";
+                                            danger: true;
+                                            clicked => { share-popup.close(); root.stop(); }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

@@ -117,11 +117,16 @@
   .member .tag { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; color: var(--dim); font-size: 11px; }
   .member .tag .ic { width: 13px; height: 13px; }
   #controls { padding: 8px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 5px; }
-  #voiceOn { display: flex; gap: 5px; }
-  #voiceOn .vbtn { flex: none; width: 34px; display: inline-flex; align-items: center; justify-content: center; padding: 4px 0; }
-  #voiceOn .vbtn .ic { width: 15px; height: 15px; }
-  #voiceOn .vbtn.off { color: var(--danger); border-color: var(--danger); background: transparent; }
-  #leaveVoiceBtn { flex: 1; }
+  #tools { display: flex; gap: 5px; }
+  #tools button { flex: 1; height: 30px; display: inline-flex; align-items: center; justify-content: center; padding: 0; }
+  #tools .ic { width: 16px; height: 16px; }
+  #tools button.dim { color: var(--dim); }
+  #tools button.on { background: var(--accent-bg); border-color: var(--accent); color: var(--on-accent); }
+  #tools button.on:hover { background: var(--accent-hover-bg); }
+  #tools button.off { color: var(--danger); border-color: var(--danger); background: transparent; }
+  #tools button.off:hover { background: var(--danger-hover); }
+  #tools button:disabled { opacity: .6; cursor: default; }
+  #roomLabel #copyBtn.copied, #roomLabel #copyBtn.copied .ic { color: var(--ok); }
   .member .dot { transition: box-shadow .1s; }
   .member.speaking .dot { box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 50%, transparent); }
   .member .tag .ic.off { color: var(--danger); }
@@ -300,7 +305,9 @@
     #app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) 22px; }
     #side { border-right: none; border-bottom: 1px solid var(--line); }
     #members { max-height: 88px; }
-    #controls { flex-direction: row; flex-wrap: wrap; }
+    #controls { flex-direction: row; }
+    #tools { flex: 4; }
+    #voiceBtn, #leaveVoiceBtn { flex: 3; }
     #chat { height: 200px; }
   }
 </style>
@@ -335,6 +342,8 @@
   <symbol id="i-speaker" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></symbol>
   <symbol id="i-speaker-off" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="m16 9 6 6m0-6-6 6"/></symbol>
   <symbol id="i-maximize" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3.1-3.1a4 4 0 0 0-5.7-5.7L11.6 6.7"/><path d="M14 10a4 4 0 0 0-5.7 0l-3.1 3.1a4 4 0 0 0 5.7 5.7l1.5-1.5"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
   <symbol id="i-popout" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><rect x="12" y="11" width="7" height="6" rx="1" fill="currentColor"/></symbol>
   <symbol id="i-minimize" viewBox="0 0 24 24"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></symbol>
   <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4"/></symbol>
@@ -359,20 +368,20 @@
 
 <div id="app">
   <aside id="side">
-    <div id="roomLabel"><svg class="ic"><use href="#i-lock"/></svg><span id="roomName"></span><button class="icon-btn theme-btn" title="Settings"></button></div>
+    <div id="roomLabel"><svg class="ic"><use href="#i-lock"/></svg><span id="roomName"></span><button id="copyBtn" class="icon-btn" title="Copy room link"><svg class="ic"><use href="#i-link"/></svg></button><button class="icon-btn theme-btn" title="Settings"></button></div>
     <div class="section">In this room</div>
     <div id="members"></div>
     <div id="controls">
-      <button id="voiceBtn">Join voice</button>
-      <div id="voiceOn" style="display:none">
-        <button id="micBtn" class="vbtn" title="Mute (Ctrl+Shift+M)"></button>
-        <button id="deafBtn" class="vbtn" title="Deafen (Ctrl+Shift+D)"></button>
-        <button id="leaveVoiceBtn" class="danger">Leave voice</button>
+      <!-- mic, sound, camera, screen as icons; joining voice as the one wide button -->
+      <div id="tools">
+        <button id="micBtn" class="dim" title="Mute before joining (Ctrl+Shift+M)"><svg class="ic"><use href="#i-mic"/></svg></button>
+        <button id="deafBtn" class="dim" title="Deafen before joining (Ctrl+Shift+D)"><svg class="ic"><use href="#i-headphones"/></svg></button>
+        <button id="camBtn" title="Turn on camera"><svg class="ic"><use href="#i-camera"/></svg></button>
+        <button id="shareBtn" title="Share screen"><svg class="ic"><use href="#i-screen"/></svg></button>
+        <button id="stopBtn" class="on" title="Stop sharing" style="display:none"><svg class="ic"><use href="#i-screen"/></svg></button>
       </div>
-      <button id="camBtn">Turn on camera</button>
-      <button id="shareBtn" class="primary">Share screen</button>
-      <button id="stopBtn" class="danger" style="display:none">Stop sharing</button>
-      <button id="copyBtn">Copy room link</button>
+      <button id="voiceBtn">Join voice</button>
+      <button id="leaveVoiceBtn" class="danger" style="display:none">Leave voice</button>
     </div>
   </aside>
   <main id="center">
@@ -926,8 +935,11 @@ async function onServerMessage(msg) {
 
 $('copyBtn').onclick = async () => {
   await navigator.clipboard.writeText(location.href);
-  $('copyBtn').textContent = 'Link copied';
-  setTimeout(() => { $('copyBtn').textContent = 'Copy room link'; }, 1500);
+  const b = $('copyBtn');
+  b.replaceChildren(icon('check'));
+  b.classList.add('copied');
+  b.title = 'Link copied';
+  setTimeout(() => { b.replaceChildren(icon('link')); b.classList.remove('copied'); b.title = 'Copy room link'; }, 1500);
 };
 
 // ---------- WebRTC (perfect negotiation pattern) ----------
@@ -1237,7 +1249,7 @@ function showCamera(peer, stream, key) {
 async function startCamera() {
   if (!navigator.mediaDevices?.getUserMedia) return addSystem("This browser can't use a camera.");
   $('camBtn').disabled = true;
-  $('camBtn').textContent = 'Starting camera…';
+  $('camBtn').title = 'Starting camera…';
   try {
     cameraStream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } } });
   } catch (e) {
@@ -1245,12 +1257,13 @@ async function startCamera() {
     cameraStream = null;
   }
   $('camBtn').disabled = false;
-  if (!cameraStream) { $('camBtn').textContent = 'Turn on camera'; return; }
+  if (!cameraStream) { $('camBtn').title = 'Turn on camera'; return; }
   cameraIds.add(cameraStream.id);
   cameraStream.getVideoTracks()[0].onended = stopCamera; // unplugged, or the browser took it back
   showTile(cameraStream.id, cameraStream, 'You (camera)', true);
   for (const p of peers.values()) if (!p.deferTracks) addCameraTrack(p);
-  $('camBtn').textContent = 'Turn off camera';
+  $('camBtn').title = 'Turn off camera';
+  $('camBtn').classList.add('on');
   renderMembers();
 }
 function stopCamera() {
@@ -1263,7 +1276,8 @@ function stopCamera() {
   cameraStream.getTracks().forEach((t) => t.stop());
   removeTile(cameraStream.id);
   cameraStream = null;
-  $('camBtn').textContent = 'Turn on camera';
+  $('camBtn').title = 'Turn on camera';
+  $('camBtn').classList.remove('on');
   renderMembers();
 }
 $('camBtn').onclick = () => (cameraStream ? stopCamera() : startCamera());
@@ -1486,13 +1500,16 @@ function applyVoice() {
   for (const p of peers.values()) applyVoiceVolume(p);
   const { on, muted, deaf } = me.voice;
   $('voiceBtn').style.display = on ? 'none' : '';
-  $('voiceOn').style.display = on ? '' : 'none';
+  $('leaveVoiceBtn').style.display = on ? '' : 'none';
+  // out of voice they still work: you join already muted or deafened
   $('micBtn').replaceChildren(icon(muted || deaf ? 'mic-off' : 'mic'));
   $('micBtn').classList.toggle('off', muted || deaf);
-  $('micBtn').title = (muted || deaf ? 'Unmute' : 'Mute') + ' (Ctrl+Shift+M)';
+  $('micBtn').classList.toggle('dim', !on);
+  $('micBtn').title = (muted || deaf ? 'Unmute' : on ? 'Mute' : 'Mute before joining') + ' (Ctrl+Shift+M)';
   $('deafBtn').replaceChildren(icon(deaf ? 'headphones-off' : 'headphones'));
   $('deafBtn').classList.toggle('off', deaf);
-  $('deafBtn').title = (deaf ? 'Undeafen' : 'Deafen') + ' (Ctrl+Shift+D)';
+  $('deafBtn').classList.toggle('dim', !on);
+  $('deafBtn').title = (deaf ? 'Undeafen' : on ? 'Deafen' : 'Deafen before joining') + ' (Ctrl+Shift+D)';
   renderMembers();
 }
 
@@ -1505,7 +1522,7 @@ async function joinVoice() {
     return;
   }
   voiceIds.add(voiceStream.id);
-  me.voice = { on: true, muted: false, deaf: false };
+  me.voice = { ...me.voice, on: true }; // muted or deafened before joining: still so
   me.meter = meter(voiceStream, (on) => { me.speaking = on; renderMembers(); });
   for (const p of peers.values()) if (!p.deferTracks) addVoiceTrack(p);
   applyVoice();
@@ -1523,7 +1540,7 @@ function leaveVoice() {
   voiceStream = null;
   me.meter?.stop();
   me.speaking = false;
-  me.voice = { on: false, muted: false, deaf: false };
+  me.voice = { ...me.voice, on: false }; // muted or deafened stays for next time
   applyVoice();
   announceVoice();
   addSystem('You left voice.');
@@ -1547,7 +1564,7 @@ $('leaveVoiceBtn').onclick = leaveVoice;
 $('micBtn').onclick = () => setMuted(!(me.voice.muted || me.voice.deaf));
 $('deafBtn').onclick = () => setDeaf(!me.voice.deaf);
 document.addEventListener('keydown', (e) => {
-  if (!me.voice.on || !e.ctrlKey || !e.shiftKey) return;
+  if (!joined || !e.ctrlKey || !e.shiftKey) return; // out of voice too: join already muted
   const k = e.key.toLowerCase();
   if (k === 'm') { e.preventDefault(); setMuted(!(me.voice.muted || me.voice.deaf)); }
   else if (k === 'd') { e.preventDefault(); setDeaf(!me.voice.deaf); }

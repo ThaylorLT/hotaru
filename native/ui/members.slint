@@ -173,27 +173,3 @@ export component MemberRow inherits Rectangle {
         }
     }
 }
-
-// mute / deafen: an icon in a button, red while it's on
-export component VoiceToggle inherits Rectangle {
-    in property <image> icon;
-    in property <bool> off;
-    in property <string> tip;
-    callback clicked();
-    width: 34px;
-    height: 26px;
-    border-width: 1px;
-    border-radius: 2px;
-    border-color: off ? Theme.danger : Theme.line;
-    background: ta.has-hover ? (off ? Theme.danger-hover : Theme.button-hover-bg) : (off ? transparent : Theme.button-bg);
-    Icon {
-        source: root.icon;
-        width: 15px;
-        height: 15px;
-        tint: root.off ? Theme.danger : Theme.text;
-    }
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}

@@ -127,14 +127,14 @@ const tiles = (p) => p.$$eval('.tile', (els) => els.map((t) => {
         return v && v.videoWidth > 0 && { size: [v.videoWidth, v.videoHeight], tiles: document.querySelectorAll('.tile').length,
           icon: !!document.querySelector('#members .member.peer .ic use[href="#i-camera"]'), says: chatLog.some((m) => m.sys && m.text === 'Lucas turned their camera on') };
       }), 20000);
-      const mine = await a.evaluate(() => ({ button: $('camBtn').textContent, tile: !!document.querySelector('.tile .label') && [...document.querySelectorAll('.tile .label')].some((l) => l.textContent === 'You (camera)') }));
+      const mine = await a.evaluate(() => ({ button: $('camBtn').title, on: $('camBtn').classList.contains('on'), tile: !!document.querySelector('.tile .label') && [...document.querySelectorAll('.tile .label')].some((l) => l.textContent === 'You (camera)') }));
       await a.click('#camBtn');
       const off = await until(() => b.evaluate(() => {
         const labels = [...document.querySelectorAll('.tile .label')].map((l) => l.textContent);
         return !labels.includes('Lucas (camera)') && { labels };
       }));
       check('camera: Suélen sees Lucas\'s camera as its own tile, with the icon', cam && cam.tiles >= 2 && cam.icon && cam.says, JSON.stringify(cam));
-      check('camera: Lucas sees himself, the button says Turn off', mine.tile && mine.button === 'Turn off camera', JSON.stringify(mine));
+      check('camera: Lucas sees himself, the button says Turn off', mine.tile && mine.button === 'Turn off camera' && mine.on, JSON.stringify(mine));
       check('camera: off again: its tile goes, the screen stays', off && off.labels.includes('Lucas'), JSON.stringify(off));
     }
     check('peers connected (green)', (await members(b)).some((m) => m.includes('connected')));

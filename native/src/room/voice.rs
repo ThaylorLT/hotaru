@@ -79,7 +79,7 @@ pub(super) fn join_voice(app: &Arc<App>) {
         Err(e) => return app.problem("voice", format!("couldn't use your microphone: {e:#}")),
     };
     *app.voice.lock().unwrap() = Some(voice);
-    set_voice(app, |v| *v = VoiceState { on: true, muted: false, deaf: false });
+    set_voice(app, |v| v.on = true); // muted or deafened before joining: still so
     for peer in app.peers.lock().unwrap().values().cloned().collect::<Vec<_>>() {
         attach_voice(app, &peer);
     }
@@ -100,7 +100,7 @@ pub(super) fn leave_voice(app: &Arc<App>) {
             negotiate(app, &peer);
         }
     }
-    set_voice(app, |v| *v = VoiceState::default());
+    set_voice(app, |v| v.on = false); // muted or deafened stays for next time
 }
 
 /// Change our voice state, apply it (mic, others' voices) and tell everyone.
@@ -109,9 +109,6 @@ pub(super) fn set_voice(app: &Arc<App>, change: impl FnOnce(&mut VoiceState)) {
         let mut current = app.voice_state.lock().unwrap();
         let mut next = *current;
         change(&mut next);
-        if !next.on {
-            next = VoiceState::default(); // muting or deafening outside voice does nothing
-        }
         if next == *current {
             return;
         }
