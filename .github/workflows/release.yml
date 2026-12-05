@@ -118,6 +118,9 @@ jobs:
         with:
           path: files
           merge-multiple: true
+      - name: Generate SHA256SUMS
+        working-directory: files
+        run: sha256sum hotaru-* > SHA256SUMS
       - uses: softprops/action-gh-release@v2
         with:
           files: files/*
