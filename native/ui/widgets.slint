@@ -204,48 +204,85 @@ export component IconBtn inherits Rectangle {
     }
 }
 
-// someone's volume, on their screen: a thin track from edge to edge, filled up to the knob.
-// Click or drag anywhere on it; all the way left is silent.
+// someone's volume, on their screen, like VLC's: a wedge that grows taller to the right,
+// green to yellow to red, filled up to the volume. 0–200%, 100% in the middle (it sticks there a
+// little). Click or drag anywhere on it, or scroll on it (5% a notch).
 export component VolumeSlider inherits Rectangle {
-    in property <float> value; // 0–1
+    in property <float> value; // 0–2, 1 is 100%
     in property <bool> muted;
     callback changed(float);
-    property <float> shown: root.muted ? 0 : root.value;
-    height: 16px;
-    Rectangle {
-        y: (root.height - self.height) / 2;
-        height: 4px;
-        border-radius: 2px;
-        background: #ffffff40;
+    property <float> shown: (root.muted ? 0 : root.value) / 2;
+    pure function at(x: length) -> float {
+        let v = clamp(x / root.width, 0, 1) * 2;
+        return abs(v - 1) < 0.06 ? 1 : v;
     }
+    height: 16px;
+    // the empty wedge
+    Path {
+        width: root.width;
+        height: root.height;
+        viewbox-width: 100;
+        viewbox-height: 16;
+        commands: "M 0 16 L 100 16 L 100 0 Z";
+        fill: #ffffff33;
+        stroke-width: 0px;
+    }
+    // the filled part: the same wedge, colored, cut off at the volume
     Rectangle {
         x: 0;
-        y: (root.height - self.height) / 2;
-        width: knob.x + knob.width / 2;
-        height: 4px;
-        border-radius: 2px;
-        background: #ffffffd9;
-    }
-    knob := Rectangle {
-        width: 10px;
-        height: 10px;
-        border-radius: 5px;
-        x: (root.width - self.width) * root.shown;
-        y: (root.height - self.height) / 2;
-        background: #fff;
+        width: root.width * root.shown;
+        clip: true;
+        Path {
+            x: 0;
+            width: root.width;
+            height: root.height;
+            viewbox-width: 100;
+            viewbox-height: 16;
+            commands: "M 0 16 L 100 16 L 100 0 Z";
+            fill: @linear-gradient(90deg, #3fbf5f 0%, #e6c84a 50%, #e05a3a 75%, #d8322c 100%);
+            stroke-width: 0px;
+        }
     }
     ta := TouchArea {
         mouse-cursor: pointer;
         pointer-event(e) => {
             if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
-                root.changed(clamp((self.mouse-x - knob.width / 2) / (root.width - knob.width), 0, 1));
+                root.changed(root.at(self.mouse-x));
             }
         }
         moved => {
             if self.pressed {
-                root.changed(clamp((self.mouse-x - knob.width / 2) / (root.width - knob.width), 0, 1));
+                root.changed(root.at(self.mouse-x));
             }
         }
+        scroll-event(e) => {
+            let v = root.muted ? 0 : root.value;
+            if e.delta-y > 0 { root.changed(min(2, round(v * 20 + 1) / 20)); }
+            else if e.delta-y < 0 { root.changed(max(0, round(v * 20 - 1) / 20)); }
+            accept
+        }
+    }
+}
+
+// next to the volume wedge: how loud, "100%" (like VLC); click it for 100% again
+export component VolumePercent inherits Rectangle {
+    in property <float> value; // 0–2
+    in property <bool> muted;
+    callback changed(float);
+    property <int> percent: root.muted ? 0 : round(root.value * 100);
+    width: 36px;
+    height: 16px;
+    Text {
+        text: root.percent + "%";
+        color: ta.has-hover ? #fff : #ffffffd9;
+        font-size: 11px;
+        font-weight: 600;
+        horizontal-alignment: left;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.changed(1); }
     }
 }
 

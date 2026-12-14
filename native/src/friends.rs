@@ -63,6 +63,15 @@ impl Identity {
     pub fn code(&self) -> String {
         friend_code(&self.ed_public(), &self.x_public())
     }
+
+    /// The room a friendship has (its link's part after the #): from an X25519 secret only our
+    /// two keys make, so it's the same on both sides and nobody else can work it out. The website
+    /// makes it the same way (friendRoom).
+    pub fn friend_room(&self, their_x: &[u8; 32]) -> String {
+        let shared = self.x.diffie_hellman(&x25519_dalek::PublicKey::from(*their_x));
+        let hash = Sha256::new().chain_update(b"hotaru-friend-room-v1").chain_update(shared.as_bytes()).finalize();
+        format!("friends.{}", B64.encode(&hash[..16]))
+    }
 }
 
 /// The first 80 bits of SHA-256(ed ‖ x), in base32 (A–Z, 2–7), 4 by 4. The server works it out
@@ -121,6 +130,10 @@ pub enum Ask {
     Request(String),
     Accept(String),
     Decline(String),
+    /// ring a friend; stop ringing them (hung up before an answer); answer their ring
+    Call(String),
+    CallEnd(String),
+    CallAnswer(String, bool),
 }
 
 /// What the connection tells the window.
@@ -132,6 +145,10 @@ pub enum Heard {
     Request(Card),
     Accepted(Card),
     Declined(String),
+    /// a friend rings us; stopped ringing; answered ours (yes or no)
+    Call(String),
+    CallEnd(String),
+    CallAnswer(String, bool),
 }
 
 /// The connection: kept up while the app runs (again after a drop, waiting longer each time).
@@ -220,6 +237,11 @@ async fn session(
                         outgoing.retain(|o| o != code);
                         heard(Heard::Declined(code.to_string()))
                     },
+                    Some("call") => if let Some(code) = m["from"].as_str() { heard(Heard::Call(code.to_string())) },
+                    Some("call-end") => if let Some(code) = m["from"].as_str() { heard(Heard::CallEnd(code.to_string())) },
+                    Some("call-answer") => if let Some(code) = m["from"].as_str() {
+                        heard(Heard::CallAnswer(code.to_string(), m["accept"].as_bool().unwrap_or(false)))
+                    },
                     _ => {}
                 }
             }
@@ -233,6 +255,9 @@ async fn session(
                     }
                     Ask::Accept(code) => json!({ "type": "accept", "to": code }),
                     Ask::Decline(code) => json!({ "type": "decline", "to": code }),
+                    Ask::Call(code) => json!({ "type": "call", "to": code }),
+                    Ask::CallEnd(code) => json!({ "type": "call-end", "to": code }),
+                    Ask::CallAnswer(code, yes) => json!({ "type": "call-answer", "to": code, "accept": yes }),
                 };
                 if let Ask::Friends(..) = ask { *last_friends = Some(ask); }
                 if ready { tx.send(send(msg)).await?; }
@@ -276,6 +301,16 @@ mod tests {
         let other = Identity::generate();
         let lie = json!({ "code": me.code(), "name": "Bia", "ed": B64.encode(other.ed_public()), "x": B64.encode(me.x_public()) });
         assert!(card(&lie).is_none(), "keys that aren't the code's: refused");
+    }
+
+    #[test]
+    fn friend_room_both_ways_and_like_the_website() {
+        let (a, b) = (Identity::generate(), Identity::generate());
+        assert_eq!(a.friend_room(&b.x_public()), b.friend_room(&a.x_public()), "the same room on both sides");
+        // Node's X25519 (as WebCrypto) for secrets of all 2s and all 3s: the website's friendRoom
+        let two = Identity { sign: SigningKey::from_bytes(&[0; 32]), x: x25519_dalek::StaticSecret::from([2; 32]) };
+        let three = Identity { sign: SigningKey::from_bytes(&[0; 32]), x: x25519_dalek::StaticSecret::from([3; 32]) };
+        assert_eq!(two.friend_room(&three.x_public()), "friends.NQDJAVaRldDoV19YY9lPYw");
     }
 
     #[test]

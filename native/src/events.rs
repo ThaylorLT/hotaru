@@ -201,7 +201,7 @@ pub enum Command {
     Switch,
     Stop,
     Leave,
-    /// someone's sound: volume 0.0–1.0, muted
+    /// someone's sound: volume 0.0–2.0 (1 is 100%), muted
     Volume { id: String, volume: f64, muted: bool },
     /// the microphone and stream settings changed (a running mic switches at once; the stream
     /// settings apply to the next share or switch)

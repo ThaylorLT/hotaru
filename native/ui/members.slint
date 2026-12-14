@@ -277,6 +277,8 @@ export component FriendRowView inherits Rectangle {
     in property <FriendRow> friend;
     callback yes();
     callback no();
+    callback open(); // a friend: your room together
+    callback call(); // a friend online: ring them
     height: friend.kind == 0 ? 26px : 40px;
     border-radius: Theme.radius;
     background: ta.has-hover ? Theme.panel2 : transparent;
@@ -288,7 +290,10 @@ export component FriendRowView inherits Rectangle {
                 activated => { root.no(); }
             }
         }
-        ta := TouchArea { }
+        ta := TouchArea {
+            mouse-cursor: root.friend.kind == 0 ? pointer : default;
+            clicked => { if root.friend.kind == 0 { root.open(); } }
+        }
     }
     HorizontalLayout {
         padding-left: 8px;
@@ -319,6 +324,15 @@ export component FriendRowView inherits Rectangle {
                 color: Theme.dim;
                 font-size: 11px;
                 overflow: elide;
+            }
+        }
+        if root.friend.kind == 0 && root.friend.online: VerticalLayout {
+            alignment: center;
+            IconBtn {
+                icon: @image-url("icons/phone.svg");
+                size: 15px;
+                hover-tint: Theme.ok;
+                clicked => { root.call(); }
             }
         }
         if root.friend.kind == 1: VerticalLayout {

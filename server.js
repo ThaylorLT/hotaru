@@ -176,6 +176,14 @@ function onFriendMessage(ws, msg) {
     pendingRequests.get(f.code).delete(msg.to);
     const sender = online.get(msg.to);
     if (sender) send(sender, msg.type === 'accept' ? { type: 'accepted', from: card(f) } : { type: 'declined', from: f.code });
+  } else if (['call', 'call-end', 'call-answer'].includes(msg.type) && isCode(msg.to) && f.mutual.has(msg.to)) {
+    // calls, between friends who are both online: ringing, hanging up before an answer, the answer.
+    // The room is theirs already (from their keys), so this only rings.
+    const other = online.get(msg.to);
+    if (!other) return;
+    if (msg.type === 'call') send(other, { type: 'call', from: f.code, name: f.name });
+    else if (msg.type === 'call-end') send(other, { type: 'call-end', from: f.code });
+    else send(other, { type: 'call-answer', from: f.code, accept: msg.accept === true });
   }
 }
 
@@ -203,7 +211,7 @@ wss.on('connection', (ws) => {
     let msg;
     try { msg = JSON.parse(raw); } catch { return; }
 
-    if (['hello', 'auth', 'friends', 'request', 'accept', 'decline'].includes(msg.type) && !room) {
+    if (['hello', 'auth', 'friends', 'request', 'accept', 'decline', 'call', 'call-end', 'call-answer'].includes(msg.type) && !room) {
       onFriendMessage(ws, msg);
     } else if (msg.type === 'join' && !room && !ws.friend) {
       const roomId = String(msg.room || '');

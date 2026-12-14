@@ -295,7 +295,7 @@ struct Peer {
     payload_types: Mutex<HashMap<u32, String>>,
     /// what we show/play of theirs, by kind ("video", "audio")
     branches: Mutex<HashMap<String, crate::incoming::Branch>>,
-    /// their sound: volume 0.0–1.0 and muted, set from the window; and where it applies
+    /// their sound: volume 0.0–2.0 (1 is 100%) and muted, set from the window; and where it applies
     volume: Mutex<(f64, bool)>,
     volume_element: Mutex<Option<gst::Element>>,
     /// our voice going to them (kept after leaving voice, like `media`)

@@ -75,6 +75,15 @@ export component MainWindow inherits Window {
     callback add-friend(string);
     callback friend-yes(int); // accept that row's request
     callback friend-no(int); // decline / take back / remove that row
+    callback friend-open(int); // that friend's room with us
+    callback friend-call(int); // ring that friend
+    // a call: ours ringing, theirs ringing (Accept / Decline), or how it ended, at the top
+    in property <bool> call-shown;
+    in property <string> call-text;
+    in property <bool> call-incoming;
+    in property <bool> call-active; // ringing: Cancel / Decline shown
+    callback call-yes();
+    callback call-no();
     callback copy-friend-code();
     in property <bool> code-copied;
     in-out property <bool> saved-view: false; // the sidebar: false = who's in this room, true = rooms
@@ -456,6 +465,8 @@ export component MainWindow inherits Window {
                                 friend: f;
                                 yes => { root.friend-yes(i); }
                                 no => { root.friend-no(i); }
+                                open => { root.friend-open(i); }
+                                call => { root.friend-call(i); }
                             }
                             if !root.friends-online && root.friend-rows.length > 0: Text {
                                 text: "Not connected: online status will show once it is.";
@@ -783,7 +794,7 @@ export component MainWindow inherits Window {
                             pop-out => { root.pop-out(tile.id); }
                             volume-changed(v) => { root.set-volume(tile.id, v, false); }
                             // unmuting from 0 brings it back to half, like the website
-                            toggle-mute => { root.set-volume(tile.id, tile.volume == 0 ? 0.5 : tile.volume, !(tile.muted || tile.volume == 0)); }
+                            toggle-mute => { root.set-volume(tile.id, tile.volume == 0 ? 1 : tile.volume, !(tile.muted || tile.volume == 0)); }
                         }
                     }
                     // between the screens and the chat: drag it to make the chat taller or shorter
@@ -1044,7 +1055,7 @@ export component MainWindow inherits Window {
                 toggle-focus => { }
                 toggle-fullscreen => { root.exit-fullscreen(); }
                 volume-changed(v) => { root.set-volume(root.big-tile.id, v, false); }
-                toggle-mute => { root.set-volume(root.big-tile.id, root.big-tile.volume == 0 ? 0.5 : root.big-tile.volume, !(root.big-tile.muted || root.big-tile.volume == 0)); }
+                toggle-mute => { root.set-volume(root.big-tile.id, root.big-tile.volume == 0 ? 1 : root.big-tile.volume, !(root.big-tile.muted || root.big-tile.volume == 0)); }
             }
         }
         init => { fs.focus(); }
@@ -1662,6 +1673,45 @@ export component MainWindow inherits Window {
                     clicked => { root.name-chosen(first-name.text); }
                 }
                 Text { text: "You can change it later in the settings."; color: Theme.dim; font-size: 12px; }
+            }
+        }
+    }
+    if root.call-shown: Rectangle {
+        x: (root.width - self.width) / 2;
+        y: 12px;
+        width: call-row.preferred-width;
+        height: call-row.preferred-height;
+        background: Theme.popup;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: Theme.line;
+        drop-shadow-blur: 16px;
+        drop-shadow-color: #0008;
+        call-row := HorizontalLayout {
+            padding: 8px;
+            padding-left: 14px;
+            spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                Image {
+                    source: @image-url("icons/phone.svg");
+                    width: 16px;
+                    height: 16px;
+                    colorize: Theme.ok;
+                }
+            }
+            Text { text: root.call-text; color: Theme.text; font-size: Theme.font; vertical-alignment: center; }
+            if root.call-active && root.call-incoming: Btn {
+                width: 70px;
+                text: "Accept";
+                primary: true;
+                clicked => { root.call-yes(); }
+            }
+            if root.call-active: Btn {
+                width: 70px;
+                text: root.call-incoming ? "Decline" : "Cancel";
+                danger: true;
+                clicked => { root.call-no(); }
             }
         }
     }

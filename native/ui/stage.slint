@@ -2,7 +2,7 @@
 
 import { Theme } from "theme.slint";
 import { Tile, ShareSource } from "types.slint";
-import { Icon, IconBtn, VolumeSlider } from "widgets.slint";
+import { Icon, IconBtn, VolumeSlider, VolumePercent } from "widgets.slint";
 
 export component TileView inherits Rectangle {
     in property <Tile> tile;
@@ -17,6 +17,19 @@ export component TileView inherits Rectangle {
     property <float> ar: tile.aspect > 0 ? tile.aspect : 16 / 9;
     property <length> fw: min(root.width, root.height * ar);
     property <length> fh: fw / ar;
+    // like VLC: "Volume 130%" over the picture for a moment while it changes
+    property <bool> osd-on;
+    function volume-to(v: float) {
+        root.volume-changed(v);
+        root.osd-on = true;
+        osd-timer.running = true;
+        osd-timer.restart();
+    }
+    osd-timer := Timer {
+        interval: 1s;
+        running: false;
+        triggered => { root.osd-on = false; self.running = false; }
+    }
     frame := Rectangle {
         x: (root.width - root.fw) / 2;
         y: (root.height - root.fh) / 2;
@@ -46,6 +59,22 @@ export component TileView inherits Rectangle {
             height: label.preferred-height + 2px;
             background: #000000aa;
             label := Text { text: tile.name; color: #fff; font-size: 12px; }
+        }
+        Rectangle {
+            x: parent.width - self.width - 12px;
+            y: 10px;
+            width: osd.preferred-width + 16px;
+            height: osd.preferred-height + 6px;
+            border-radius: 3px;
+            background: #000000a0;
+            opacity: root.osd-on ? 1 : 0;
+            animate opacity { duration: root.osd-on ? 0 : 300ms; }
+            osd := Text {
+                text: "Volume " + (tile.muted ? 0 : round(tile.volume * 100)) + "%";
+                color: #fff;
+                font-size: 15px;
+                font-weight: 600;
+            }
         }
         // click: just this screen / everyone; double-click: fullscreen. The controls live inside,
         // so hovering them still counts as hovering the picture.
@@ -78,10 +107,18 @@ export component TileView inherits Rectangle {
                     if tile.has-audio: VerticalLayout {
                         alignment: center;
                         VolumeSlider {
-                            width: 90px;
+                            width: 70px;
                             value: tile.volume;
                             muted: tile.muted;
-                            changed(v) => { root.volume-changed(v); }
+                            changed(v) => { root.volume-to(v); }
+                        }
+                    }
+                    if tile.has-audio: VerticalLayout {
+                        alignment: center;
+                        VolumePercent {
+                            value: tile.volume;
+                            muted: tile.muted;
+                            changed(v) => { root.volume-to(v); }
                         }
                     }
                     Rectangle { horizontal-stretch: 1; }

@@ -100,10 +100,12 @@ pub fn audio_output() -> Result<gst::Element> {
     anyhow::bail!("no sound output found")
 }
 
-/// The slider's position (0–1) to a gain: cubic, like Linux volume sliders (pavucontrol), so the
-/// slider's middle sounds like half as loud instead of barely quieter.
+/// The slider's value (0–2, 1 is 100%) to a gain. Up to 100%: cubic, like Linux volume sliders
+/// (pavucontrol), so halfway there sounds like half as loud instead of barely quieter. Above it,
+/// straight up to twice the signal.
 pub fn gain(slider: f64) -> f64 {
-    slider.clamp(0.0, 1.0).powi(3)
+    let s = slider.clamp(0.0, 2.0);
+    if s <= 1.0 { s.powi(3) } else { s }
 }
 
 /// Play someone's sound. Returns the branch and its volume element (see `gain`, and `mute`).

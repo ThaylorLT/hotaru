@@ -31,6 +31,34 @@ pub fn chime_samples() -> Vec<i16> {
         .collect()
 }
 
+/// A friend calling: two short double beeps (the website rings the same way).
+pub fn ring_samples() -> Vec<i16> {
+    let len = (RATE as f64 * 0.7) as usize;
+    (0..len)
+        .map(|i| {
+            let t = i as f64 / RATE as f64;
+            let v: f64 = [0.0, 0.25]
+                .iter()
+                .filter(|at| t >= **at)
+                .map(|at| {
+                    let dt = t - at;
+                    let attack = (dt / 0.02).min(1.0);
+                    let decay = if dt < 0.15 { 1.0 } else { (-(dt - 0.15) / 0.04).exp() };
+                    [660.0, 880.0].iter().map(|f| (2.0 * std::f64::consts::PI * f * dt).sin()).sum::<f64>() * attack * decay * 0.08
+                })
+                .sum();
+            (v.clamp(-1.0, 1.0) * i16::MAX as f64) as i16
+        })
+        .collect()
+}
+
+/// Ring once (off the window's thread).
+pub fn ring() {
+    std::thread::spawn(|| {
+        let _ = play(ring_samples());
+    });
+}
+
 static PLAYING: AtomicBool = AtomicBool::new(false);
 
 /// Play the chime once (off the window's thread; a burst of messages plays it once).
@@ -39,12 +67,12 @@ pub fn chime() {
         return;
     }
     std::thread::spawn(|| {
-        let _ = play();
+        let _ = play(chime_samples());
         PLAYING.store(false, Ordering::SeqCst);
     });
 }
 
-fn play() -> anyhow::Result<()> {
+fn play(samples: Vec<i16>) -> anyhow::Result<()> {
     let caps = gst::Caps::builder("audio/x-raw").field("format", "S16LE").field("rate", RATE).field("channels", 1).field("layout", "interleaved").build();
     let src = gst_app::AppSrc::builder().caps(&caps).format(gst::Format::Time).build();
     let convert = gst::ElementFactory::make("audioconvert").build()?;
@@ -53,7 +81,7 @@ fn play() -> anyhow::Result<()> {
     let pipeline = gst::Pipeline::new();
     pipeline.add_many([src.upcast_ref(), &convert, &resample, &sink])?;
     gst::Element::link_many([src.upcast_ref(), &convert, &resample, &sink])?;
-    let bytes: Vec<u8> = chime_samples().iter().flat_map(|s| s.to_le_bytes()).collect();
+    let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
     let mut buffer = gst::Buffer::from_mut_slice(bytes);
     buffer.get_mut().unwrap().set_pts(gst::ClockTime::ZERO);
     let _ = src.push_buffer(buffer);

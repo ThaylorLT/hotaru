@@ -60,6 +60,31 @@ const rows = (p) => p.$$eval('#friendList .friend-row', (els) => els.map((e) => 
     check('online both ways', !!onA && !!onB, `${onA} / ${onB}`);
     check('saved', (await a.evaluate(() => JSON.parse(localStorage.getItem('hotaru-friends')).length)) === 1);
 
+    // their own room: the same for both, from their keys, and nobody else's
+    const roomA = await a.evaluate(() => friendRoom(friends.list[0]));
+    const roomB = await b.evaluate(() => friendRoom(friends.list[0]));
+    check('a room of their own: the same both ways', roomA === roomB && /^friends\.[A-Za-z0-9_-]{22}$/.test(roomA), `${roomA} / ${roomB}`);
+
+    // a call: Bia declines, then Ana calls again and Bia accepts: both in that room, in voice
+    await a.$eval('#friendList .friend-row .call', (x) => x.click());
+    check('calling shows on the caller', /Calling bia/.test(await a.$eval('#callText', (e) => e.textContent)));
+    await b.waitForFunction(() => !document.getElementById('callBar').hidden && !document.getElementById('callYes').hidden, { timeout: 5000 });
+    check('it rings on the friend', /ana is calling/.test(await b.$eval('#callText', (e) => e.textContent)));
+    await b.$eval('#callNo', (x) => x.click());
+    check('declined: the caller hears', !!(await until(async () => /declined/.test(await a.$eval('#callText', (e) => e.textContent)))));
+    await sleep(2700);
+    await a.$eval('#friendList .friend-row .call', (x) => x.click());
+    await b.waitForFunction(() => !document.getElementById('callYes').hidden && !document.getElementById('callBar').hidden, { timeout: 5000 });
+    await Promise.all([a.waitForNavigation(), b.waitForNavigation(), b.$eval('#callYes', (x) => x.click())]);
+    const inCall = async (p) => p.evaluate(() => ({ frag: joinedFrag, voice: !!(me.voice.on), title: document.getElementById('roomName').textContent }));
+    await a.waitForFunction(() => joined && me.voice.on, { timeout: 15000 });
+    await b.waitForFunction(() => joined && me.voice.on, { timeout: 15000 });
+    const ca = await inCall(a), cb = await inCall(b);
+    check('accepted: both in their room, in voice, named after the other', ca.frag === roomA && cb.frag === roomA && ca.voice && cb.voice && ca.title === 'bia' && cb.title === 'ana', JSON.stringify([ca, cb]));
+    check('their room stays out of the rooms list', await a.evaluate(() => !savedRooms().some((r) => r.frag.startsWith('friends.'))));
+    await a.waitForFunction(() => friends.connected, { timeout: 10000 });
+    await b.waitForFunction(() => friends.connected, { timeout: 10000 });
+
     // bia leaves: offline for ana
     await b.close();
     check('goes offline', !!(await until(async () => (await rows(a)).find((r) => r.startsWith('bia|offline')))), JSON.stringify(await rows(a)));

@@ -79,7 +79,9 @@ fn check(ui: &MainWindow, found: &Arc<Mutex<Option<crate::update::Release>>>, as
             Ok(None) => ui.set_update_check(if asked { "You're up to date." } else { "" }.into()),
             Err(e) => {
                 eprintln!("update check: {e:#}");
-                ui.set_update_check(if asked { "Couldn't check right now. Try again in a bit." } else { "" }.into());
+                // say why (rate limited, no network…), so a screenshot tells what went wrong
+                let text = if asked { format!("Couldn't check: {e:#}") } else { String::new() };
+                ui.set_update_check(text.into());
             }
         });
     });

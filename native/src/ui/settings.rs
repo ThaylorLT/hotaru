@@ -295,7 +295,7 @@ pub(super) struct Settings {
     pub(super) last_link: String,
     /// the sidebar's Saved rooms: the newest first
     pub(super) saved_rooms: Vec<SavedRoom>,
-    /// someone's sound, by their name: (volume 0–1, muted)
+    /// someone's sound, by their name: (volume 0–2, 1 is 100%; muted)
     pub(super) volumes: HashMap<String, (f64, bool)>,
     /// how loud someone's voice plays, by their name: dB (see voice_gain)
     pub(super) voice_volumes: HashMap<String, i32>,
@@ -387,7 +387,7 @@ impl Settings {
                 .as_object()
                 .map(|m| {
                     m.iter()
-                        .filter_map(|(name, v)| Some((name.clone(), (v["volume"].as_f64()?.clamp(0.0, 1.0), v["muted"].as_bool().unwrap_or(false)))))
+                        .filter_map(|(name, v)| Some((name.clone(), (v["volume"].as_f64()?.clamp(0.0, 2.0), v["muted"].as_bool().unwrap_or(false)))))
                         .collect()
                 })
                 .unwrap_or_default(),

@@ -94,12 +94,38 @@ const tiles = (p) => p.$$eval('.tile', (els) => els.map((t) => {
       const tile = document.querySelector('.tile:not([data-peer="me"])');
       const v = tile.querySelector('video');
       const mute = tile.querySelector('.controls button');
-      const before = v.muted; mute.click(); await new Promise((r) => setTimeout(r, 50));
-      const after = v.muted; mute.click();
-      return { ar: tile.style.getPropertyValue('--ar'), slider: !!tile.querySelector('.controls input[type=range]'),
+      const before = tile.sound.muted; mute.click(); await new Promise((r) => setTimeout(r, 50));
+      const after = tile.sound.muted; mute.click();
+      return { ar: tile.style.getPropertyValue('--ar'), slider: !!tile.querySelector('.controls .vol'),
                nativeControls: v.controls, toggled: before !== after, fsBtn: !!tile.querySelector('.controls button:last-child') };
     });
     check('player: custom controls (mute, volume, fullscreen), no native bar', ui.slider && ui.fsBtn && !ui.nativeControls, JSON.stringify(ui));
+    // their sound 0–200%, 100% in the middle, the percentage next to it (click: 100% again)
+    const boost = await b.evaluate(async () => {
+      document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); // lets Web Audio run
+      await audioCtx.resume();
+      const tile = document.querySelector('.tile:not([data-peer="me"])');
+      const pct = tile.querySelector('.controls .percent'), vol = tile.querySelector('.controls .vol');
+      // a click on the wedge where x (0–2) is
+      const set = (x) => {
+        const r = vol.getBoundingClientRect();
+        vol.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId: 1, clientX: r.left + (r.width * x) / 2, clientY: r.top + r.height - 2 }));
+      };
+      const start = pct.textContent;
+      set(1.3);
+      const boosted = { text: pct.textContent, gain: tile.sound.gain.gain.value, elMuted: tile.querySelector('video').muted, osd: tile.querySelector('.osd.on')?.textContent };
+      set(1.04);
+      const sticky = pct.textContent;
+      set(0.5);
+      const half = { text: pct.textContent, gain: tile.sound.gain.gain.value };
+      pct.click();
+      const back = { text: pct.textContent, bar: vol.getAttribute('aria-valuenow'), gain: tile.sound.gain.gain.value };
+      return { start, boosted, sticky, half, back };
+    });
+    check('player: volume like VLC, 0–200% (130% plays 1.3x and shows on the picture, sticks at 100%, 50% is cubic, click the % for 100%)',
+      boost.start === '100%' && boost.boosted.text === '130%' && Math.abs(boost.boosted.gain - 1.3) < 1e-6 && boost.boosted.elMuted && boost.boosted.osd === 'Volume 130%'
+        && boost.sticky === '100%' && boost.half.text === '50%' && Math.abs(boost.half.gain - 0.125) < 1e-6
+        && boost.back.text === '100%' && boost.back.bar === '100' && boost.back.gain === 1, JSON.stringify(boost));
     check('player: mute button toggles audio', ui.toggled);
     check('player: frame uses the real aspect ratio', Math.abs(Number(ui.ar) - 640 / 360) < 0.01, ui.ar);
     // the person menu: hide Lucas's screen (no tile, no sound, paused), then show it again

@@ -1,6 +1,7 @@
 //! The sidebar's friends: the list (online first), requests to answer, ours waiting, the + (a
 //! friend code), "Add friend" on someone in the room, and the connection that keeps it all up to
-//! date (crate::friends).
+//! date (crate::friends). Each friendship has its own room (clicking a friend), and calls: ringing
+//! a friend who's online, and a yes puts both of you in that room, in voice.
 
 use super::*;
 use crate::friends::{Ask, Card, Heard, normalize_code};
@@ -15,7 +16,23 @@ pub(super) struct FriendsView {
     incoming: Vec<Card>,
     /// friend codes people in the room told us: their name → code
     pub(super) peer_codes: HashMap<String, String>,
+    /// a call ringing (ours or theirs), and when it gives up
+    call: Option<Call>,
+    call_timer: slint::Timer,
+    ring_timer: slint::Timer,
+    /// the room a call opened: into voice once we're in it
+    pub(super) voice_on_join: Option<String>,
 }
+
+struct Call {
+    code: String,
+    name: String,
+    /// we rang them (else they ring us)
+    out: bool,
+}
+
+/// How long a call rings before it gives up.
+const RING: Duration = Duration::from_secs(30);
 
 impl View {
     /// The connection to the friends server, for as long as the app runs.
@@ -87,6 +104,24 @@ impl View {
             Heard::Declined(code) => {
                 self.settings.asked.retain(|c| *c != code);
                 self.settings.save();
+            }
+            Heard::Call(code) => self.rung(code),
+            Heard::CallEnd(code) => {
+                if self.friends.call.as_ref().is_some_and(|c| !c.out && c.code == code) {
+                    let name = self.friends.call.as_ref().map(|c| c.name.clone()).unwrap_or_default();
+                    self.end_call(Some(format!("Missed call from {name}")));
+                }
+            }
+            Heard::CallAnswer(code, yes) => {
+                if self.friends.call.as_ref().is_some_and(|c| c.out && c.code == code) {
+                    let name = self.friends.call.as_ref().map(|c| c.name.clone()).unwrap_or_default();
+                    if yes {
+                        self.end_call(None);
+                        self.open_friend_room(&code, true);
+                    } else {
+                        self.end_call(Some(format!("{name} declined")));
+                    }
+                }
             }
         }
         self.show_friends();
@@ -203,6 +238,138 @@ impl View {
             2
         } else {
             1
+        }
+    }
+
+    /// The room this friendship has (its whole link), on the friends' server.
+    fn friend_room_link(&self, card: &Card) -> String {
+        let base = std::env::var("HOTARU_SERVER").unwrap_or_else(|_| DEFAULT_SERVER.to_string());
+        format!("{}/#{}", base.trim_end_matches('/'), self.settings.identity.friend_room(&card.x))
+    }
+
+    /// A friend's room: whose it is (its title), or None for any other room.
+    pub(super) fn friend_room_name(&self, link: &str) -> Option<String> {
+        let fragment = link.split_once('#')?.1;
+        self.settings.friends.iter().find(|f| self.settings.identity.friend_room(&f.x) == fragment).map(|f| display(f))
+    }
+
+    /// Into the room we have with that friend (in voice, for a call).
+    pub(super) fn open_friend_room(&mut self, code: &str, voice: bool) {
+        let Some(card) = self.settings.friends.iter().find(|f| f.code == code).cloned() else { return };
+        let link = self.friend_room_link(&card);
+        if self.commands.is_some() && room_key(&link) == room_key(&self.link) {
+            if voice {
+                self.command(Command::JoinVoice);
+            }
+            return;
+        }
+        self.friends.voice_on_join = voice.then(|| link.clone());
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_saved_view(false);
+        }
+        self.go_to(link);
+    }
+
+    /// A friend row clicked: our room with them.
+    pub(super) fn friend_open(&mut self, index: i32) {
+        let rows = self.friend_rows();
+        if let Some(row) = usize::try_from(index).ok().and_then(|i| rows.get(i)).filter(|r| r.kind == 0) {
+            let code = row.code.to_string();
+            self.open_friend_room(&code, false);
+        }
+    }
+
+    /// The phone on a friend row: ring them.
+    pub(super) fn friend_call(&mut self, index: i32) {
+        let rows = self.friend_rows();
+        let Some(row) = usize::try_from(index).ok().and_then(|i| rows.get(i)).filter(|r| r.kind == 0) else { return };
+        let Some(card) = self.settings.friends.iter().find(|f| f.code == row.code.as_str()).cloned() else { return };
+        self.end_call(None);
+        self.ask(Ask::Call(card.code.clone()));
+        let name = display(&card);
+        self.show_call(&format!("Calling {name}…"), false);
+        self.friends.call = Some(Call { code: card.code, name, out: true });
+        self.friends.call_timer.start(slint::TimerMode::SingleShot, RING, || {
+            with_view(|v| {
+                if let Some(call) = v.friends.call.as_ref().filter(|c| c.out) {
+                    let (code, name) = (call.code.clone(), call.name.clone());
+                    v.ask(Ask::CallEnd(code));
+                    v.end_call(Some(format!("{name} didn't answer")));
+                }
+            });
+        });
+    }
+
+    /// A friend rings us.
+    fn rung(&mut self, code: String) {
+        let Some(card) = self.settings.friends.iter().find(|f| f.code == code).cloned() else { return };
+        // we were ringing them too: that's a yes
+        if self.friends.call.as_ref().is_some_and(|c| c.out && c.code == code) {
+            self.ask(Ask::CallAnswer(code.clone(), true));
+            self.end_call(None);
+            self.open_friend_room(&code, true);
+            return;
+        }
+        self.end_call(None);
+        let name = display(&card);
+        self.show_call(&format!("{name} is calling"), true);
+        self.friends.call = Some(Call { code, name, out: false });
+        crate::attention::ring();
+        self.friends.ring_timer.start(slint::TimerMode::Repeated, Duration::from_secs(2), crate::attention::ring);
+        self.friends.call_timer.start(slint::TimerMode::SingleShot, RING, || {
+            with_view(|v| {
+                if let Some(name) = v.friends.call.as_ref().filter(|c| !c.out).map(|c| c.name.clone()) {
+                    v.end_call(Some(format!("Missed call from {name}")));
+                }
+            });
+        });
+    }
+
+    /// Accept on the call bar.
+    pub(super) fn call_yes(&mut self) {
+        let Some(code) = self.friends.call.as_ref().filter(|c| !c.out).map(|c| c.code.clone()) else { return };
+        self.ask(Ask::CallAnswer(code.clone(), true));
+        self.end_call(None);
+        self.open_friend_room(&code, true);
+    }
+
+    /// Decline (theirs) or Cancel (ours) on the call bar.
+    pub(super) fn call_no(&mut self) {
+        let Some(call) = self.friends.call.as_ref() else { return };
+        let ask = if call.out { Ask::CallEnd(call.code.clone()) } else { Ask::CallAnswer(call.code.clone(), false) };
+        self.ask(ask);
+        self.end_call(None);
+    }
+
+    fn show_call(&self, text: &str, incoming: bool) {
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_call_text(text.into());
+            ui.set_call_incoming(incoming);
+            ui.set_call_active(true);
+            ui.set_call_shown(true);
+        }
+    }
+
+    /// The ringing stops: the bar goes, or says how it ended for a moment.
+    fn end_call(&mut self, how: Option<String>) {
+        self.friends.call = None;
+        self.friends.call_timer.stop();
+        self.friends.ring_timer.stop();
+        let Some(ui) = self.ui.upgrade() else { return };
+        ui.set_call_active(false);
+        match how {
+            None => ui.set_call_shown(false),
+            Some(text) => {
+                ui.set_call_text(text.into());
+                self.friends.call_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(2500), || {
+                    with_view(|v| {
+                        if v.friends.call.is_none()
+                            && let Some(ui) = v.ui.upgrade() {
+                                ui.set_call_shown(false);
+                            }
+                    });
+                });
+            }
         }
     }
 

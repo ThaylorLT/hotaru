@@ -134,6 +134,22 @@ pub fn run_window() -> Result<()> {
         let view = view.clone();
         move |i| view.borrow_mut().friend_no(i)
     });
+    ui.on_friend_open({
+        let view = view.clone();
+        move |i| view.borrow_mut().friend_open(i)
+    });
+    ui.on_friend_call({
+        let view = view.clone();
+        move |i| view.borrow_mut().friend_call(i)
+    });
+    ui.on_call_yes({
+        let view = view.clone();
+        move || view.borrow_mut().call_yes()
+    });
+    ui.on_call_no({
+        let view = view.clone();
+        move || view.borrow_mut().call_no()
+    });
     ui.on_copy_friend_code({
         let (view, ui_weak) = (view.clone(), ui.as_weak());
         move || {
@@ -446,9 +462,13 @@ fn join_room(ui: &MainWindow, view: &Rc<RefCell<View>>, handle: &tokio::runtime:
         let mut v = view.borrow_mut();
         v.settings.name = name.clone();
         v.settings.last_link = link.clone();
-        v.settings.remember_room(&link, &room.label, now_ms());
+        // a friend's room: their name on it, and not among the rooms (the friend is the way in)
+        let friend = v.friend_room_name(&link);
+        if friend.is_none() {
+            v.settings.remember_room(&link, &room.label, now_ms());
+        }
         v.settings.save();
-        v.enter_room(&name, &room.label, &link);
+        v.enter_room(&name, friend.as_deref().unwrap_or(&room.label), &link);
     }
     let (commands, rx) = mpsc::unbounded_channel();
     // our picture goes to everyone we connect to
@@ -883,6 +903,11 @@ impl View {
                 ui.set_joining(false);
                 ui.set_notice("".into());
                 self.system("You joined. Video, audio and messages are end-to-end encrypted.");
+                // the room a call opened: into voice
+                if self.friends.voice_on_join.as_deref().is_some_and(|l| room_key(l) == room_key(&self.link)) {
+                    self.friends.voice_on_join = None;
+                    self.command(Command::JoinVoice);
+                }
             }
             Event::Peer { id, name, change } => {
                 match change {
@@ -1242,7 +1267,7 @@ impl View {
     }
 
     fn set_volume(&mut self, id: &str, volume: f32, muted: bool) {
-        let volume = volume.clamp(0.0, 1.0);
+        let volume = volume.clamp(0.0, 2.0);
         let mut name = String::new();
         self.update_tile(id, |t| {
             t.volume = volume;

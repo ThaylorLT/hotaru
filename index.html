@@ -125,6 +125,17 @@
   .friend-row .who small { color: var(--dim); font-size: 11px; }
   .friend-row .yes .ic { color: var(--ok); }
   .friend-row .no:hover .ic { color: var(--danger); }
+  .friend-row .who { cursor: pointer; }
+  .friend-row .call .ic { width: 15px; height: 15px; }
+  .friend-row .call:hover .ic { color: var(--ok); }
+  #callBar { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 50; display: flex; align-items: center; gap: 10px;
+    padding: 8px 10px 8px 14px; border-radius: 6px; background: var(--panel); border: 1px solid var(--line); box-shadow: 0 6px 24px #0008; }
+  #callBar[hidden] { display: none; }
+  #callBar .ic { width: 16px; height: 16px; color: var(--ok); }
+  #callBar.ringing .ic { animation: ring 1s ease-in-out infinite; }
+  @keyframes ring { 0%, 100% { transform: rotate(0); } 10%, 30% { transform: rotate(-14deg); } 20%, 40% { transform: rotate(14deg); } 50% { transform: rotate(0); } }
+  #callBar button.accept { background: var(--ok); border-color: var(--ok); color: #fff; }
+  #callBar button.decline { background: var(--danger); border-color: var(--danger); color: #fff; }
   #myCode { flex: 1; font-size: 13px; align-self: center; letter-spacing: .5px; }
   #vpFriend { width: 100%; margin-bottom: 4px; }
   #sideTitle .icon-btn { display: none; }
@@ -217,7 +228,15 @@
   .controls button { display: inline-flex; background: none; border: none; padding: 2px; color: #fff; opacity: .85; }
   .controls button:hover { background: none; opacity: 1; }
   .controls .ic { width: 17px; height: 17px; }
-  .controls input[type="range"] { width: 90px; accent-color: #fff; }
+  .controls input[type="range"] { width: 90px; padding: 0; margin: 0; accent-color: #fff; }
+  .controls .vol { position: relative; width: 70px; height: 16px; cursor: pointer; touch-action: none;
+    clip-path: polygon(0 100%, 100% 0, 100% 100%); background: #ffffff33; }
+  .controls .vol .fill { height: 100%; background: linear-gradient(90deg, #3fbf5f 0, #e6c84a 35px, #e05a3a 52px, #d8322c 70px); }
+  .controls .percent { min-width: 36px; padding: 0 2px; font-size: 11px; font-weight: 600; text-align: left; color: #ffffffd9; opacity: 1; }
+  .controls .percent:hover { color: #fff; }
+  .tile .osd { position: absolute; top: 10px; right: 12px; padding: 3px 8px; border-radius: 3px; background: #000000a0; color: #fff;
+    font-size: 15px; font-weight: 600; opacity: 0; transition: opacity .3s; pointer-events: none; }
+  .tile .osd.on { opacity: 1; transition: none; }
   .controls .grow { flex: 1; }
   .tile:fullscreen { background: #000; }
 
@@ -413,6 +432,7 @@
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
   <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3.1-3.1a4 4 0 0 0-5.7-5.7L11.6 6.7"/><path d="M14 10a4 4 0 0 0-5.7 0l-3.1 3.1a4 4 0 0 0 5.7 5.7l1.5-1.5"/></symbol>
+  <symbol id="i-phone" viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.8 19.8 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.8 19.8 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.9.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92z"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
   <symbol id="i-popout" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><rect x="12" y="11" width="7" height="6" rx="1" fill="currentColor"/></symbol>
   <symbol id="i-minimize" viewBox="0 0 24 24"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></symbol>
@@ -484,6 +504,7 @@
     <span id="stShare"></span>
   </footer>
 </div>
+<div id="callBar" hidden><svg class="ic"><use href="#i-phone"/></svg><span id="callText"></span><button id="callYes" class="accept">Accept</button><button id="callNo" class="decline">Decline</button></div>
 
 <script>
 // ---- quality settings ----
@@ -941,33 +962,90 @@ function showTile(key, stream, label, isLocal, peerId = 'me') {
     return b;
   };
   if (!isLocal) {
-    const vol = Object.assign(document.createElement('input'), { type: 'range', min: 0, max: 1, step: 0.05, title: 'Volume' });
-    const muteBtn = button('speaker', 'Mute', () => { v.muted = !v.muted; if (!v.muted && v.volume === 0) v.volume = 0.5; });
-    const sync = () => {
-      const silent = v.muted || v.volume === 0;
-      muteBtn.replaceChildren(icon(silent ? 'speaker-off' : 'speaker'));
-      muteBtn.title = silent ? 'Unmute' : 'Mute';
-      vol.value = silent ? 0 : v.volume;
+    // 0–200%, 100% in the middle. Over 100% needs Web Audio (an element tops out at 100%): while
+    // it runs, their sound goes through a gain node and the element stays muted; until the browser
+    // allows it (a click on the page), the element plays it, up to 100%.
+    // their sound like VLC's: a wedge growing taller to the right, green to yellow to red, filled
+    // up to the volume; 0–200%, 100% in the middle (it sticks there a little). Click or drag on it,
+    // or scroll on it (5% a notch). How loud next to it (click: 100% again), and over the picture
+    // for a moment while it changes.
+    const vol = Object.assign(document.createElement('div'), { className: 'vol', role: 'slider', title: 'Volume' });
+    const fill = Object.assign(document.createElement('div'), { className: 'fill' });
+    vol.append(fill);
+    const sound = { level: 1, muted: false, gain: null, src: null };
+    tile.sound = sound;
+    const percent = Object.assign(document.createElement('button'), { type: 'button', className: 'percent', title: 'Back to 100%' });
+    const osd = Object.assign(document.createElement('div'), { className: 'osd' });
+    tile.osd = osd;
+    let osdTimer;
+    const setLevel = (x) => {
+      sound.level = Math.round(Math.max(0, Math.min(2, x)) * 100) / 100;
+      sound.muted = false;
+      apply();
+      osd.textContent = `Volume ${Math.round(sound.level * 100)}%`;
+      osd.classList.add('on');
+      clearTimeout(osdTimer);
+      osdTimer = setTimeout(() => osd.classList.remove('on'), 1000);
     };
-    vol.oninput = () => { v.volume = Number(vol.value); v.muted = v.volume === 0; };
-    // Muted also switches their sound off at the track: silent in every browser, even where the
-    // element's mute doesn't reach a track (Firefox: tracks that joined after playback started).
-    const applyMute = () => {
-      const on = !(v.muted || v.volume === 0);
+    percent.onclick = () => setLevel(1);
+    const at = (e) => {
+      const r = vol.getBoundingClientRect();
+      const x = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * 2;
+      return Math.abs(x - 1) < 0.06 ? 1 : x;
+    };
+    vol.onpointerdown = (e) => { if (e.button !== 0) return; vol.setPointerCapture?.(e.pointerId); setLevel(at(e)); };
+    vol.onpointermove = (e) => { if (vol.hasPointerCapture?.(e.pointerId)) setLevel(at(e)); };
+    vol.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const v = sound.muted ? 0 : sound.level;
+      setLevel(Math.round(v * 20 + (e.deltaY < 0 ? 1 : -1)) / 20);
+    }, { passive: false });
+    const muteBtn = button('speaker', 'Mute', () => {
+      sound.muted = !sound.muted;
+      if (!sound.muted && sound.level === 0) sound.level = 1;
+      apply();
+    });
+    // the source holds the tracks it was made with: again when their sound arrives later
+    const route = () => {
+      if (!stream.getAudioTracks().length) return;
+      sound.src?.disconnect();
+      sound.gain ||= audioCtx.createGain();
+      sound.gain.connect(audioCtx.destination);
+      sound.src = audioCtx.createMediaStreamSource(stream);
+      sound.src.connect(sound.gain);
+    };
+    const apply = () => {
+      const on = !sound.muted && sound.level > 0;
+      const boosted = audioCtx.state === 'running' && sound.gain;
+      // up to 100%: cubic, like Linux volume sliders (and the app), so halfway sounds half as
+      // loud; above it, straight up to twice the signal
+      const g = sound.level <= 1 ? sound.level ** 3 : sound.level;
+      if (sound.gain) sound.gain.gain.value = boosted && on ? g : 0;
+      v.muted = boosted || !on;
+      v.volume = Math.min(1, g);
+      // Muted also switches their sound off at the track: silent in every browser, even where the
+      // element's mute doesn't reach a track (Firefox: tracks that joined after playback started).
       for (const t of stream.getAudioTracks()) t.enabled = on;
+      muteBtn.replaceChildren(icon(on ? 'speaker' : 'speaker-off'));
+      muteBtn.title = on ? 'Mute' : 'Unmute';
+      fill.style.width = `${(on ? sound.level : 0) * 50}%`;
+      vol.setAttribute('aria-valuenow', on ? Math.round(sound.level * 100) : 0);
+      percent.textContent = `${on ? Math.round(sound.level * 100) : 0}%`;
     };
-    v.onvolumechange = () => { sync(); applyMute(); };
+    sound.apply = apply;
+    // a little stickiness at 100%
     // Their sound often arrives a moment after the picture. Firefox only applies the element's
     // volume and mute to the tracks it had when it started playing: hand it the stream again.
-    stream.addEventListener('addtrack', () => { v.srcObject = stream; applyMute(); });
-    bar.append(muteBtn, vol);
-    v.play().catch(() => { v.muted = true; v.play(); }); // autoplay blocked → start muted, unmute from the bar
-    sync();
+    stream.addEventListener('addtrack', () => { v.srcObject = stream; route(); apply(); });
+    route();
+    bar.append(muteBtn, vol, percent);
+    v.play().catch(() => { sound.muted = true; apply(); v.play(); }); // autoplay blocked → start muted, unmute from the bar
+    apply();
     // hidden from the person menu: no picture (paused: not decoded), no sound
     tile.setHidden = (hide) => {
       tile.classList.toggle('hidden-by-me', hide);
       if (hide) { v.pause(); for (const t of stream.getAudioTracks()) t.enabled = false; }
-      else { v.play().catch(() => {}); applyMute(); }
+      else { v.play().catch(() => {}); apply(); }
     };
     if (hiddenScreens.has([...peers.values()].find((p) => p.key === peerId)?.name ?? label)) tile.setHidden(true);
   } else {
@@ -987,6 +1065,7 @@ function showTile(key, stream, label, isLocal, peerId = 'me') {
   bar.append(button('maximize', 'Fullscreen', () => toggleFullscreen(tile)));
 
   frame.append(v, name, bar);
+  if (tile.osd) frame.append(tile.osd);
   tile.append(frame);
   tile.ondblclick = (e) => { if (!e.target.closest('.controls')) toggleFullscreen(tile); };
   let idle;
@@ -1184,7 +1263,8 @@ async function friendIdentity() {
     localStorage.setItem('hotaru-identity', JSON.stringify(saved));
   }
   const sign = await crypto.subtle.importKey('jwk', saved.ed, { name: 'Ed25519' }, false, ['sign']);
-  return { sign, ed: saved.ed.x, x: saved.x.x, code: await friendCode(unb64u(saved.ed.x), unb64u(saved.x.x)) };
+  const xKey = await crypto.subtle.importKey('jwk', saved.x, { name: 'X25519' }, false, ['deriveBits']);
+  return { sign, xKey, ed: saved.ed.x, x: saved.x.x, code: await friendCode(unb64u(saved.ed.x), unb64u(saved.x.x)) };
 }
 const friendSend = (m) => { if (friends.ws?.readyState === 1 && friends.connected) friends.ws.send(JSON.stringify(m)); };
 function tellFriends() {
@@ -1239,6 +1319,8 @@ function connectFriends() {
     } else if (m.type === 'declined') {
       friends.asked = friends.asked.filter((c) => c !== m.from);
       saveFriends();
+    } else if (m.type === 'call' || m.type === 'call-end' || m.type === 'call-answer') {
+      onCall(m);
     }
     renderFriends();
   };
@@ -1311,8 +1393,10 @@ function renderFriends() {
   const on = (f) => friends.online.has(f.code);
   const sorted = [...friends.list].sort((a, b) => (on(b) - on(a)) || (a.name || '').localeCompare(b.name || ''));
   for (const f of sorted) {
-    const el = row(f.name || f.code, on(f) ? 'online' : 'offline', on(f) ? 'online' : '', []);
-    el.title = `${f.code} · right-click to remove`;
+    const el = row(f.name || f.code, on(f) ? 'online' : 'offline', on(f) ? 'online' : '',
+      on(f) ? [btn('call', 'phone', `Call ${f.name || f.code}`, () => startCall(f))] : []);
+    el.title = `${f.code} · click: your room together · right-click to remove`;
+    el.querySelector('.who').onclick = () => openFriendRoom(f);
     el.oncontextmenu = (e) => {
       e.preventDefault();
       if (!confirm(`Remove ${f.name || f.code} from your friends?`)) return;
@@ -1368,11 +1452,130 @@ $('vpFriend').onclick = () => {
   if (code) { addFriend(code); showVolume(); }
 };
 
+// ---------- a room for each friendship, and calls ----------
+// Two friends share a room nobody else can work out: its link comes from an X25519 secret only
+// their two keys make (the app: native/src/friends.rs, friend_room).
+const friendRooms = new Map(); // code → its room's fragment
+async function friendRoom(f) {
+  if (friendRooms.has(f.code)) return friendRooms.get(f.code);
+  const theirs = await crypto.subtle.importKey('raw', unb64u(f.x), { name: 'X25519' }, true, []);
+  const shared = new Uint8Array(await crypto.subtle.deriveBits({ name: 'X25519', public: theirs }, friends.me.xKey, 256));
+  const tag = new TextEncoder().encode('hotaru-friend-room-v1');
+  const both = new Uint8Array(tag.length + 32);
+  both.set(tag); both.set(shared, tag.length);
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', both));
+  const frag = `friends.${b64u(hash.subarray(0, 16))}`;
+  friendRooms.set(f.code, frag);
+  return frag;
+}
+// the room's title: their name (we come back to it from a reload too)
+function friendRoomName(frag) {
+  try { return JSON.parse(sessionStorage.getItem('hotaru-friend-room') || 'null')?.[frag] || ''; } catch { return ''; }
+}
+async function openFriendRoom(f, voice = false) {
+  const frag = await friendRoom(f);
+  sessionStorage.setItem('hotaru-friend-room', JSON.stringify({ [frag]: f.name || f.code }));
+  if (voice) sessionStorage.setItem('hotaru-call-voice', frag);
+  if (joinedFrag === frag) { if (voice) { sessionStorage.removeItem('hotaru-call-voice'); joinVoice(); } return; }
+  goTo(frag);
+}
+// in the room a call opened: into voice
+function callVoiceOnJoin() {
+  if (sessionStorage.getItem('hotaru-call-voice') !== joinedFrag) return;
+  sessionStorage.removeItem('hotaru-call-voice');
+  joinVoice();
+}
+
+// Calling rings a friend who's online (through the friends server); a yes puts both in your room,
+// in voice. Rings for 30 s.
+let call = null; // { code, name, out: we called, timer, ring }
+function endCall(text) {
+  if (!call) return;
+  clearTimeout(call.timer);
+  clearInterval(call.ring);
+  call = null;
+  const bar = $('callBar');
+  bar.classList.remove('ringing');
+  if (!text) { bar.hidden = true; return; }
+  $('callText').textContent = text;
+  $('callYes').hidden = $('callNo').hidden = true;
+  setTimeout(() => { if (!call) bar.hidden = true; }, 2500);
+}
+function showCall(text, incoming) {
+  $('callText').textContent = text;
+  $('callYes').hidden = !incoming;
+  $('callNo').hidden = false;
+  $('callNo').textContent = incoming ? 'Decline' : 'Cancel';
+  $('callBar').classList.toggle('ringing', incoming);
+  $('callBar').hidden = false;
+}
+function startCall(f) {
+  if (call) endCall();
+  friendSend({ type: 'call', to: f.code });
+  call = { code: f.code, name: f.name || f.code, out: true };
+  call.timer = setTimeout(() => { friendSend({ type: 'call-end', to: f.code }); endCall(`${call.name} didn't answer`); }, 30000);
+  showCall(`Calling ${call.name}…`, false);
+}
+function ringTone() {
+  if (audioCtx.state !== 'running') return;
+  const t = audioCtx.currentTime + 0.02;
+  for (const at of [0, 0.25]) {
+    for (const freq of [660, 880]) {
+      const osc = audioCtx.createOscillator(), gain = audioCtx.createGain();
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0, t + at);
+      gain.gain.linearRampToValueAtTime(0.08, t + at + 0.02);
+      gain.gain.setTargetAtTime(0, t + at + 0.15, 0.04);
+      osc.connect(gain).connect(audioCtx.destination);
+      osc.start(t + at);
+      osc.stop(t + at + 0.4);
+    }
+  }
+}
+function onCall(m) {
+  const f = friends.list.find((x) => x.code === m.from);
+  if (!f) return;
+  const name = f.name || f.code;
+  if (m.type === 'call') {
+    if (call?.out && call.code === f.code) { // we both called: that's a yes
+      friendSend({ type: 'call-answer', to: f.code, accept: true });
+      endCall();
+      openFriendRoom(f, true);
+      return;
+    }
+    if (call) endCall();
+    call = { code: f.code, name, out: false };
+    call.timer = setTimeout(() => endCall(`Missed call from ${name}`), 30000);
+    ringTone();
+    call.ring = setInterval(ringTone, 2000);
+    showCall(`${name} is calling`, true);
+  } else if (m.type === 'call-end' && call && !call.out && call.code === f.code) {
+    endCall(`Missed call from ${name}`);
+  } else if (m.type === 'call-answer' && call?.out && call.code === f.code) {
+    if (m.accept) { endCall(); openFriendRoom(f, true); }
+    else endCall(`${name} declined`);
+  }
+}
+$('callYes').onclick = () => {
+  const f = call && friends.list.find((x) => x.code === call.code);
+  if (!f) return endCall();
+  friendSend({ type: 'call-answer', to: f.code, accept: true });
+  endCall();
+  openFriendRoom(f, true);
+};
+$('callNo').onclick = () => {
+  if (!call) return;
+  friendSend(call.out ? { type: 'call-end', to: call.code } : { type: 'call-answer', to: call.code, accept: false });
+  endCall();
+};
+
 let joinedFrag = '';
 async function enterRoom(frag) {
   joinedFrag = frag;
-  rememberRoom(frag);
-  roomLabel = parseFragment(frag).label || 'room';
+  // a friend's room: their name on it, and not among the rooms (the friend is the way in)
+  const friendName = friendRoomName(frag);
+  if (!friendName) rememberRoom(frag);
+  roomLabel = friendName || parseFragment(frag).label || 'room';
   $('roomName').textContent = roomLabel;
   $('app').classList.add('in-room');
   $('noRoom').hidden = true;
@@ -1467,6 +1670,7 @@ async function onServerMessage(msg) {
       // (a WebSocket message and an HTTP request: free hosts count both as activity)
       setInterval(() => { if (ws.readyState === 1) ws.send('{"type":"ping"}'); fetch('/ice').catch(() => {}); }, 4 * 60 * 1000);
       addSystem('You joined. Video, audio and messages are end-to-end encrypted.');
+      callVoiceOnJoin();
     } else if (reconnecting) {
       reconnecting = false;
       addSystem('Reconnected to the server.');
@@ -1857,7 +2061,10 @@ const voiceIds = new Set();     // every id our microphone streams had
 const voiceSeen = new Map();    // cid → were they in voice (to say "joined voice" / "left voice")
 // one Web Audio context for metering and playing voices; browsers start it paused until a click
 const audioCtx = new AudioContext();
-audioCtx.onstatechange = () => { for (const p of peers.values()) applyVoiceVolume(p); };
+audioCtx.onstatechange = () => {
+  for (const p of peers.values()) applyVoiceVolume(p);
+  for (const t of document.querySelectorAll('.tile')) t.sound?.apply();
+};
 document.addEventListener('pointerdown', () => { if (audioCtx.state !== 'running') audioCtx.resume().catch(() => {}); }, true);
 
 function outgoing(desc) {

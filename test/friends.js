@@ -99,6 +99,20 @@ function connect(id, name, { auth = true } = {}) {
     l.send({ type: 'decline', to: eva.code });
     check('a declined request tells its sender', !!evaReq && !!(await eva.wait((m) => m.type === 'declined' && m.from === l.code)));
 
+    // calls: friends ring each other; a stranger can't ring
+    l.send({ type: 'call', to: bia.code });
+    const ring = await bia.wait((m) => m.type === 'call');
+    check('a call rings the friend, with who', ring?.from === l.code && ring.name === 'Lucas', JSON.stringify(ring));
+    bia.send({ type: 'call-answer', to: l.code, accept: true });
+    check('the answer gets back to the caller', (await l.wait((m) => m.type === 'call-answer'))?.accept === true);
+    l.send({ type: 'call', to: bia.code });
+    await bia.wait((m) => m.type === 'call' && bia.got.filter((x) => x.type === 'call').length === 2);
+    l.send({ type: 'call-end', to: bia.code });
+    check('hanging up before an answer stops the ringing', !!(await bia.wait((m) => m.type === 'call-end' && m.from === l.code)));
+    eva.send({ type: 'call', to: l.code });
+    await sleep(300);
+    check('a stranger can\'t ring you', !l.got.some((m) => m.type === 'call'));
+
     bia.ws.close();
     check('going offline tells the friend', !!(await l.wait((m) => m.type === 'presence' && m.code === bia.code && m.online === false)));
     const bia2 = await connect(biaId, 'Bia');
