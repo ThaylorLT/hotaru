@@ -129,7 +129,8 @@ jobs:
           KEYSTORE_B64: ${{ secrets.HOTARU_KEYSTORE_B64 }}
         run: |
           if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/hotaru.jks"
+            # pasted secrets can carry a line break or spaces: not part of them
+            printf '%s' "$KEYSTORE_B64" | tr -d ' \r\n' | base64 -d > "$RUNNER_TEMP/hotaru.jks"
             echo "HOTARU_KEYSTORE=$RUNNER_TEMP/hotaru.jks" >> "$GITHUB_ENV"
           else
             echo "::warning::no HOTARU_KEYSTORE_B64 secret: the APK is signed with a throwaway key"
@@ -137,10 +138,11 @@ jobs:
 
       - name: Build the APK
         env:
-          HOTARU_KEYSTORE_PASSWORD: ${{ secrets.HOTARU_KEYSTORE_PASSWORD }}
-          HOTARU_KEY_PASSWORD: ${{ secrets.HOTARU_KEYSTORE_PASSWORD }}
+          PASSWORD: ${{ secrets.HOTARU_KEYSTORE_PASSWORD }}
           HOTARU_KEY_ALIAS: hotaru
         run: |
+          export HOTARU_KEYSTORE_PASSWORD="$(printf '%s' "$PASSWORD" | tr -d ' \r\n')"
+          export HOTARU_KEY_PASSWORD="$HOTARU_KEYSTORE_PASSWORD"
           version="${GITHUB_REF_NAME#v}"
           case "$version" in [0-9]*) ;; *) version="0.0.0" ;; esac
           # through bash: gradlew's "executable" flag doesn't survive a zip unpacked on Windows
