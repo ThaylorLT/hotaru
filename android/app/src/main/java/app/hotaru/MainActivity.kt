@@ -81,6 +81,7 @@ class MainActivity : ComponentActivity() {
         }
         openLink(intent)
         App.avatar = prefs.avatar
+        if (savedInstanceState == null) Updater.check()
         val settings = SettingsActions(
             pickPicture = { pickPicture.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
             removePicture = {

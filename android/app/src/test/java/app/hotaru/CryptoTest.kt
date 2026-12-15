@@ -42,3 +42,15 @@ class CryptoTest {
         assertEquals(r.frag, parseLink(r.link)!!.frag)
     }
 }
+
+class UpdaterTest {
+    @Test
+    fun versions() {
+        org.junit.Assert.assertTrue(Updater.newer("0.17.1", "0.17.0"))
+        org.junit.Assert.assertTrue(Updater.newer("0.18.0", "0.17.9"))
+        org.junit.Assert.assertTrue(Updater.newer("1.0.0", "0.99.99"))
+        org.junit.Assert.assertTrue(Updater.newer("0.17.0", "0.0.0-dev"))
+        org.junit.Assert.assertFalse(Updater.newer("0.17.0", "0.17.0"))
+        org.junit.Assert.assertFalse(Updater.newer("0.16.9", "0.17.0"))
+    }
+}

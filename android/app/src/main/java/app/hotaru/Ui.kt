@@ -75,6 +75,9 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/** Buttons as on the desktop: small corners, not pills. */
+val Square = RoundedCornerShape(4.dp)
+
 // The look of the desktop app's dark theme.
 object C {
     val bg = Color(0xFF1B1B1B)
@@ -141,6 +144,7 @@ fun HomeScreen(prefs: Prefs, onJoin: (RoomLink, String?) -> Unit) {
                 IconButton(onClick = { App.settings = true }) { Ic(R.drawable.ic_settings) }
             }
         }
+        UpdateBar()
         Spacer(Modifier.height(16.dp))
         if (asking) {
             Text("What should people call you?", color = C.text, fontWeight = FontWeight.SemiBold)
@@ -153,7 +157,7 @@ fun HomeScreen(prefs: Prefs, onJoin: (RoomLink, String?) -> Unit) {
             }
             Field(name, { name = it.take(32) }, "Your name", Modifier.fillMaxWidth(), onDone = done)
             Spacer(Modifier.height(8.dp))
-            Button(onClick = done, enabled = name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Continue") }
+            Button(shape = Square, onClick = done, enabled = name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Continue") }
             return@Column
         }
         Text("NEW ROOM, OR A LINK A FRIEND SENT", color = C.dim, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
@@ -170,7 +174,7 @@ fun HomeScreen(prefs: Prefs, onJoin: (RoomLink, String?) -> Unit) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Field(text, { text = it; error = "" }, "Room name or link", Modifier.weight(1f), onDone = go)
             Spacer(Modifier.width(8.dp))
-            Button(onClick = go, enabled = text.isNotBlank()) { Text("Go") }
+            Button(shape = Square, onClick = go, enabled = text.isNotBlank()) { Text("Go") }
         }
         if (error.isNotEmpty()) Text(error, color = C.danger, fontSize = 12.sp)
         Spacer(Modifier.height(20.dp))
@@ -236,6 +240,7 @@ fun RoomScreen(room: Room, actions: RoomActions) {
             IconButton(onClick = { actions.copyLink(); copied = true }) { Ic(if (copied) R.drawable.ic_check else R.drawable.ic_link, if (copied) C.ok else C.text) }
             IconButton(onClick = { App.settings = true }) { Ic(R.drawable.ic_settings) }
         }
+        UpdateBar()
         // screens
         Box(Modifier.fillMaxWidth().weight(1.2f).background(C.stage)) {
             if (s.tiles.isEmpty()) {
@@ -269,9 +274,9 @@ fun RoomScreen(room: Room, actions: RoomActions) {
             ControlButton(if (v.deaf) R.drawable.ic_headphones_off else R.drawable.ic_headphones, on = v.deaf) { room.setDeaf(!v.deaf) }
             ControlButton(R.drawable.ic_screen, on = s.sharing, onColor = C.accent) { if (s.sharing) actions.stopShare() else actions.share() }
             if (v.on) {
-                OutlinedButton(onClick = actions.leaveVoice, modifier = Modifier.weight(1f), colors = ButtonDefaults.outlinedButtonColors(contentColor = C.danger)) { Text("Leave voice") }
+                OutlinedButton(shape = Square, onClick = actions.leaveVoice, modifier = Modifier.weight(1f).height(44.dp), colors = ButtonDefaults.outlinedButtonColors(contentColor = C.danger)) { Text("Leave voice") }
             } else {
-                Button(onClick = actions.joinVoice, enabled = s.joined, modifier = Modifier.weight(1f)) { Text("Join voice") }
+                Button(shape = Square, onClick = actions.joinVoice, enabled = s.joined, modifier = Modifier.weight(1f).height(44.dp)) { Text("Join voice") }
             }
         }
     }
@@ -462,6 +467,7 @@ class SettingsActions(val pickPicture: () -> Unit, val removePicture: () -> Unit
 
 @Composable
 fun SettingsScreen(prefs: Prefs, actions: SettingsActions, onClose: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     var name by remember { mutableStateOf(prefs.name) }
     var saved by remember { mutableStateOf(false) }
     LaunchedEffect(saved) { if (saved) { delay(1500); saved = false } }
@@ -477,9 +483,9 @@ fun SettingsScreen(prefs: Prefs, actions: SettingsActions, onClose: () -> Unit) 
             Avatar(prefs.name, avatarBitmap(App.avatar), 64)
             Spacer(Modifier.width(12.dp))
             Column {
-                Button(onClick = actions.pickPicture) { Text(if (App.avatar.isEmpty()) "Choose a picture" else "Change picture") }
+                Button(shape = Square, onClick = actions.pickPicture) { Text(if (App.avatar.isEmpty()) "Choose a picture" else "Change picture") }
                 if (App.avatar.isNotEmpty()) {
-                    OutlinedButton(onClick = actions.removePicture, colors = ButtonDefaults.outlinedButtonColors(contentColor = C.danger)) { Text("Remove") }
+                    OutlinedButton(shape = Square, onClick = actions.removePicture, colors = ButtonDefaults.outlinedButtonColors(contentColor = C.danger)) { Text("Remove") }
                 }
             }
         }
@@ -495,12 +501,45 @@ fun SettingsScreen(prefs: Prefs, actions: SettingsActions, onClose: () -> Unit) 
         Row(verticalAlignment = Alignment.CenterVertically) {
             Field(name, { name = it.take(32) }, "Your name", Modifier.weight(1f), onDone = save)
             Spacer(Modifier.width(8.dp))
-            Button(onClick = save, enabled = name.isNotBlank() && name.trim() != prefs.name) { Text(if (saved) "Saved" else "Save") }
+            Button(shape = Square, onClick = save, enabled = name.isNotBlank() && name.trim() != prefs.name) { Text(if (saved) "Saved" else "Save") }
         }
         if (App.room != null) Text("Saving joins the room again, under the new name.", color = C.dim, fontSize = 12.sp)
         Spacer(Modifier.height(20.dp))
         Text("VERSION", color = C.dim, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(4.dp))
-        Text("hotaru ${BuildConfig.VERSION_NAME}", color = C.text)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("hotaru ${BuildConfig.VERSION_NAME}", color = C.text)
+                if (Updater.status.isNotEmpty()) Text(Updater.status, color = C.dim, fontSize = 12.sp)
+            }
+            if (Updater.available != null) {
+                Button(shape = Square, onClick = { Updater.install(context) }, enabled = Updater.progress == null) { Text("Update") }
+            } else {
+                OutlinedButton(shape = Square, onClick = { Updater.check(asked = true) }, enabled = !Updater.checking) { Text("Check for updates") }
+            }
+        }
+        Updater.progress?.let { p ->
+            Spacer(Modifier.height(8.dp))
+            androidx.compose.material3.LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth(), color = C.accent, trackColor = C.line)
+        }
+    }
+}
+
+/** "hotaru 0.17.1 is out" with Update, or the download's progress: on the start screen and in rooms. */
+@Composable
+fun UpdateBar() {
+    val release = Updater.available ?: return
+    val context = androidx.compose.ui.platform.LocalContext.current
+    Column(Modifier.fillMaxWidth().background(C.panel2).padding(horizontal = 12.dp, vertical = 6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("hotaru ${release.version} is out", color = C.text, fontSize = 14.sp, modifier = Modifier.weight(1f))
+            Button(shape = Square, onClick = { Updater.install(context) }, enabled = Updater.progress == null) {
+                Text(Updater.progress?.let { "${(it * 100).toInt()}%" } ?: "Update")
+            }
+        }
+        Updater.progress?.let { p ->
+            androidx.compose.material3.LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth(), color = C.accent, trackColor = C.line)
+        }
+        if (Updater.status.startsWith("Allow") || Updater.status.startsWith("Couldn't")) Text(Updater.status, color = C.dim, fontSize = 12.sp)
     }
 }
