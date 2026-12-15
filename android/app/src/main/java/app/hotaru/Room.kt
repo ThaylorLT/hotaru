@@ -2,6 +2,8 @@ package app.hotaru
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.projection.MediaProjection
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
@@ -74,8 +76,23 @@ data class RoomState(
     /** a screen's sound, by tile key: 0–2 (1 is 100%) */
     val volumes: Map<String, Float> = emptyMap(),
     val muted: Set<String> = emptySet(),
+    /** profile pictures, by name (ours too) */
+    val avatars: Map<String, Bitmap> = emptyMap(),
     val version: Int = 0,
 )
+
+private const val MAX_AVATAR = 40000
+
+/** A picture as people send it ("data:image/jpeg;base64,…"), or null. */
+fun avatarBitmap(data: String): Bitmap? {
+    if (!data.startsWith("data:image/jpeg;base64,") || data.length > MAX_AVATAR) return null
+    return try {
+        val bytes = android.util.Base64.decode(data.substringAfter(','), android.util.Base64.DEFAULT)
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+    } catch (e: Exception) {
+        null
+    }
+}
 
 private const val TAG = "hotaru"
 private const val VOICE = "hotaru-voice-"
@@ -86,6 +103,8 @@ class Room(
     private val ctx: Context,
     val link: RoomLink,
     private val myName: String,
+    /** our profile picture ("data:image/jpeg;base64,…"), or "" */
+    private var myAvatar: String = "",
     private val friendCode: String? = null,
     /** the room's title (a friend's room: their name) */
     label: String = link.label.ifEmpty { "room" },
@@ -144,6 +163,7 @@ class Room(
     private val volumes = HashMap<String, Float>()
     private val mutedScreens = HashSet<String>()
     private val chat = ArrayList<ChatLine>()
+    private val avatars = HashMap<String, Bitmap>()
     private val seen = HashSet<String>()
     private var me = VoiceState()
     private val voiceSeen = HashMap<String, Boolean>()
@@ -636,6 +656,7 @@ class Room(
     private fun syncHistory(peer: Peer) {
         for (m in chat) if (!m.system) dcSend(peer, chatJson(m))
         dcSend(peer, voiceJson())
+        if (myAvatar.isNotEmpty()) dcSend(peer, JSONObject().put("type", "avatar").put("data", myAvatar))
         friendCode?.let { dcSend(peer, JSONObject().put("type", "id").put("code", it)) }
     }
 
@@ -645,6 +666,12 @@ class Room(
         when (m.optString("type")) {
             "chat" -> addChat(m)
             "sync" -> syncHistory(peer)
+            "avatar" -> {
+                val bmp = avatarBitmap(m.optString("data"))
+                if (peer.name == "…") return
+                if (bmp != null) avatars[peer.name] = bmp else avatars.remove(peer.name)
+                publish()
+            }
             "voice" -> {
                 val st = VoiceState(m.optBoolean("on"), m.optBoolean("muted"), m.optBoolean("deaf"))
                 val k = peer.cid ?: peer.key
@@ -676,6 +703,13 @@ class Room(
         chat.sortBy { it.ts }
         while (chat.size > 500) chat.removeAt(0)
         saveHistory()
+        publish()
+    }
+
+    /** Our new picture ("" for none): everyone in the room sees it now. */
+    fun setAvatar(data: String) = scope.launch {
+        myAvatar = data
+        for (p in peers.values) dcSend(p, JSONObject().put("type", "avatar").put("data", data))
         publish()
     }
 
@@ -892,6 +926,7 @@ class Room(
             sharing = screenTrack != null,
             volumes = HashMap(volumes),
             muted = HashSet(mutedScreens),
+            avatars = HashMap(avatars).also { a -> avatarBitmap(myAvatar)?.let { a[myName] = it } ?: a.remove(myName) },
             version = s.version + 1,
         )
     }

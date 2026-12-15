@@ -12,6 +12,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -22,6 +23,23 @@ import kotlin.math.roundToInt
 /** What lives as long as the app does (a room goes on while the screen turns, or the app is hidden). */
 object App {
     var room by mutableStateOf<Room?>(null)
+    var settings by mutableStateOf(false)
+    var avatar by mutableStateOf("")
+}
+
+/** A picture from the gallery: its middle square, 96 px, as a JPEG small enough to send (as the website does). */
+fun squareJpeg(ctx: Context, uri: android.net.Uri): String? = try {
+    val src = ctx.contentResolver.openInputStream(uri).use { android.graphics.BitmapFactory.decodeStream(it) } ?: throw Exception("not a picture")
+    val side = minOf(src.width, src.height)
+    val square = android.graphics.Bitmap.createBitmap(src, (src.width - side) / 2, (src.height - side) / 2, side, side)
+    val small = android.graphics.Bitmap.createScaledBitmap(square, 96, 96, true)
+    listOf(82, 65, 50).firstNotNullOfOrNull { q ->
+        val out = java.io.ByteArrayOutputStream()
+        small.compress(android.graphics.Bitmap.CompressFormat.JPEG, q, out)
+        "data:image/jpeg;base64," + android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)
+    }?.takeIf { it.length <= 40000 }
+} catch (e: Exception) {
+    null
 }
 
 class MainActivity : ComponentActivity() {
@@ -33,6 +51,13 @@ class MainActivity : ComponentActivity() {
         afterMic = null
     }
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    private val pickPicture = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri == null) return@registerForActivityResult
+        val data = squareJpeg(this, uri) ?: return@registerForActivityResult
+        prefs.avatar = data
+        App.avatar = data
+        App.room?.setAvatar(data)
+    }
     private val askScreen = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val data = result.data
         val room = App.room
@@ -55,10 +80,27 @@ class MainActivity : ComponentActivity() {
             askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         openLink(intent)
+        App.avatar = prefs.avatar
+        val settings = SettingsActions(
+            pickPicture = { pickPicture.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+            removePicture = {
+                prefs.avatar = ""
+                App.avatar = ""
+                App.room?.setAvatar("")
+            },
+            rename = { name ->
+                prefs.name = name
+                // the new name goes out as we join: back into the room we're in
+                App.room?.let { r -> join(r.link, r.state.value.label) }
+            },
+        )
         setContent {
             HotaruTheme {
                 val room = App.room
-                if (room == null) {
+                if (App.settings) {
+                    BackHandler { App.settings = false }
+                    SettingsScreen(prefs, settings, onClose = { App.settings = false })
+                } else if (room == null) {
                     HomeScreen(prefs, onJoin = { link, label -> join(link, label) })
                 } else {
                     // back keeps the room going (as a call app does); leaving is the room's own button
@@ -106,7 +148,7 @@ class MainActivity : ComponentActivity() {
         App.room?.let { leave() }
         prefs.remember(link)
         Rtc.callAudio(this, true)
-        val room = if (label != null) Room(applicationContext, link, prefs.name, label = label) else Room(applicationContext, link, prefs.name)
+        val room = if (label != null) Room(applicationContext, link, prefs.name, prefs.avatar, label = label) else Room(applicationContext, link, prefs.name, prefs.avatar)
         room.start()
         App.room = room
     }

@@ -46,6 +46,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     // WebRTC's library compressed in the APK: about half the download
     packaging {

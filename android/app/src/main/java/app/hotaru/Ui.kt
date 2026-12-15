@@ -55,6 +55,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.painterResource
@@ -106,14 +107,14 @@ fun Ic(@DrawableRes id: Int, tint: Color = C.text, size: Int = 20) =
     Icon(painterResource(id), contentDescription = null, tint = tint, modifier = Modifier.size(size.dp))
 
 @Composable
-private fun Field(value: String, onChange: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier, onDone: () -> Unit = {}) {
+private fun Field(value: String, onChange: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier, send: Boolean = false, onDone: () -> Unit = {}) {
     OutlinedTextField(
         value = value,
         onValueChange = onChange,
         placeholder = { Text(placeholder, color = C.dim) },
         singleLine = true,
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-        keyboardActions = KeyboardActions(onDone = { onDone() }),
+        keyboardOptions = KeyboardOptions(imeAction = if (send) ImeAction.Send else ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = { onDone() }, onSend = { onDone() }),
         colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = C.accent, unfocusedBorderColor = C.line, cursorColor = C.accent),
         modifier = modifier,
     )
@@ -133,7 +134,12 @@ fun HomeScreen(prefs: Prefs, onJoin: (RoomLink, String?) -> Unit) {
     Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("hotaru", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = C.text, modifier = Modifier.weight(1f))
-            if (!asking) Text(prefs.name, color = C.dim, modifier = Modifier.clickable { asking = true })
+            if (!asking) {
+                Avatar(prefs.name, avatarBitmap(App.avatar), 28)
+                Spacer(Modifier.width(8.dp))
+                Text(prefs.name, color = C.dim)
+                IconButton(onClick = { App.settings = true }) { Ic(R.drawable.ic_settings) }
+            }
         }
         Spacer(Modifier.height(16.dp))
         if (asking) {
@@ -145,7 +151,7 @@ fun HomeScreen(prefs: Prefs, onJoin: (RoomLink, String?) -> Unit) {
                     asking = false
                 }
             }
-            Field(name, { name = it.take(32) }, "Your name", Modifier.fillMaxWidth(), done)
+            Field(name, { name = it.take(32) }, "Your name", Modifier.fillMaxWidth(), onDone = done)
             Spacer(Modifier.height(8.dp))
             Button(onClick = done, enabled = name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Continue") }
             return@Column
@@ -162,7 +168,7 @@ fun HomeScreen(prefs: Prefs, onJoin: (RoomLink, String?) -> Unit) {
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Field(text, { text = it; error = "" }, "Room name or link", Modifier.weight(1f), go)
+            Field(text, { text = it; error = "" }, "Room name or link", Modifier.weight(1f), onDone = go)
             Spacer(Modifier.width(8.dp))
             Button(onClick = go, enabled = text.isNotBlank()) { Text("Go") }
         }
@@ -228,6 +234,7 @@ fun RoomScreen(room: Room, actions: RoomActions) {
                 Text(status, color = C.dim, fontSize = 11.sp)
             }
             IconButton(onClick = { actions.copyLink(); copied = true }) { Ic(if (copied) R.drawable.ic_check else R.drawable.ic_link, if (copied) C.ok else C.text) }
+            IconButton(onClick = { App.settings = true }) { Ic(R.drawable.ic_settings) }
         }
         // screens
         Box(Modifier.fillMaxWidth().weight(1.2f).background(C.stage)) {
@@ -245,14 +252,15 @@ fun RoomScreen(room: Room, actions: RoomActions) {
         }
         // who's here
         LazyRow(Modifier.fillMaxWidth().background(C.panel).padding(horizontal = 6.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(s.members, key = { it.key }) { m -> MemberChip(m) }
+            items(s.members, key = { it.key }) { m -> MemberChip(m, s.avatars[m.name]) }
         }
         // chat
-        ChatView(s.chat, Modifier.weight(1f))
+        ChatView(s.chat, s.avatars, Modifier.weight(1f))
         var msg by remember { mutableStateOf("") }
         val send = { room.sendChat(msg); msg = "" }
         Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Field(msg, { msg = it.take(2000) }, "Message", Modifier.weight(1f), send)
+            Field(msg, { msg = it.take(2000) }, "Message", Modifier.weight(1f), send = true, onDone = send)
+            IconButton(onClick = send, enabled = msg.isNotBlank()) { Ic(R.drawable.ic_send, if (msg.isNotBlank()) C.accent else C.dim) }
         }
         // voice and sharing
         Row(Modifier.fillMaxWidth().background(C.panel).padding(6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -289,13 +297,16 @@ private fun ControlButton(@DrawableRes icon: Int, on: Boolean, onColor: Color = 
 }
 
 @Composable
-private fun MemberChip(m: Member) {
+private fun MemberChip(m: Member, picture: android.graphics.Bitmap?) {
     Row(
-        Modifier.clip(RoundedCornerShape(12.dp)).background(C.panel2).padding(horizontal = 8.dp, vertical = 4.dp),
+        Modifier.clip(RoundedCornerShape(14.dp)).background(C.panel2).padding(start = 3.dp, end = 8.dp, top = 3.dp, bottom = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(7.dp).clip(CircleShape).background(if (m.connected) C.ok else C.dim))
-        Spacer(Modifier.width(5.dp))
+        Box {
+            Avatar(m.name, picture, 22)
+            Box(Modifier.align(Alignment.BottomEnd).size(8.dp).clip(CircleShape).background(C.panel2).padding(1.dp).clip(CircleShape).background(if (m.connected) C.ok else C.dim))
+        }
+        Spacer(Modifier.width(6.dp))
         Text(if (m.me) "${m.name} (you)" else m.name, color = C.text, fontSize = 13.sp)
         if (m.voice.on) {
             Spacer(Modifier.width(4.dp))
@@ -402,7 +413,7 @@ fun VideoView(track: VideoTrack, modifier: Modifier) {
 }
 
 @Composable
-private fun ChatView(lines: List<ChatLine>, modifier: Modifier) {
+private fun ChatView(lines: List<ChatLine>, avatars: Map<String, android.graphics.Bitmap>, modifier: Modifier) {
     val list = rememberLazyListState()
     LaunchedEffect(lines.size) { if (lines.isNotEmpty()) list.scrollToItem(lines.size - 1) }
     val time = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
@@ -415,7 +426,9 @@ private fun ChatView(lines: List<ChatLine>, modifier: Modifier) {
                 } else {
                     Column {
                         if (m.replyName != null) Text("↪ ${m.replyName}: ${m.replyText}", color = C.dim, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Row {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Avatar(m.name, avatars[m.name], 16)
+                            Spacer(Modifier.width(5.dp))
                             Text(m.name, color = C.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             Spacer(Modifier.width(6.dp))
                             Text(m.text, color = C.text, fontSize = 13.sp)
@@ -424,5 +437,70 @@ private fun ChatView(lines: List<ChatLine>, modifier: Modifier) {
                 }
             }
         }
+    }
+}
+
+/** Someone's picture, round; without one, their first letter. */
+@Composable
+fun Avatar(name: String, picture: android.graphics.Bitmap?, size: Int) {
+    Box(Modifier.size(size.dp).clip(CircleShape).background(C.line), contentAlignment = Alignment.Center) {
+        if (picture != null) {
+            androidx.compose.foundation.Image(
+                picture.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxSize(),
+                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+            )
+        } else {
+            Text(name.take(1).uppercase(), color = C.text, fontSize = (size * 0.45f).sp, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+class SettingsActions(val pickPicture: () -> Unit, val removePicture: () -> Unit, val rename: (String) -> Unit)
+
+// ---------------------------------------------------------------------------------------------
+// settings: our name and picture (as the desktop app's Profile)
+
+@Composable
+fun SettingsScreen(prefs: Prefs, actions: SettingsActions, onClose: () -> Unit) {
+    var name by remember { mutableStateOf(prefs.name) }
+    var saved by remember { mutableStateOf(false) }
+    LaunchedEffect(saved) { if (saved) { delay(1500); saved = false } }
+    Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().padding(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Settings", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = C.text, modifier = Modifier.weight(1f))
+            IconButton(onClick = onClose) { Ic(R.drawable.ic_x) }
+        }
+        Spacer(Modifier.height(16.dp))
+        Text("PROFILE PICTURE", color = C.dim, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Avatar(prefs.name, avatarBitmap(App.avatar), 64)
+            Spacer(Modifier.width(12.dp))
+            Column {
+                Button(onClick = actions.pickPicture) { Text(if (App.avatar.isEmpty()) "Choose a picture" else "Change picture") }
+                if (App.avatar.isNotEmpty()) {
+                    OutlinedButton(onClick = actions.removePicture, colors = ButtonDefaults.outlinedButtonColors(contentColor = C.danger)) { Text("Remove") }
+                }
+            }
+        }
+        Spacer(Modifier.height(20.dp))
+        Text("NAME", color = C.dim, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(8.dp))
+        val save = {
+            if (name.isNotBlank() && name.trim() != prefs.name) {
+                actions.rename(name.trim())
+                saved = true
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Field(name, { name = it.take(32) }, "Your name", Modifier.weight(1f), onDone = save)
+            Spacer(Modifier.width(8.dp))
+            Button(onClick = save, enabled = name.isNotBlank() && name.trim() != prefs.name) { Text(if (saved) "Saved" else "Save") }
+        }
+        if (App.room != null) Text("Saving joins the room again, under the new name.", color = C.dim, fontSize = 12.sp)
+        Spacer(Modifier.height(20.dp))
+        Text("VERSION", color = C.dim, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(4.dp))
+        Text("hotaru ${BuildConfig.VERSION_NAME}", color = C.text)
     }
 }
