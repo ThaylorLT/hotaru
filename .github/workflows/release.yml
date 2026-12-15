@@ -143,7 +143,8 @@ jobs:
         run: |
           version="${GITHUB_REF_NAME#v}"
           case "$version" in [0-9]*) ;; *) version="0.0.0" ;; esac
-          ./gradlew assembleRelease -PhotaruVersion="$version" -PhotaruCode="${{ github.run_number }}"
+          # through bash: gradlew's "executable" flag doesn't survive a zip unpacked on Windows
+          bash ./gradlew assembleRelease -PhotaruVersion="$version" -PhotaruCode="${{ github.run_number }}"
           mkdir -p dist
           cp app/build/outputs/apk/release/app-release.apk "dist/hotaru-android-$version.apk"
 
