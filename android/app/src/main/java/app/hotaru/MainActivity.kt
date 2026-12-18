@@ -124,6 +124,12 @@ class MainActivity : ComponentActivity() {
                                 val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                 cm.setPrimaryClip(ClipData.newPlainText("hotaru room", room.link.link))
                             },
+                            useAsMic = { peerKey, code -> useAsMic(room, peerKey, code) },
+                            stopPhoneMic = {
+                                room.stopPhoneMic {
+                                    CallService.update(applicationContext, mic = false, screen = room.state.value.sharing)
+                                }
+                            },
                         ),
                     )
                 }
@@ -165,6 +171,19 @@ class MainActivity : ComponentActivity() {
     private fun joinVoice(room: Room) {
         val go = {
             CallService.update(this, mic = true, screen = room.state.value.sharing) { room.joinVoice() }
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) go()
+        else {
+            afterMic = go
+            askMic.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    private fun useAsMic(room: Room, peerKey: String, code: String) {
+        val go: () -> Unit = {
+            room.requestPhoneMic(peerKey, code) {
+                CallService.update(applicationContext, mic = true, screen = room.state.value.sharing)
+            }
         }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) go()
         else {

@@ -223,6 +223,8 @@ class RoomActions(
     val share: () -> Unit,
     val stopShare: () -> Unit,
     val copyLink: () -> Unit,
+    val useAsMic: (peerKey: String, code: String) -> Unit,
+    val stopPhoneMic: () -> Unit,
 )
 
 @Composable
@@ -230,7 +232,15 @@ fun RoomScreen(room: Room, actions: RoomActions) {
     val s by room.state.collectAsState()
     var full by remember { mutableStateOf<String?>(null) }
     var copied by remember { mutableStateOf(false) }
+    var micTarget by remember { mutableStateOf<Member?>(null) }
+    var micCode by remember { mutableStateOf("") }
     LaunchedEffect(copied) { if (copied) { delay(1500); copied = false } }
+    LaunchedEffect(s.micForKey) {
+        if (s.micForKey != null) {
+            micTarget = null
+            micCode = ""
+        }
+    }
 
     Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
         // title bar
@@ -259,9 +269,18 @@ fun RoomScreen(room: Room, actions: RoomActions) {
                 }
             }
         }
-        // who's here
+        // who's here (tap another member to use this phone as their microphone)
         LazyRow(Modifier.fillMaxWidth().background(C.panel).padding(horizontal = 6.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(s.members, key = { it.key }) { m -> MemberChip(m, s.avatars[m.name]) }
+            items(s.members, key = { it.key }) { m ->
+                MemberChip(
+                    m, s.avatars[m.name],
+                    onClick = if (!m.me && s.micForKey == null) ({
+                        room.clearMicError()
+                        micCode = ""
+                        micTarget = m
+                    }) else null,
+                )
+            }
         }
         // chat
         ChatView(s.chat, s.avatars, Modifier.weight(1f))
@@ -273,16 +292,63 @@ fun RoomScreen(room: Room, actions: RoomActions) {
                 trailing = { IconButton(onClick = send, enabled = msg.isNotBlank()) { Ic(R.drawable.ic_send, if (msg.isNotBlank()) C.accent else C.dim) } },
             )
         }
-        // voice and sharing
-        Row(Modifier.fillMaxWidth().background(C.panel).padding(6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            val v = s.voice
-            ControlButton(if (v.muted || v.deaf) R.drawable.ic_mic_off else R.drawable.ic_mic, on = v.muted || v.deaf) { room.setMuted(!(v.muted || v.deaf)) }
-            ControlButton(if (v.deaf) R.drawable.ic_headphones_off else R.drawable.ic_headphones, on = v.deaf) { room.setDeaf(!v.deaf) }
-            ControlButton(R.drawable.ic_screen, on = s.sharing, onColor = C.accent) { if (s.sharing) actions.stopShare() else actions.share() }
-            if (v.on) {
-                OutlinedButton(shape = Square, onClick = actions.leaveVoice, modifier = Modifier.weight(1f).height(44.dp), colors = ButtonDefaults.outlinedButtonColors(contentColor = C.danger)) { Text("Leave voice") }
-            } else {
-                Button(shape = Square, onClick = actions.joinVoice, enabled = s.joined, modifier = Modifier.weight(1f).height(44.dp)) { Text("Join voice") }
+        // voice and sharing (or active phone-mic bar)
+        if (s.micForKey != null) {
+            Row(
+                Modifier.fillMaxWidth().background(C.panel).padding(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val v = s.voice
+                ControlButton(if (v.muted) R.drawable.ic_mic_off else R.drawable.ic_mic, on = v.muted) { room.setMuted(!v.muted) }
+                Column(Modifier.weight(1f)) {
+                    Text("Microphone for ${s.micForName}", color = C.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(if (v.muted) "Muted" else "Live · speaker muted", color = C.dim, fontSize = 11.sp)
+                }
+                OutlinedButton(
+                    shape = Square,
+                    onClick = actions.stopPhoneMic,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = C.danger),
+                ) { Text("Disconnect") }
+            }
+        } else {
+            Row(Modifier.fillMaxWidth().background(C.panel).padding(6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                val v = s.voice
+                ControlButton(if (v.muted || v.deaf) R.drawable.ic_mic_off else R.drawable.ic_mic, on = v.muted || v.deaf) { room.setMuted(!(v.muted || v.deaf)) }
+                ControlButton(if (v.deaf) R.drawable.ic_headphones_off else R.drawable.ic_headphones, on = v.deaf) { room.setDeaf(!v.deaf) }
+                ControlButton(R.drawable.ic_screen, on = s.sharing, onColor = C.accent) { if (s.sharing) actions.stopShare() else actions.share() }
+                if (v.on) {
+                    OutlinedButton(shape = Square, onClick = actions.leaveVoice, modifier = Modifier.weight(1f).height(44.dp), colors = ButtonDefaults.outlinedButtonColors(contentColor = C.danger)) { Text("Leave voice") }
+                } else {
+                    Button(shape = Square, onClick = actions.joinVoice, enabled = s.joined, modifier = Modifier.weight(1f).height(44.dp)) { Text("Join voice") }
+                }
+            }
+        }
+    }
+
+    // security code pop-up to pair as another member's microphone
+    micTarget?.let { target ->
+        Dialog(onDismissRequest = { micTarget = null; room.clearMicError() }) {
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(C.panel).border(1.dp, C.line, RoundedCornerShape(8.dp)).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("Use phone as ${target.name}'s microphone", color = C.text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                Text("Enter the 6-character security code shown on ${target.name}'s device.", color = C.dim, fontSize = 12.sp)
+                val submit = { actions.useAsMic(target.key, micCode) }
+                Field(
+                    micCode,
+                    { micCode = it.uppercase().filter { c -> c.isLetterOrDigit() }.take(6); room.clearMicError() },
+                    "6-character code",
+                    Modifier.fillMaxWidth(),
+                    onDone = submit,
+                )
+                if (s.micError.isNotEmpty()) Text(s.micError, color = C.danger, fontSize = 12.sp)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    OutlinedButton(shape = Square, onClick = { micTarget = null; room.clearMicError() }) { Text("Cancel") }
+                    Spacer(Modifier.width(8.dp))
+                    Button(shape = Square, onClick = submit, enabled = micCode.length == 6) { Text("Connect") }
+                }
             }
         }
     }
@@ -308,9 +374,10 @@ private fun ControlButton(@DrawableRes icon: Int, on: Boolean, onColor: Color = 
 }
 
 @Composable
-private fun MemberChip(m: Member, picture: android.graphics.Bitmap?) {
+private fun MemberChip(m: Member, picture: android.graphics.Bitmap?, onClick: (() -> Unit)? = null) {
+    val base = Modifier.clip(RoundedCornerShape(14.dp)).background(C.panel2)
     Row(
-        Modifier.clip(RoundedCornerShape(14.dp)).background(C.panel2).padding(start = 3.dp, end = 8.dp, top = 3.dp, bottom = 3.dp),
+        (if (onClick != null) base.clickable(onClick = onClick) else base).padding(start = 3.dp, end = 8.dp, top = 3.dp, bottom = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box {

@@ -124,6 +124,9 @@ pub(super) fn setup_chat_channel(app: &Arc<App>, peer: &Arc<Peer>, dc: WebRTCDat
             if !app.friend_code.is_empty() {
                 dc.send_string(Some(&json!({ "type": "id", "code": app.friend_code }).to_string()));
             }
+            if let Some(mic_cid) = app.phone_mic_cid.lock().unwrap().clone() {
+                dc.send_string(Some(&json!({ "type": "micBound", "micCid": mic_cid }).to_string()));
+            }
         }
     };
     // webrtcbin sometimes loses the first messages that arrive on a channel it's still setting
@@ -228,6 +231,95 @@ pub(super) fn setup_chat_channel(app: &Arc<App>, peer: &Arc<Peer>, dc: WebRTCDat
                         let _ = tokio::task::spawn_blocking(move || super::media::detach_call(&app, &peer)).await;
                     }
                 });
+            }
+            return;
+        }
+        if frame["type"] == "micRequest" {
+            let Some(peer) = weak_voice_peer.upgrade() else { return };
+            let offered = frame["code"].as_str().unwrap_or("").trim().to_uppercase();
+            let matched = {
+                let mut guard = app.phone_mic_code.lock().unwrap();
+                if !offered.is_empty() && guard.as_deref() == Some(offered.as_str()) {
+                    *guard = None;
+                    true
+                } else {
+                    false
+                }
+            };
+            if matched {
+                let mic_cid = peer.cid.lock().unwrap().clone();
+                if mic_cid.is_empty() {
+                    dc.send_string(Some(&json!({ "type": "micReject" }).to_string()));
+                    return;
+                }
+                *app.phone_mic_cid.lock().unwrap() = Some(mic_cid.clone());
+                app.mic_owners.lock().unwrap().insert(mic_cid.clone(), app.cid.clone());
+                broadcast(&app, &json!({ "type": "micBound", "micCid": mic_cid }).to_string());
+                let muted = {
+                    let vs = app.voice_state.lock().unwrap();
+                    vs.muted || vs.deaf
+                };
+                dc.send_string(Some(&json!({ "type": "micControl", "muted": muted }).to_string()));
+                app.ui.event(Event::PhoneMicCode { code: String::new() });
+                app.ui.event(Event::PhoneMicBound { name: peer.name() });
+                app.ui.event(Event::PeerMicHidden { id: peer.key.clone(), hidden: true });
+            } else {
+                dc.send_string(Some(&json!({ "type": "micReject" }).to_string()));
+            }
+            return;
+        }
+        if frame["type"] == "micBound" {
+            let Some(peer) = weak_voice_peer.upgrade() else { return };
+            if let Some(mic_cid) = frame["micCid"].as_str().filter(|s| !s.is_empty()) {
+                let raw_cid = peer.cid.lock().unwrap().clone();
+                let owner_cid = if raw_cid.is_empty() { peer.key.clone() } else { raw_cid };
+                app.mic_owners.lock().unwrap().insert(mic_cid.to_string(), owner_cid);
+                let target_key = app
+                    .peers
+                    .lock()
+                    .unwrap()
+                    .values()
+                    .find(|p| p.cid.lock().unwrap().as_str() == mic_cid)
+                    .map(|p| p.key.clone());
+                if let Some(id) = target_key {
+                    app.ui.event(Event::PeerMicHidden { id, hidden: true });
+                }
+            }
+            return;
+        }
+        if frame["type"] == "micUnbound" {
+            let Some(peer) = weak_voice_peer.upgrade() else { return };
+            let peer_cid = peer.cid.lock().unwrap().clone();
+            let mut unbound_cids = Vec::new();
+            {
+                let mut owners = app.mic_owners.lock().unwrap();
+                owners.retain(|mcid, owner| {
+                    let drop = (!peer_cid.is_empty() && (peer_cid == *mcid || peer_cid == *owner))
+                        || owner == &peer.key;
+                    if drop {
+                        unbound_cids.push(mcid.clone());
+                    }
+                    !drop
+                });
+            }
+            let was_ours = {
+                let mut ours = app.phone_mic_cid.lock().unwrap();
+                if ours.as_deref().is_some_and(|c| !peer_cid.is_empty() && peer_cid == c) {
+                    *ours = None;
+                    true
+                } else {
+                    false
+                }
+            };
+            if was_ours {
+                broadcast(&app, &json!({ "type": "micUnbound" }).to_string());
+                app.ui.event(Event::PhoneMicBound { name: String::new() });
+            }
+            let peers = app.peers.lock().unwrap();
+            for mcid in unbound_cids {
+                if let Some(p) = peers.values().find(|p| *p.cid.lock().unwrap() == mcid) {
+                    app.ui.event(Event::PeerMicHidden { id: p.key.clone(), hidden: false });
+                }
             }
             return;
         }

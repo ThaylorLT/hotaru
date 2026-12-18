@@ -161,6 +161,10 @@ struct App {
     /// our microphone while we're in voice, and our voice state (voice.rs, PROTOCOL.md: Voice)
     voice: Mutex<Option<crate::voice::Voice>>,
     voice_state: Mutex<VoiceState>,
+    /// phone-as-microphone pairing: active 6-char security code, bound phone cid, and other peers' bound mics
+    phone_mic_code: Mutex<Option<String>>,
+    phone_mic_cid: Mutex<Option<String>>,
+    mic_owners: Mutex<HashMap<String, String>>,
     /// our profile picture (PROTOCOL.md: Avatar), a JPEG data URL; "" = none
     avatar: Mutex<String>,
     /// our friend code (friends.rs; PROTOCOL.md: Id), so others can add us; "" = none (terminal)
@@ -458,6 +462,9 @@ pub async fn run(opts: Options, ui: Arc<dyn Frontend>, mut commands: mpsc::Unbou
         files: Default::default(),
         voice: Mutex::new(None),
         voice_state: Mutex::default(),
+        phone_mic_code: Mutex::new(None),
+        phone_mic_cid: Mutex::new(None),
+        mic_owners: Mutex::default(),
         avatar: Mutex::default(),
         friend_code: opts.friend_code.clone(),
         voice_msid: format!("hotaru-voice-{}", uuid::Uuid::new_v4()),
@@ -508,6 +515,30 @@ pub async fn run(opts: Options, ui: Arc<dyn Frontend>, mut commands: mpsc::Unbou
                     }
                 }),
                 Command::Deafen(deaf) => set_voice(&worker, |v| v.deaf = deaf),
+                Command::EnablePhoneMic => {
+                    let code = format!("{:06X}", uuid::Uuid::new_v4().as_u128() as u32 & 0xFF_FFFF);
+                    *worker.phone_mic_code.lock().unwrap() = Some(code.clone());
+                    worker.ui.event(Event::PhoneMicCode { code });
+                }
+                Command::DisablePhoneMic => {
+                    *worker.phone_mic_code.lock().unwrap() = None;
+                    worker.ui.event(Event::PhoneMicCode { code: String::new() });
+                    if let Some(mic_cid) = worker.phone_mic_cid.lock().unwrap().take() {
+                        worker.mic_owners.lock().unwrap().remove(&mic_cid);
+                        broadcast(&worker, &json!({ "type": "micUnbound" }).to_string());
+                        let peer_key = worker
+                            .peers
+                            .lock()
+                            .unwrap()
+                            .values()
+                            .find(|p| *p.cid.lock().unwrap() == mic_cid)
+                            .map(|p| p.key.clone());
+                        if let Some(id) = peer_key {
+                            worker.ui.event(Event::PeerMicHidden { id, hidden: false });
+                        }
+                        worker.ui.event(Event::PhoneMicBound { name: String::new() });
+                    }
+                }
                 Command::Share => start_share(&worker).await,
                 Command::Switch => switch_share(&worker).await,
                 Command::Stop => stop_share(&worker, "stopped sharing"),

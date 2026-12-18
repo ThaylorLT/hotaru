@@ -11,7 +11,7 @@
 //! behind.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -301,6 +301,14 @@ pub fn run_window() -> Result<()> {
                 }
             }
         }
+    });
+    ui.on_enable_phone_mic({
+        let view = view.clone();
+        move || view.borrow().command(Command::EnablePhoneMic)
+    });
+    ui.on_disable_phone_mic({
+        let view = view.clone();
+        move || view.borrow().command(Command::DisablePhoneMic)
     });
     ui.on_copy_link({
         let (view, ui) = (view.clone(), ui.as_weak());
@@ -715,6 +723,7 @@ struct View {
     /// the room is telling everything again (Command::Resync): no notices for what isn't news
     quiet: bool,
     shown_call: Option<String>, // the call's room, as the room rows last showed it
+    mic_hidden: HashSet<String>, // peer keys hidden because they are bound as phone mics
 }
 
 /// A call going on in a room the window doesn't show (the voice panel's "In call").
@@ -779,6 +788,7 @@ impl View {
             call: None,
             quiet: false,
             shown_call: None,
+            mic_hidden: HashSet::new(),
         };
         ui.set_members(ModelRc::from(view.members.clone()));
         ui.set_tiles(ModelRc::from(view.tiles.clone()));
@@ -1182,6 +1192,20 @@ impl View {
                         })
                     });
                 });
+            }
+            Event::PhoneMicCode { code } => {
+                ui.set_phone_mic_code(code.into());
+            }
+            Event::PhoneMicBound { name } => {
+                ui.set_phone_mic_bound(name.into());
+            }
+            Event::PeerMicHidden { id, hidden } => {
+                if hidden {
+                    self.mic_hidden.insert(id);
+                } else {
+                    self.mic_hidden.remove(&id);
+                }
+                self.refresh();
             }
             Event::VoiceState { id, name, state } => {
                 if id == ME {
@@ -1597,7 +1621,7 @@ impl View {
             voice_louder: "".into(),
             friend: 0,
         }];
-        members.extend(self.peers.iter().map(|(id, p)| {
+        members.extend(self.peers.iter().filter(|(id, _)| !self.mic_hidden.contains(id)).map(|(id, p)| {
             let v = p.voice.unwrap_or_default();
             Member {
                 name: p.name.clone().into(),

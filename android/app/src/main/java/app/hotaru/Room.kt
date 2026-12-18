@@ -78,6 +78,10 @@ data class RoomState(
     val muted: Set<String> = emptySet(),
     /** profile pictures, by name (ours too) */
     val avatars: Map<String, Bitmap> = emptyMap(),
+    /** when acting as another peer's microphone */
+    val micForKey: String? = null,
+    val micForName: String = "",
+    val micError: String = "",
     val version: Int = 0,
 )
 
@@ -172,6 +176,13 @@ class Room(
     private var micSource: AudioSource? = null
     private var micTrack: AudioTrack? = null
     private var micStream = ""
+
+    // phone-as-microphone pairing
+    private var micForKey: String? = null
+    private var micForName: String = ""
+    private var micError: String = ""
+    private val micOwners = HashMap<String, String>() // micCid -> target peer.key
+    private var onPhoneMicBound: (() -> Unit)? = null
 
     // our screen, while sharing
     private var capturer: ScreenCapturerAndroid? = null
@@ -522,6 +533,13 @@ class Room(
     private fun closePeer(p: Peer) {
         if (peers[p.key] !== p) return
         peers.remove(p.key)
+        p.cid?.let { micOwners.remove(it) }
+        micOwners.entries.removeAll { it.value == p.key }
+        if (micForKey == p.key) {
+            micForKey = null
+            micForName = ""
+            leaveVoiceNow()
+        }
         (p.streams + p.cameras).forEach { tiles.remove(it) }
         p.voiceIn = null
         try { p.dc?.close() } catch (e: Exception) {}
@@ -610,15 +628,16 @@ class Room(
     }
 
     private fun applyVolumes() {
+        val silent = micForKey != null
         for (t in tiles.values) {
-            val level = if (t.key in mutedScreens) 0f else volumes[t.key] ?: 1f
+            val level = if (silent || t.key in mutedScreens) 0f else volumes[t.key] ?: 1f
             // up to 100%: cubic (halfway sounds half as loud); above it, straight up to twice
             val gain = if (level <= 1f) level * level * level else level
             try { t.audio?.setVolume(gain.toDouble()) } catch (e: Exception) {}
         }
-        // voices: heard while we're in voice and not deafened
+        // voices: heard while we're in voice and not deafened (muted when acting as phone mic)
         for (p in peers.values) {
-            try { p.voiceIn?.setVolume(if (me.on && !me.deaf) 1.0 else 0.0) } catch (e: Exception) {}
+            try { p.voiceIn?.setVolume(if (!silent && me.on && !me.deaf) 1.0 else 0.0) } catch (e: Exception) {}
         }
     }
 
@@ -680,6 +699,45 @@ class Room(
                 voiceSeen[k] = st.on
                 peer.voice = st
                 publish()
+            }
+            "micReject" -> {
+                micError = "Invalid security code."
+                publish()
+            }
+            "micBound" -> {
+                val micCid = m.optString("micCid")
+                if (micCid.isEmpty()) return
+                micOwners[micCid] = peer.key
+                if (micCid == cid) {
+                    micForKey = peer.key
+                    micForName = peer.name
+                    micError = ""
+                    peer.voiceSender?.let { try { peer.pc.removeTrack(it) } catch (e: Exception) {} }
+                    peer.voiceSender = null
+                    joinVoiceNow()
+                    onPhoneMicBound?.invoke()
+                    system("Acting as ${peer.name}'s microphone.")
+                }
+                publish()
+            }
+            "micUnbound" -> {
+                peer.cid?.let { micOwners.remove(it) }
+                micOwners.entries.removeAll { it.value == peer.key }
+                if (micForKey == peer.key) {
+                    micForKey = null
+                    micForName = ""
+                    leaveVoiceNow()
+                    system("${peer.name} disconnected your microphone.")
+                }
+                publish()
+            }
+            "micControl" -> {
+                if (micForKey == peer.key) {
+                    val muted = m.optBoolean("muted", false)
+                    me = me.copy(muted = muted)
+                    micTrack?.setEnabled(!muted)
+                    announceVoice()
+                }
             }
         }
     }
@@ -752,8 +810,10 @@ class Room(
     // ---------------------------------------------------------------------------------------
     // voice
 
-    fun joinVoice() = scope.launch {
-        if (me.on || closed) return@launch
+    fun joinVoice() = scope.launch { joinVoiceNow() }
+
+    private fun joinVoiceNow() {
+        if (me.on || closed) return
         val constraints = MediaConstraints().apply {
             mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
             mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true"))
@@ -765,12 +825,14 @@ class Room(
         me = me.copy(on = true)
         micTrack?.setEnabled(!(me.muted || me.deaf))
         for (p in peers.values) if (!p.deferTracks) addVoice(p)
-        system("You joined voice.")
+        if (micForKey == null) system("You joined voice.")
         announceVoice()
     }
 
-    fun leaveVoice() = scope.launch {
-        if (!me.on) return@launch
+    fun leaveVoice() = scope.launch { leaveVoiceNow() }
+
+    private fun leaveVoiceNow() {
+        if (!me.on) return
         for (p in peers.values) {
             p.voiceSender?.let { try { p.pc.removeTrack(it) } catch (e: Exception) {} }
             p.voiceSender = null
@@ -780,8 +842,45 @@ class Room(
         micTrack = null
         micSource = null
         me = me.copy(on = false)
-        system("You left voice.")
+        if (micForKey == null) system("You left voice.")
         announceVoice()
+    }
+
+    fun requestPhoneMic(peerKey: String, code: String, onBound: () -> Unit = {}) = scope.launch {
+        val clean = code.trim().uppercase()
+        if (clean.length != 6) {
+            micError = "Enter the 6-character security code."
+            publish()
+            return@launch
+        }
+        val target = peers[peerKey] ?: run {
+            micError = "That person left the room."
+            publish()
+            return@launch
+        }
+        micError = ""
+        onPhoneMicBound = onBound
+        dcSend(target, JSONObject().put("type", "micRequest").put("code", clean))
+        publish()
+    }
+
+    fun stopPhoneMic(onStopped: () -> Unit = {}) = scope.launch {
+        val targetKey = micForKey ?: return@launch
+        peers[targetKey]?.let { dcSend(it, JSONObject().put("type", "micUnbound")) }
+        micOwners.remove(cid)
+        micForKey = null
+        micForName = ""
+        leaveVoiceNow()
+        system("Disconnected phone microphone.")
+        onStopped()
+        publish()
+    }
+
+    fun clearMicError() = scope.launch {
+        if (micError.isNotEmpty()) {
+            micError = ""
+            publish()
+        }
     }
 
     fun setMuted(muted: Boolean) = scope.launch {
@@ -798,7 +897,7 @@ class Room(
 
     private fun addVoice(p: Peer) {
         val track = micTrack ?: return
-        if (p.voiceSender != null || p.orphan) return
+        if (p.voiceSender != null || p.orphan || p.key == micForKey) return
         val init = RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY, listOf(micStream))
         p.voiceSender = p.pc.addTransceiver(track, init).sender
     }
@@ -909,6 +1008,7 @@ class Room(
         members.add(Member("me", myName, true, me, screenTrack != null, true))
         for (p in peers.values) {
             if (p.name == "…") continue
+            if (p.cid != null && p.cid in micOwners) continue
             members.add(
                 Member(
                     p.key, p.name, false, p.voice, p.streams.isNotEmpty(),
@@ -927,6 +1027,9 @@ class Room(
             volumes = HashMap(volumes),
             muted = HashSet(mutedScreens),
             avatars = HashMap(avatars).also { a -> avatarBitmap(myAvatar)?.let { a[myName] = it } ?: a.remove(myName) },
+            micForKey = micForKey,
+            micForName = micForName,
+            micError = micError,
             version = s.version + 1,
         )
     }

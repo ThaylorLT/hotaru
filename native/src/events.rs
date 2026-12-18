@@ -163,6 +163,12 @@ pub enum Event {
     Resynced,
     /// A GIF shared in chat, downloaded by itself to play there (not into Downloads).
     Preview { id: String, path: std::path::PathBuf },
+    /// Phone microphone security code generated ("" = disabled)
+    PhoneMicCode { code: String },
+    /// A phone peer bound as our microphone ("" = unbound)
+    PhoneMicBound { name: String },
+    /// Hide/show a peer that is bound as someone's phone microphone
+    PeerMicHidden { id: String, hidden: bool },
 }
 
 /// The window or the terminal.
@@ -201,6 +207,10 @@ pub enum Command {
     LeaveVoice,
     Mute(bool),
     Deafen(bool),
+    /// generate a 6-character security code so a phone in the room can pair as our mic
+    EnablePhoneMic,
+    /// cancel pairing or disconnect the bound phone microphone
+    DisablePhoneMic,
     Share,
     /// share something else, without stopping
     Switch,
@@ -401,6 +411,7 @@ impl Frontend for Terminal {
             }
             Event::Closed { reason } => println!("[room] {reason}"),
             Event::Resynced => println!("[room] told again"),
+            Event::PhoneMicCode { .. } | Event::PhoneMicBound { .. } | Event::PeerMicHidden { .. } => {}
         }
     }
 }

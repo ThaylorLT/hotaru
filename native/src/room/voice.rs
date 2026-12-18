@@ -129,8 +129,9 @@ pub(super) fn leave_voice(app: &Arc<App>) {
 
 /// Change our voice state, apply it (mic, others' voices) and tell everyone.
 pub(super) fn set_voice(app: &Arc<App>, change: impl FnOnce(&mut VoiceState)) {
-    // in voice without a microphone: muted, whatever was asked (others see it)
-    let no_mic = app.voice.lock().unwrap().as_ref().is_some_and(|v| v.mic_missing().is_some());
+    // in voice without a microphone: muted, whatever was asked (unless a phone mic is bound)
+    let phone_mic = app.phone_mic_cid.lock().unwrap().clone();
+    let no_mic = phone_mic.is_none() && app.voice.lock().unwrap().as_ref().is_some_and(|v| v.mic_missing().is_some());
     let state = {
         let mut current = app.voice_state.lock().unwrap();
         let mut next = *current;
@@ -149,6 +150,16 @@ pub(super) fn set_voice(app: &Arc<App>, change: impl FnOnce(&mut VoiceState)) {
     };
     if let Some(voice) = app.voice.lock().unwrap().as_ref() {
         voice.set_muted(state.muted || state.deaf);
+    }
+    if let Some(mic_cid) = phone_mic {
+        let msg = json!({ "type": "micControl", "muted": state.muted || state.deaf }).to_string();
+        for peer in app.all_peers() {
+            if *peer.cid.lock().unwrap() == mic_cid {
+                if let Some(dc) = peer.dc.lock().unwrap().as_ref() {
+                    dc.send_string(Some(&msg));
+                }
+            }
+        }
     }
     for peer in app.all_peers() {
         if let Some(volume) = peer.voice_in.lock().unwrap().as_ref() {
