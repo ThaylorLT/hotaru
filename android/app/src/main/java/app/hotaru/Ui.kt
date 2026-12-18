@@ -110,12 +110,16 @@ fun Ic(@DrawableRes id: Int, tint: Color = C.text, size: Int = 20) =
     Icon(painterResource(id), contentDescription = null, tint = tint, modifier = Modifier.size(size.dp))
 
 @Composable
-private fun Field(value: String, onChange: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier, send: Boolean = false, onDone: () -> Unit = {}) {
+private fun Field(
+    value: String, onChange: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier, send: Boolean = false,
+    trailing: (@Composable () -> Unit)? = null, onDone: () -> Unit = {},
+) {
     OutlinedTextField(
         value = value,
         onValueChange = onChange,
         placeholder = { Text(placeholder, color = C.dim) },
         singleLine = true,
+        trailingIcon = trailing,
         keyboardOptions = KeyboardOptions(imeAction = if (send) ImeAction.Send else ImeAction.Done),
         keyboardActions = KeyboardActions(onDone = { onDone() }, onSend = { onDone() }),
         colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = C.accent, unfocusedBorderColor = C.line, cursorColor = C.accent),
@@ -264,8 +268,10 @@ fun RoomScreen(room: Room, actions: RoomActions) {
         var msg by remember { mutableStateOf("") }
         val send = { room.sendChat(msg); msg = "" }
         Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Field(msg, { msg = it.take(2000) }, "Message", Modifier.weight(1f), send = true, onDone = send)
-            IconButton(onClick = send, enabled = msg.isNotBlank()) { Ic(R.drawable.ic_send, if (msg.isNotBlank()) C.accent else C.dim) }
+            Field(
+                msg, { msg = it.take(2000) }, "Message", Modifier.weight(1f), send = true, onDone = send,
+                trailing = { IconButton(onClick = send, enabled = msg.isNotBlank()) { Ic(R.drawable.ic_send, if (msg.isNotBlank()) C.accent else C.dim) } },
+            )
         }
         // voice and sharing
         Row(Modifier.fillMaxWidth().background(C.panel).padding(6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -455,7 +461,19 @@ fun Avatar(name: String, picture: android.graphics.Bitmap?, size: Int) {
                 contentScale = androidx.compose.ui.layout.ContentScale.Crop,
             )
         } else {
-            Text(name.take(1).uppercase(), color = C.text, fontSize = (size * 0.45f).sp, fontWeight = FontWeight.SemiBold)
+            // exactly in the middle: no font padding, the line as tall as the letter
+            val fs = (size * 0.45f).sp
+            Text(
+                name.take(1).uppercase(), color = C.text, fontWeight = FontWeight.SemiBold,
+                style = androidx.compose.ui.text.TextStyle(
+                    fontSize = fs, lineHeight = fs,
+                    platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
+                    lineHeightStyle = androidx.compose.ui.text.style.LineHeightStyle(
+                        androidx.compose.ui.text.style.LineHeightStyle.Alignment.Center,
+                        androidx.compose.ui.text.style.LineHeightStyle.Trim.Both,
+                    ),
+                ),
+            )
         }
     }
 }
