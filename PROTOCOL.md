@@ -87,6 +87,20 @@ Text frames, JSON: `{"type":"chat","id":"<uuid>","ts":<ms epoch>,"name":"Lucas",
 - H.264 like the screen, up to 1280×720 at 30 fps, about 1.5 Mbps.
 - `{"cameraOff":true}` (signaling): the sender turned it off; the tile goes away right away (the track itself goes inactive with the next negotiation). `{"stopped":true}` stays about the screen only.
 
+## Calls: screens and cameras only for the people in voice
+
+Being in voice is being in the call, and screens and cameras are part of it:
+
+- A screen or a camera is sent only to peers whose last voice state says `on`, and only while we
+  are in voice ourselves: sharing and the camera need voice, and leaving voice ends both.
+- When a peer's state turns `on`, our screen and camera start going to them (as on joining: a
+  sendonly transceiver, renegotiated); when it turns off, those transceivers go `inactive`. The
+  desktop app waits until their own offer (their voice being added) has gone through first.
+- The voice state carries `sharing` and `camera`, so people outside the call still see in the
+  member list that someone shares, and the empty stage can say "X is sharing: join voice to watch."
+- Receivers outside the call keep any screen that still arrives (from versions before this rule)
+  out of sight and silent.
+
 ## Avatar (on the same `chat` channel)
 
 - `{"type":"avatar","data":"data:image/jpeg;base64,…"}`: the sender's profile picture, a square JPEG (96 px, at most 40000 characters). Sent when the channel opens and again when it changes; `"data":""` takes it away. Anything else (another format, too big) counts as none. Shown by name; without one, apps show the name's first letter on a color picked from the name (31·hash of its code points, mod 8 colors: see `name_color` / `nameColor`).
@@ -101,7 +115,7 @@ audio track (sendonly) on each connection, and plays everyone else's.
   Browsers can't choose their stream ids, so the website rewrites its microphone stream's id in the
   SDP it sends (`<id>` → `hotaru-voice-<id>`): only the receiving side's label changes. The native
   app sets that msid on its voice input.
-- **State:** `{"type":"voice","on":true,"muted":false,"deaf":false}` on the `chat` channel, sent
+- **State:** `{"type":"voice","on":true,"muted":false,"deaf":false,"sharing":false,"camera":false}` on the `chat` channel, sent
   whenever it changes and when the channel opens (with the chat history). `on`: in voice. `muted`:
   their mic is off. `deaf`: they hear nobody (deafened people are also muted).
 - **Leaving voice** sets the voice transceivers' direction to inactive (browsers: `removeTrack`) and

@@ -188,7 +188,7 @@ export component IconBtn inherits Rectangle {
     in property <image> icon;
     in property <length> size: 14px;
     in property <color> tint: Theme.dim;
-    in property <color> hover-tint: Theme.text;
+    in property <color> hover-tint: Theme.accent; // icons light up in the accent color under the mouse
     callback clicked();
     width: size + 6px;
     height: size + 6px;

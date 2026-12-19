@@ -8,6 +8,10 @@ pub(super) fn start_camera(app: &Arc<App>, name: &str) {
     if app.camera.lock().unwrap().is_some() {
         return;
     }
+    if app.voice.lock().unwrap().is_none() {
+        app.ui.event(Event::CameraOff { reason: "join voice to turn your camera on: cameras are for the people in the call".into() });
+        return;
+    }
     let ui = app.ui.clone();
     let camera = match Camera::start(name, move |frame| ui.event(Event::Frame { id: format!("{}/camera", crate::events::ME), frame })) {
         Ok(camera) => camera,
@@ -37,6 +41,7 @@ pub(super) fn start_camera(app: &Arc<App>, name: &str) {
     let name = camera.name.clone();
     *app.camera.lock().unwrap() = Some(camera);
     app.ui.event(Event::CameraOn { name });
+    super::voice::set_voice(app, |v| v.camera = true);
     for peer in app.all_peers() {
         attach_camera(app, &peer);
     }
@@ -58,17 +63,20 @@ pub(super) fn stop_camera(app: &Arc<App>, reason: &str) {
             negotiate(app, &peer);
         }
     }
+    super::voice::set_voice(app, |v| v.camera = false);
     app.ui.event(Event::CameraOff { reason: reason.to_string() });
 }
 
 /// Send our camera to this peer, if it's on and it's our turn to offer (as attach_media).
 pub(super) fn attach_camera(app: &Arc<App>, peer: &Arc<Peer>) {
-    if !peer.can_offer.load(Ordering::SeqCst) || peer.orphan.load(Ordering::SeqCst) {
+    if !peer.can_offer.load(Ordering::SeqCst) || peer.orphan.load(Ordering::SeqCst) || !super::media::in_call(peer) {
         return;
     }
     let guard = app.camera.lock().unwrap();
     let Some(camera) = guard.as_ref() else { return };
+    let mut unchanged = false; // already going to them: no new offer (as attach_voice)
     let existing = peer.camera_out.lock().unwrap().as_ref().map(|(appsrc, transceiver)| {
+        unchanged = transceiver.property::<WebRTCRTPTransceiverDirection>("direction") == WebRTCRTPTransceiverDirection::Sendonly;
         transceiver.set_property("direction", WebRTCRTPTransceiverDirection::Sendonly);
         appsrc.clone()
     });
@@ -87,7 +95,9 @@ pub(super) fn attach_camera(app: &Arc<App>, peer: &Arc<Peer>) {
     };
     camera.add_output(&peer.key, &appsrc);
     drop(guard);
-    negotiate(app, peer);
+    if !unchanged {
+        negotiate(app, peer);
+    }
 }
 
 /// Inside this peer's pipeline: appsrc (our camera, H.264) → RTP → webrtcbin, in our camera's

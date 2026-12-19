@@ -133,8 +133,10 @@ function startNative(link, name, extraEnv = {}) {
       let packets = 0, bytes = 0;
       for (const peer of peers.values()) {
         if (peer.name !== 'Nativo') continue;
+        // the screen's sound only (not its voice: it's in the call too)
+        const voice = peer.voiceIn?.stream.getAudioTracks()[0]?.id;
         (await peer.pc.getStats()).forEach((r) => {
-          if (r.type === 'inbound-rtp' && r.kind === 'audio') { packets += r.packetsReceived; bytes += r.bytesReceived; }
+          if (r.type === 'inbound-rtp' && r.kind === 'audio' && r.trackIdentifier !== voice) { packets += r.packetsReceived; bytes += r.bytesReceived; }
         });
       }
       return { packets, bytes };
@@ -168,6 +170,12 @@ function startNative(link, name, extraEnv = {}) {
     check('native: WebRTC connection to the browser', await until(() => native.has(/^\[peer\] connected to Lucas/)), native.lines.join('\n'));
     check('browser: sees Nativo connected (green)', !!(await until(async () => (await members(a)).find((m) => m.startsWith('Nativo') && m.includes('connected')))), JSON.stringify(await members(a)));
     check('browser: system message "Nativo joined"', !!(await until(async () => (await sys(a)).some((t) => t.includes('Nativo joined')))));
+    // everyone into the call as they arrive: screens and cameras are for the people in it
+    await a.bringToFront();
+    await a.$eval('#voiceBtn', (e) => e.click());
+    native.say('/voice');
+    check('native: /voice joins voice', await until(() => native.has(/^\[voice\] you: in voice$/)), native.lines.slice(-8).join('\n'));
+    check('native: sees Lucas in the call', await until(() => native.has(/^\[voice\] Lucas: in voice$/)), native.lines.filter((l) => l.startsWith('[voice]')).join('\n'));
     check('native: receives chat history on join', await until(() => native.has(/^\[chat\] \d\d:\d\d Lucas: before native$/)), native.lines.join('\n'));
 
     // 3. chat both ways
@@ -232,6 +240,8 @@ function startNative(link, name, extraEnv = {}) {
     const b = await open(link, 'Suélen');
     check('native: "Suélen joined"', await until(() => native.has(/^\[peer\] Suélen joined/)), native.lines.join('\n'));
     check('native: connected to Suélen (native answering side)', await until(() => native.has(/^\[peer\] connected to Suélen/)), native.lines.join('\n'));
+    await b.$eval('#voiceBtn', (e) => e.click());
+    await until(() => native.has(/^\[voice\] Suélen: in voice$/));
     const histB = await until(async () => { const m = await msgs(b); return m.length >= 5 && m; });
     check('browser B: history from both peers, no duplicates', JSON.stringify(histB) === JSON.stringify(['Lucas: before native', 'Lucas: oi nativo, tudo bem? ✓', 'Nativo: oi browser, aqui é o Rust', 'Lucas: respondendo', 'Nativo: de volta']), JSON.stringify(await msgs(b)));
     await say(b, 'cheguei');
@@ -295,6 +305,8 @@ function startNative(link, name, extraEnv = {}) {
 
     // 8. someone joins while native shares: native answers her first offer, then sends its screen
     const c = await open(link, 'Kailan');
+    await c.waitForFunction(() => [...peers.values()].some((x) => x.name === 'Nativo' && x.dc?.readyState === 'open'), { timeout: 15000 });
+    await c.$eval('#voiceBtn', (e) => e.click()); // into the call, where the screens are
     check('browser Kailan (joined mid-share): plays Nativo\'s screen', !!(await until(() => playing(c), 20000)), JSON.stringify(await nativeVideo(c)));
 
     // 9. Lucas shares too: screens go both ways on the same connection
@@ -369,14 +381,11 @@ function startNative(link, name, extraEnv = {}) {
         return { playing: !!peer?.voiceIn && !peer.voiceIn.el.paused, state: peer?.voiceState, speaking: !!peer?.speaking, level, bytes,
           tiles: [...document.querySelectorAll('.tile .label')].filter((l) => l.textContent === 'Nativo').length };
       });
-      native.say('/voice');
-      check('native: /voice joins voice', await until(() => native.has(/^\[voice\] you: in voice$/)), native.lines.slice(-8).join('\n'));
+      // (everyone is in the call since they arrived)
       const heard = await until(async () => { const v = await nativeVoice(a); return v.playing && v.level > 0.01 ? v : null; });
       check('browser: plays the app\'s voice, with sound', !!heard, JSON.stringify(await nativeVoice(a)));
       check('browser: the app\'s voice is no extra tile (just its screen)', heard?.tiles === 1, JSON.stringify(heard));
       check('browser: shows the app in voice, speaking', !!(await until(async () => { const v = await nativeVoice(a); return v.state?.on && v.speaking; })));
-      await a.bringToFront();
-      await a.$eval('#voiceBtn', (e) => e.click());
       check('native: hears Lucas\'s voice', await until(() => native.has(/^\[voice\] hearing Lucas$/)), native.lines.slice(-8).join('\n'));
       check('native: sees Lucas in voice', await until(() => native.has(/^\[voice\] Lucas: in voice$/)));
       check('native: Lucas is speaking (measured from his sound)', await until(() => native.has(/^\[voice\] \S+ speaking$/) && native.lines.some((l) => /^\[voice\] \d+-\d+ speaking$/.test(l))), native.lines.filter((l) => l.startsWith('[voice]')).join('\n'));
@@ -436,7 +445,9 @@ function startNative(link, name, extraEnv = {}) {
       native.say('/leavevoice');
       check('browser: stops playing the app\'s voice after it leaves', !!(await until(async () => !(await nativeVoice(a)).playing)), JSON.stringify(await nativeVoice(a)));
       check('browser: "Nativo left voice"', !!(await until(async () => (await sys(a)).some((t) => t.includes('Nativo left voice')), 5000)), JSON.stringify((await sys(a)).slice(-6)) + JSON.stringify(await nativeVoice(a)));
-      check('browser: the app\'s screen still plays after voice', !!(await until(() => playing(a))));
+      // its screen was part of the call: Suélen (still in it) loses it
+      check('native: leaving voice ends its share', await until(() => native.has(/you left voice/)), native.lines.filter((l) => l.startsWith('[media]')).slice(-4).join('\n'));
+      check('browser Suélen: the app\'s screen goes when it leaves the call', !!(await until(() => b.evaluate(() => ![...document.querySelectorAll('.tile .label')].some((l) => l.textContent === 'Nativo')))));
     }
 
     // shortcodes: the app sends :fire:, the browser shows 🔥

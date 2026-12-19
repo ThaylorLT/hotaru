@@ -98,6 +98,12 @@ pub(super) fn join_voice(app: &Arc<App>) {
 }
 
 pub(super) fn leave_voice(app: &Arc<App>) {
+    if app.voice.lock().unwrap().is_none() {
+        return;
+    }
+    // screens and cameras are part of the call: leaving it ends ours
+    super::media::stop_share(app, "you left voice");
+    super::camera::stop_camera(app, "you left voice");
     let Some(voice) = app.voice.lock().unwrap().take() else { return };
     let forced_mute = voice.mic_missing().is_some();
     voice.stop();
@@ -160,7 +166,7 @@ pub(super) fn set_voice(app: &Arc<App>, change: impl FnOnce(&mut VoiceState)) {
 }
 
 pub(super) fn voice_json(state: &VoiceState) -> String {
-    json!({ "type": "voice", "on": state.on, "muted": state.muted, "deaf": state.deaf }).to_string()
+    json!({ "type": "voice", "on": state.on, "muted": state.muted, "deaf": state.deaf, "sharing": state.sharing, "camera": state.camera }).to_string()
 }
 
 /// Send our voice to this peer, if we're in voice and it's our turn to offer (as attach_media).
@@ -170,7 +176,11 @@ pub(super) fn attach_voice(app: &Arc<App>, peer: &Arc<Peer>) {
     }
     let guard = app.voice.lock().unwrap();
     let Some(voice) = guard.as_ref() else { return };
+    // already going to them (after a server restart, say): nothing changes, no new offer (two apps
+    // offering at once collide, and webrtcbin can't take an offer back)
+    let mut unchanged = false;
     let existing = peer.voice_out.lock().unwrap().as_ref().map(|(appsrc, transceiver)| {
+        unchanged = transceiver.property::<WebRTCRTPTransceiverDirection>("direction") == WebRTCRTPTransceiverDirection::Sendonly;
         transceiver.set_property("direction", WebRTCRTPTransceiverDirection::Sendonly);
         appsrc.clone()
     });
@@ -189,7 +199,9 @@ pub(super) fn attach_voice(app: &Arc<App>, peer: &Arc<Peer>) {
     };
     voice.add_output(&peer.key, &appsrc);
     drop(guard);
-    negotiate(app, peer);
+    if !unchanged {
+        negotiate(app, peer);
+    }
 }
 
 /// Inside this peer's pipeline: appsrc (our voice, Opus) → RTP → webrtcbin, in our voice stream.

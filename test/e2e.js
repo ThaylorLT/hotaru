@@ -82,9 +82,25 @@ const tiles = (p) => p.$$eval('.tile', (els) => els.map((t) => {
     check('Suélen sees Lucas', mb.some((m) => m.startsWith('Lucas')), JSON.stringify(mb));
     check('connected before anyone shares', mb.some((m) => m.includes('connected')), JSON.stringify(mb));
 
-    // 3. Lucas shares → Suélen gets video + audio
+    // 3. Screens are for the call: Lucas can share only in voice; Suélen, outside it, only sees
+    // that he shares (nothing is sent to her); once she joins voice, his screen comes
+    check('screens: sharing needs voice', await a.$eval('#shareBtn', (e) => e.disabled && /Join voice/.test(e.title)));
+    await click(a, '#voiceBtn');
+    await a.waitForFunction(() => me.voice.on, { timeout: 10000 });
     await click(a, '#shareBtn');
+    const outside = await until(() => b.evaluate(() => {
+      const note = $('empty').textContent;
+      return /Lucas is sharing: join voice to watch/.test(note) && {
+        note, tiles: document.querySelectorAll('.tile:not([data-peer="me"])').length,
+        icon: !!document.querySelector('#members .member.peer .ic use[href="#i-screen"]'),
+      };
+    }));
+    await sleep(1500);
+    const sent = await b.evaluate(() => document.querySelectorAll('.tile:not([data-peer="me"])').length);
+    check('screens: outside the call Suélen sees that Lucas shares, gets no screen', outside && outside.icon && sent === 0, JSON.stringify({ outside, sent }));
+    await click(b, '#voiceBtn');
     await sleep(4000);
+    // 3b. Suélen in the call: she gets video + audio
     const tb = await tiles(b);
     const remote = tb.find((t) => !t.local);
     check('Suélen receives Lucas stream with video', remote && remote.w > 0, JSON.stringify(tb));
@@ -151,6 +167,7 @@ const tiles = (p) => p.$$eval('.tile', (els) => els.map((t) => {
     // Camera: Lucas turns his on while sharing his screen; Suélen gets it as its own tile next to
     // the screen; off again: only the camera's tile goes
     {
+      await a.bringToFront();
       await a.click('#camBtn');
       const cam = await until(() => b.evaluate(() => {
         const t = [...document.querySelectorAll('.tile')].find((x) => x.querySelector('.label')?.textContent === 'Lucas (camera)');
@@ -219,8 +236,10 @@ const tiles = (p) => p.$$eval('.tile', (els) => els.map((t) => {
     // 7. Late joiner gets history (from both peers, deduplicated)
     await click(a, '#shareBtn'); // Lucas is already sharing when Pedro arrives
     const p3 = await openPage(browser, link, 'Pedro');
-    const late = await until(async () => (await tiles(p3)).find((t) => t.label === 'Lucas' && t.w > 0));
-    check('newcomer sees a stream that was already running', !!late, late ? '' : JSON.stringify({ tiles: await tiles(p3), p: await dcStates(p3) }));
+    await p3.waitForFunction(() => peers.size >= 2 && [...peers.values()].every((x) => x.dc?.readyState === 'open'), { timeout: 15000 });
+    await click(p3, '#voiceBtn'); // into the call, where the screens are
+    const late = await until(async () => (await tiles(p3)).find((t) => t.label === 'Lucas' && t.w > 0), 15000);
+    check('newcomer joining the call sees a stream that was already running', !!late, late ? '' : JSON.stringify({ tiles: await tiles(p3), p: await dcStates(p3) }));
     await click(a, '#stopBtn');
     await until(async () => (await msgs(p3)).length >= 3);
     const mp = await msgs(p3);
@@ -325,6 +344,10 @@ frames[0].save('${dir}/dance.gif', save_all=True, append_images=frames[1:], dura
     }
 
     // Voice: Chrome's fake microphone beeps, which is enough to see sound arrive and stop
+    // (both out of the call first, as these tests start from there)
+    await click(a, '#leaveVoiceBtn');
+    await click(b, '#leaveVoiceBtn');
+    await sleep(1000);
     {
       const voiceOf = (p) => p.evaluate(() => {
         const peer = [...peers.values()][0];
@@ -687,7 +710,8 @@ frames[0].save('${dir}/dance.gif', save_all=True, append_images=frames[1:], dura
       check('rooms: a first visit asks for a name', await p.$eval('#join', (e) => getComputedStyle(e).display !== 'none'));
       await p.type('#nameInput', 'Nova');
       await p.click('#joinBtn');
-      check('rooms: then no room yet, and how to make one', await p.$eval('#noRoom', (e) => !e.hidden && e.textContent.includes('+')));
+      check('rooms: then home, no room yet, and how to make one (no sidebar)', await p.evaluate(() => !$('home').hidden && !$('noRooms').hidden
+        && $('noRooms').textContent.includes('+') && getComputedStyle($('side')).display === 'none'));
       const make = async (label) => {
         await p.$eval('#addRoomBtn', (b) => b.click());
         await p.$eval('#addInput', (e, n) => { e.value = n; }, label);
@@ -743,8 +767,72 @@ frames[0].save('${dir}/dance.gif', save_all=True, append_images=frames[1:], dura
       await Promise.all([p.waitForNavigation(), p.$eval('.room-row.current .icon-btn', (b) => b.click())]);
       await sleep(500);
       check('rooms: its x leaves and forgets it', !(await p.evaluate(() => joined)) && JSON.stringify(await rows()) === '["segunda","terceira"]', JSON.stringify(await rows()));
-      check('rooms: then no room, and the list stays', await p.$eval('#noRoom', (e) => !e.hidden && e.textContent.includes('Pick a room')));
+      check('rooms: then home, and the list stays', await p.evaluate(() => !$('home').hidden && document.querySelectorAll('.room-row').length === 2));
+      // in a room, home keeps it: the bar on top goes back (no reload)
+      await Promise.all([p.waitForNavigation(), p.$$eval('.room-row', (els) => els[0].click())]);
+      await p.waitForFunction(() => joined, { timeout: 15000 });
+      await p.$eval('#roomsBtn', (b) => b.click());
+      const homeInRoom = await p.evaluate(() => ({ home: !$('home').hidden, bar: document.querySelector('.room-row.current')?.textContent, side: getComputedStyle($('side')).display !== 'none',
+        chat: getComputedStyle($('chat')).display === 'none', on: $('roomsBtn').classList.contains('on') }));
+      await p.$eval('.room-row.current', (b) => b.click());
+      const back = await p.evaluate(() => ({ home: $('home').hidden, chat: getComputedStyle($('chat')).display !== 'none', joined }));
+      check('rooms: home from a room keeps it (its people stay at the side), its row goes back', homeInRoom.home && /^segunda/.test(homeInRoom.bar) && homeInRoom.side && homeInRoom.chat && homeInRoom.on
+        && back.home && back.chat && back.joined, JSON.stringify({ homeInRoom, back }));
       await ctx.close();
+    }
+
+    // 8d. Other rooms during a call: the call goes on in its room while Rafa looks at another one (a
+    // frame over the page), its sidebar leads back and mutes it; joining voice there ends the first.
+    {
+      const c1 = await browser.createBrowserContext(), c2 = await browser.createBrowserContext();
+      const r = await openPage(c1, BASE, 'Rafa', 'chamada');
+      const t = await openPage(c2, await r.evaluate(() => location.href), 'Tati');
+      await click(r, '#voiceBtn');
+      await click(t, '#voiceBtn');
+      await t.waitForFunction(() => me.voice.on, { timeout: 10000 });
+      await click(t, '#shareBtn');
+      await until(() => r.evaluate(() => document.querySelectorAll('.tile:not([data-peer="me"])').length === 1));
+      const outra = await r.evaluate(() => newFragment('outra'));
+      await r.evaluate((f) => goTo(f), outra);
+      let fr;
+      await until(() => (fr = r.frames().find((f) => f.url().includes('embed'))) && fr.evaluate(() => joined).catch(() => false));
+      await until(() => fr.evaluate(() => !$('callPanel').hidden));
+      const away = await r.evaluate(() => ({ voice: me.voice.on, bg: inBackground, frame: !document.querySelector('.room-frame').classList.contains('off'), hash: location.hash }));
+      const panel = await fr.evaluate(() => $('callBack').textContent);
+      const tView = await t.evaluate(() => [...peers.values()].map((p) => `${p.name}:${p.pc.connectionState}:${p.voiceState?.on}`));
+      check('calls: another room opens beside the call, which goes on (its screens silent)', away.voice && away.bg && away.frame && away.hash === '#' + outra
+        && panel === 'In call: chamada · 2' && JSON.stringify(tView) === '["Rafa:connected:true"]', JSON.stringify({ away, panel, tView }));
+      await fr.$eval('#micBtn', (b) => b.click());
+      const muted = await until(() => t.evaluate(() => [...peers.values()][0]?.voiceState?.muted));
+      const micShown = await until(() => fr.evaluate(() => $('micBtn').classList.contains('off')));
+      await fr.$eval('#micBtn', (b) => b.click());
+      const unmuted = await until(() => t.evaluate(() => [...peers.values()][0]?.voiceState?.muted === false));
+      check('calls: mute from the other room reaches the call', muted && micShown && unmuted, JSON.stringify({ muted, micShown, unmuted }));
+      // home: the call's room is marked, a click on it goes back
+      await fr.$eval('#roomsBtn', (b) => b.click());
+      const marked = await r.evaluate(() => [...document.querySelectorAll('.room-row')].filter((e) => e.querySelector('.in-call')).map((e) => e.firstChild.textContent));
+      check('calls: home marks the call\'s room', marked.length === 1 && /^chamada/.test(marked[0]), JSON.stringify(marked));
+      await r.evaluate(() => [...document.querySelectorAll('.room-row')].find((e) => e.querySelector('.in-call')).click());
+      await sleep(500);
+      const back = await r.evaluate(() => ({ frames: document.querySelectorAll('.room-frame').length, bg: inBackground, side: getComputedStyle($('side')).display !== 'none',
+        tiles: document.querySelectorAll('.tile:not([data-peer="me"])').length, hash: location.hash, sound: [...document.querySelectorAll('.tile:not([data-peer="me"])')].every((e) => e.querySelector('video').srcObject.getAudioTracks().every((a) => a.enabled)) }));
+      check('calls: back to the call, the other room left', back.frames === 0 && !back.bg && back.side && back.tiles === 1 && back.sound && back.hash !== '#' + outra, JSON.stringify(back));
+      // there again, joining voice ends the call in chamada (and leaves chamada: nothing keeps it)
+      await r.evaluate((f) => goTo(f), outra);
+      await until(() => (fr = r.frames().find((f) => f.url().includes('embed'))) && fr.evaluate(() => joined).catch(() => false));
+      await fr.$eval('#voiceBtn', (b) => b.click());
+      const gone = await until(() => r.evaluate(() => selfGone && !me.voice.on && !peers.size));
+      const tAlone = await until(() => t.evaluate(() => peers.size === 0));
+      const panelOff = await fr.evaluate(() => $('callPanel').hidden && me.voice.on);
+      check('calls: joining voice in the other room ends the first call', gone && tAlone && panelOff, JSON.stringify({ gone, tAlone, panelOff }));
+      // home from the room in the frame: over it, and back
+      await fr.$eval('#roomsBtn', (b) => b.click());
+      const home = await r.evaluate(() => ({ home: !$('home').hidden, rows: [...document.querySelectorAll('.room-row')].map((e) => e.className + ':' + e.textContent), frame: document.querySelector('.room-frame').classList.contains('off'), side: getComputedStyle($('side')).display === 'none' }));
+      await r.$eval('.room-row.current', (b) => b.click());
+      const shown = await r.evaluate(() => !document.querySelector('.room-frame').classList.contains('off') && $('home').hidden);
+      check('calls: home over the room in the frame (marked in call), its row goes back', home.home && home.rows.some((x) => /current/.test(x) && /^outra.*in call$/.test(x.split(':')[1])) && home.frame && home.side && shown, JSON.stringify({ home, shown }));
+      await c1.close();
+      await c2.close();
     }
 
     // 9. Wrong secret = different room, sees nobody

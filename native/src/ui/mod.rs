@@ -258,24 +258,48 @@ pub fn run_window() -> Result<()> {
     });
     ui.on_join_voice({
         let view = view.clone();
-        move || view.borrow().command(Command::JoinVoice)
+        move || {
+            view.borrow_mut().end_other_call(); // one call at a time: joining here ends the other
+            view.borrow().command(Command::JoinVoice)
+        }
+    });
+    ui.on_call_room_back({
+        let view = view.clone();
+        move || view.borrow_mut().back_to_call()
+    });
+    ui.on_call_room_leave({
+        let view = view.clone();
+        move || view.borrow_mut().leave_call()
     });
     ui.on_leave_voice({
         let view = view.clone();
         move || view.borrow().command(Command::LeaveVoice)
     });
+    // out of voice here, with a call in another room: they're the call's
     ui.on_toggle_mute({
         let view = view.clone();
         move || {
-            let v = view.borrow().voice;
-            view.borrow().command(Command::Mute(!(v.muted || v.deaf)));
+            let mut v = view.borrow_mut();
+            match v.call.as_ref().filter(|_| !v.voice.on).map(|c| c.voice) {
+                Some(c) => v.call_mute(!(c.muted || c.deaf)),
+                None => {
+                    let s = v.voice;
+                    v.command(Command::Mute(!(s.muted || s.deaf)));
+                }
+            }
         }
     });
     ui.on_toggle_deaf({
         let view = view.clone();
         move || {
-            let v = view.borrow().voice;
-            view.borrow().command(Command::Deafen(!v.deaf));
+            let mut v = view.borrow_mut();
+            match v.call.as_ref().filter(|_| !v.voice.on).map(|c| c.voice) {
+                Some(c) => v.call_deafen(!c.deaf),
+                None => {
+                    let s = v.voice;
+                    v.command(Command::Deafen(!s.deaf));
+                }
+            }
         }
     });
     ui.on_copy_link({
@@ -477,7 +501,13 @@ fn join_room(ui: &MainWindow, view: &Rc<RefCell<View>>, handle: &tokio::runtime:
         let _ = commands.send(Command::Avatar(avatar));
     }
     view.borrow_mut().commands = Some(commands);
-    let frontend = Arc::new(Window::default());
+    let session = {
+        let mut v = view.borrow_mut();
+        v.sessions += 1;
+        v.session = v.sessions;
+        v.session
+    };
+    let frontend = Arc::new(Window { session, ..Window::default() });
     let opts = Options {
         link,
         name,
@@ -544,9 +574,11 @@ fn new_room_link(label: &str) -> String {
 
 /// The frontend the room talks to. Lives on the room's threads; everything it receives is
 /// applied on the window's thread.
+/// `session`: which room it is (the window may show one room while a call goes on in another).
 #[derive(Default)]
 struct Window {
     frames: Arc<Frames>,
+    session: u64,
 }
 
 /// The newest picture per person, until the window takes it.
@@ -561,11 +593,14 @@ impl Frontend for Window {
         if let Event::Frame { id, frame } = event {
             self.frames.latest.lock().unwrap().insert(id, frame);
             if !self.frames.scheduled.swap(true, Ordering::SeqCst) {
-                let frames = self.frames.clone();
+                let (frames, session) = (self.frames.clone(), self.session);
                 let _ = slint::invoke_from_event_loop(move || {
                     frames.scheduled.store(false, Ordering::SeqCst);
                     let latest: Vec<_> = frames.latest.lock().unwrap().drain().collect();
                     with_view(|v| {
+                        if v.session != session {
+                            return; // a call in the background: its screens aren't shown
+                        }
                         for (id, frame) in latest {
                             v.show_frame(&id, frame);
                         }
@@ -574,7 +609,8 @@ impl Frontend for Window {
             }
             return;
         }
-        let _ = slint::invoke_from_event_loop(move || with_view(|v| v.apply(event)));
+        let session = self.session;
+        let _ = slint::invoke_from_event_loop(move || with_view(|v| v.route(session, event)));
     }
 
     fn wants_media(&self) -> bool {
@@ -670,6 +706,25 @@ struct View {
     cropping: Option<(image::DynamicImage, f32)>,
     friends: friends::FriendsView,
     popouts: HashMap<String, PopOutWindow>, // tile id → its own window (popout.rs)
+    /// which room the window shows (its events; others' are a call in the background, or a room
+    /// we've left that's still closing), and how many rooms we've started
+    session: u64,
+    sessions: u64,
+    /// the call we're in while the window shows another room: it goes on in the background
+    call: Option<CallRoom>,
+    /// the room is telling everything again (Command::Resync): no notices for what isn't news
+    quiet: bool,
+    shown_call: Option<String>, // the call's room, as the room rows last showed it
+}
+
+/// A call going on in a room the window doesn't show (the voice panel's "In call").
+struct CallRoom {
+    commands: mpsc::UnboundedSender<Command>,
+    link: String,
+    label: String,
+    session: u64,
+    voice: VoiceState,
+    people: std::collections::HashSet<String>,
 }
 
 impl View {
@@ -719,6 +774,11 @@ impl View {
             cropping: None,
             friends: Default::default(),
             popouts: HashMap::new(),
+            session: 0,
+            sessions: 0,
+            call: None,
+            quiet: false,
+            shown_call: None,
         };
         ui.set_members(ModelRc::from(view.members.clone()));
         ui.set_tiles(ModelRc::from(view.tiles.clone()));
@@ -770,6 +830,10 @@ impl View {
                 .map(|(i, r)| RoomRow {
                     text: r.describe(now).into(),
                     current: !self.link.is_empty() && room_key(&r.link) == room_key(&self.link),
+                    in_call: match &self.call {
+                        Some(c) => room_key(&r.link) == room_key(&c.link),
+                        None => self.voice.on && !self.link.is_empty() && room_key(&r.link) == room_key(&self.link),
+                    },
                     pinned: r.pinned,
                     can_up: r.pinned && i > 0 && pinned(i - 1),
                     can_down: r.pinned && pinned(i + 1),
@@ -785,6 +849,22 @@ impl View {
         if self.pending_join.is_some() || link.is_empty() {
             return; // already on our way
         }
+        // the room our call is in: back to it (nothing restarts)
+        if self.call.as_ref().is_some_and(|c| room_key(&c.link) == room_key(&link)) {
+            self.back_to_call();
+            return;
+        }
+        // in a call here and off to another room: the call goes on in the background
+        if self.commands.is_some() && self.voice.on && room_key(&link) != room_key(&self.link) {
+            self.background_call();
+            let (name, runtime) = (self.settings.name.clone(), self.runtime.clone());
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(view) = VIEW.with(|v| v.borrow().clone()) else { return };
+                let Some(ui) = view.borrow().ui.upgrade() else { return };
+                join_room(&ui, &view, &runtime, &name, link);
+            });
+            return;
+        }
         if self.commands.is_some() {
             self.pending_join = Some(link);
             self.command(Command::Leave);
@@ -796,6 +876,124 @@ impl View {
             let Some(ui) = view.borrow().ui.upgrade() else { return };
             join_room(&ui, &view, &runtime, &name, link);
         });
+    }
+
+    /// The room we show, in a call, keeps going behind the next room we open: its screens go
+    /// quiet (they're not on show), the window forgets it until we're back (Command::Resync).
+    fn background_call(&mut self) {
+        let Some(commands) = self.commands.take() else { return };
+        for (id, p) in &self.peers {
+            if p.sharing {
+                let _ = commands.send(Command::Volume { id: id.clone(), volume: 0.0, muted: true });
+            }
+        }
+        let label = self.ui.upgrade().map(|ui| ui.get_room_label().to_string()).unwrap_or_default();
+        self.call = Some(CallRoom {
+            commands,
+            link: self.link.clone(),
+            label,
+            session: self.session,
+            voice: self.voice,
+            people: self.peers.iter().map(|(id, _)| id.clone()).collect(),
+        });
+        self.voice = VoiceState::default();
+        self.speaking = false;
+        self.sharing = false;
+        self.camera_on = false;
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_sharing(false);
+            ui.set_camera_on(false);
+        }
+    }
+
+    /// Back to the room our call is in: the room shown now ends (unless it's the call), and the
+    /// call's room tells everything again.
+    fn back_to_call(&mut self) {
+        let Some(call) = self.call.take() else { return };
+        if let Some(c) = self.commands.take() {
+            let _ = c.send(Command::Leave); // its "closed" comes for another session: not shown
+        }
+        self.pending_join = None;
+        self.commands = Some(call.commands);
+        self.session = call.session;
+        self.voice = VoiceState::default();
+        self.speaking = false;
+        self.sharing = false;
+        self.camera_on = false;
+        self.settings.last_link = call.link.clone();
+        self.settings.save();
+        let name = self.settings.name.clone();
+        self.enter_room(&name, &call.label, &call.link);
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_saved_view(false);
+            ui.set_sharing(false);
+            ui.set_camera_on(false);
+        }
+        self.quiet = true;
+        self.command(Command::Resync);
+    }
+
+    /// Joining voice here ends a call in another room.
+    fn end_other_call(&mut self) {
+        if let Some(call) = self.call.take() {
+            let _ = call.commands.send(Command::Leave);
+            self.refresh();
+        }
+    }
+
+    /// The call panel's x: leave the call in the background room.
+    fn leave_call(&mut self) {
+        self.end_other_call();
+    }
+
+    /// Mute and deafen while the window shows another room: they're the call's.
+    fn call_mute(&mut self, mute: bool) {
+        if let Some(call) = &self.call {
+            let _ = call.commands.send(Command::Mute(mute));
+        }
+    }
+
+    fn call_deafen(&mut self, deaf: bool) {
+        if let Some(call) = &self.call {
+            let _ = call.commands.send(Command::Deafen(deaf));
+        }
+    }
+
+    /// An event from one of the rooms: the one on show, or the call behind it.
+    fn route(&mut self, session: u64, event: Event) {
+        if session == self.session {
+            self.apply(event);
+        } else if self.call.as_ref().is_some_and(|c| c.session == session) {
+            self.call_event(event);
+        }
+        // anything else: a room we've left, still closing
+    }
+
+    /// What we keep of the call in the background: who's there, our voice, whether it ended.
+    fn call_event(&mut self, event: Event) {
+        let Some(call) = self.call.as_mut() else { return };
+        match event {
+            Event::Peer { id, change, .. } => match change {
+                PeerChange::Joined | PeerChange::Here | PeerChange::Kept => {
+                    call.people.insert(id);
+                }
+                PeerChange::Left | PeerChange::Gone | PeerChange::Replaced => {
+                    call.people.remove(&id);
+                }
+                _ => {}
+            },
+            Event::VoiceState { id, state, .. } if id == ME => {
+                call.voice = state;
+                if !state.on {
+                    self.end_other_call(); // no call any more: nothing keeps that room
+                }
+            }
+            Event::Closed { .. } => self.call = None,
+            Event::AskAudioApp { reply, .. } => drop(reply), // not on show: nobody to ask
+            Event::PickSource { reply, .. } => drop(reply),
+            _ => return,
+        }
+        self.refresh();
     }
 
     /// The + under the rooms: a room name makes a new room, a link joins that room.
@@ -827,6 +1025,9 @@ impl View {
         self.settings.save();
         if self.commands.is_some() && room_key(&link) == room_key(&self.link) {
             self.command(Command::Leave);
+        }
+        if self.call.as_ref().is_some_and(|c| room_key(&c.link) == room_key(&link)) {
+            self.leave_call();
         }
         self.show_saved();
     }
@@ -902,10 +1103,13 @@ impl View {
             Event::Joined { .. } => {
                 ui.set_joining(false);
                 ui.set_notice("".into());
-                self.system("You joined. Video, audio and messages are end-to-end encrypted.");
+                if !self.quiet {
+                    self.system("You joined. Video, audio and messages are end-to-end encrypted.");
+                }
                 // the room a call opened: into voice
                 if self.friends.voice_on_join.as_deref().is_some_and(|l| room_key(l) == room_key(&self.link)) {
                     self.friends.voice_on_join = None;
+                    self.end_other_call();
                     self.command(Command::JoinVoice);
                 }
             }
@@ -981,10 +1185,14 @@ impl View {
             }
             Event::VoiceState { id, name, state } => {
                 if id == ME {
-                    if state.on != self.voice.on {
+                    let call_changed = state.on != self.voice.on;
+                    if call_changed && !self.quiet {
                         self.system(if state.on { "You joined voice." } else { "You left voice." });
                     }
                     self.voice = state;
+                    if call_changed {
+                        self.call_screens(state.on);
+                    }
                     if !state.on {
                         self.speaking = false;
                     }
@@ -1021,11 +1229,11 @@ impl View {
                     }
                     p.screen_audio |= kind == "audio";
                 }
-                if started {
+                if started && !self.quiet {
                     self.notice(&format!("{name} started sharing"));
                 }
-                if self.hidden.contains(&name) {
-                    // hidden (the person menu): no tile, no sound
+                if !self.watching(&name) {
+                    // hidden (the person menu), or we're not in the call: no tile, no sound
                     self.command(Command::Volume { id: id.clone(), volume: 0.0, muted: true });
                 } else {
                     self.ensure_tile(&id, &name, false, "Connecting…");
@@ -1042,10 +1250,10 @@ impl View {
                     turned_on = !p.camera;
                     p.camera = true;
                 }
-                if turned_on {
+                if turned_on && !self.quiet {
                     self.notice(&format!("{name} turned their camera on"));
                 }
-                if !self.hidden.contains(&name) {
+                if self.watching(&name) {
                     self.ensure_tile(&id, &format!("{name} (camera)"), false, "Connecting…");
                 }
                 self.refresh();
@@ -1134,6 +1342,10 @@ impl View {
                 ui.set_picking_source(true);
                 self.source_question = Some(reply);
             }
+            Event::Resynced => {
+                self.quiet = false;
+                self.refresh();
+            }
             Event::Closed { reason } => {
                 self.fullscreen(None);
                 self.commands = None;
@@ -1201,13 +1413,41 @@ impl View {
 
     // --- screens
 
+    /// Their screen and camera show (and sound) only in the call, and when not hidden.
+    fn watching(&self, name: &str) -> bool {
+        self.voice.on && !self.hidden.contains(name)
+    }
+
+    /// We joined or left the call: others' screens show or go (newer versions only send them to
+    /// people in the call; older ones still send, and we keep theirs out of sight and silent).
+    fn call_screens(&mut self, on: bool) {
+        let peers: Vec<_> = self.peers.iter().map(|(id, p)| (id.clone(), p.name.clone(), p.sharing, p.screen_audio, p.camera)).collect();
+        for (id, name, sharing, screen_audio, camera) in peers {
+            if on && !self.hidden.contains(&name) {
+                if sharing {
+                    self.ensure_tile(&id, &name, false, "Connecting…");
+                    self.update_tile(&id, |t| t.has_audio = screen_audio);
+                }
+                if camera {
+                    self.ensure_tile(&format!("{id}/camera"), &format!("{name} (camera)"), false, "Connecting…");
+                }
+                let (volume, muted) = self.settings.volumes.get(&name).copied().unwrap_or((1.0, false));
+                self.command(Command::Volume { id: id.clone(), volume, muted });
+            } else if !on {
+                self.remove_tile(&id);
+                self.remove_tile(&format!("{id}/camera"));
+                self.command(Command::Volume { id, volume: 0.0, muted: true });
+            }
+        }
+    }
+
     fn ensure_tile(&mut self, id: &str, name: &str, me: bool, note: &str) {
         if self.tiles.iter().any(|t| t.id == id) {
             return;
         }
         // the volume you last set for this person
         let (volume, muted) = self.settings.volumes.get(name).copied().unwrap_or((1.0, false));
-        if !me && (volume, muted) != (1.0, false) {
+        if !me {
             self.command(Command::Volume { id: id.to_string(), volume, muted });
         }
         let tile = Tile {
@@ -1331,6 +1571,12 @@ impl View {
 
     fn refresh(&mut self) {
         let Some(ui) = self.ui.upgrade() else { return };
+        // (the rows show which room has the call)
+        let call_key = self.call.as_ref().map(|c| room_key(&c.link).to_string()).or_else(|| self.voice.on.then(|| room_key(&self.link).to_string()));
+        if call_key != self.shown_call {
+            self.shown_call = call_key;
+            self.show_saved();
+        }
         let v = self.voice;
         let mut members = vec![Member {
             name: self.my_name.clone().into(),
@@ -1357,7 +1603,7 @@ impl View {
                 name: p.name.clone().into(),
                 me: false,
                 state: p.state,
-                sharing: p.sharing,
+                sharing: p.sharing || v.sharing,
                 voice: v.on,
                 muted: v.muted,
                 deaf: v.deaf,
@@ -1365,7 +1611,7 @@ impl View {
                 id: id.clone().into(),
                 avatar: self.avatar(&p.name, false),
                 voice_off: self.settings.voice_muted.contains(&p.name),
-                camera: p.camera,
+                camera: p.camera || v.camera,
                 hidden: self.hidden.contains(&p.name),
                 voice_gain: self.settings.voice_volumes.get(&p.name).copied().unwrap_or(0),
                 voice_db: db_text(self.settings.voice_volumes.get(&p.name).copied().unwrap_or(0)).into(),
@@ -1386,9 +1632,25 @@ impl View {
         ui.set_in_voice(v.on);
         ui.set_voice_muted(v.muted);
         ui.set_voice_deaf(v.deaf);
+        // a call in another room: its panel, and the mic/sound buttons are its own
+        match self.call.as_ref() {
+            Some(call) => {
+                ui.set_call_room(if call.label.is_empty() { "room".into() } else { call.label.clone().into() });
+                ui.set_call_people(call.people.len() as i32 + 1);
+                if !v.on {
+                    ui.set_voice_muted(call.voice.muted);
+                    ui.set_voice_deaf(call.voice.deaf);
+                }
+            }
+            None => ui.set_call_room("".into()),
+        }
 
         let hidden: Vec<&str> = self.peers.iter().filter(|(_, p)| p.sharing && self.hidden.contains(&p.name)).map(|(_, p)| p.name.as_str()).collect();
-        ui.set_hidden_note(hidden_note(&hidden).into());
+        // outside the call: who's sharing, and that joining voice shows it
+        let sharing: Vec<&str> = self.peers.iter()
+            .filter(|(_, p)| p.sharing || p.camera || p.voice.is_some_and(|v| v.sharing || v.camera))
+            .map(|(_, p)| p.name.as_str()).collect();
+        ui.set_hidden_note(if !v.on && !sharing.is_empty() { outside_note(&sharing) } else { hidden_note(&hidden) }.into());
 
         let mut tabs = vec![Tab { id: "".into(), label: format!("All ({})", self.tiles.row_count()).into() }];
         tabs.extend(self.tiles.iter().map(|t| Tab { id: t.id.clone(), label: t.name.clone() }));
@@ -1410,6 +1672,14 @@ impl View {
         } else {
             "".into()
         });
+    }
+}
+
+/// The empty stage's note when we're not in the call and someone shares.
+fn outside_note(names: &[&str]) -> String {
+    match names {
+        [one] => format!("{one} is sharing: join voice to watch."),
+        _ => format!("{} people are sharing: join voice to watch.", names.len()),
     }
 }
 

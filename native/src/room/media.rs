@@ -4,6 +4,10 @@
 use super::*;
 
 pub(super) async fn start_share(app: &Arc<App>) {
+    if app.voice.lock().unwrap().is_none() {
+        app.ui.event(Event::ShareStopped { reason: "join voice to share your screen: screens are for the people in the call".into() });
+        return;
+    }
     if app.share.lock().unwrap().is_some() {
         app.say("media", "already sharing (/switch to pick something else)");
         return;
@@ -24,6 +28,7 @@ pub(super) async fn start_share(app: &Arc<App>) {
         }
     };
     app.ui.event(Event::Sharing { description: share.description.clone() });
+    super::voice::set_voice(app, |v| v.sharing = true); // people outside the call see it in the list
     // the capture can also end on its own (closed window, compositor's "stop" button, an error)
     let (bus, weak_app) = (share.bus(), Arc::downgrade(app));
     std::thread::spawn(move || {
@@ -178,18 +183,51 @@ pub(super) fn stop_share(app: &Arc<App>, reason: &str) {
             negotiate(app, &peer);
         }
     }
+    super::voice::set_voice(app, |v| v.sharing = false);
     app.ui.event(Event::ShareStopped { reason: reason.to_string() });
 }
 
-/// Send our screen and its audio to this peer, if we're sharing and it's our turn to offer
-/// (PROTOCOL.md).
+/// Whether they're in the call: screens and cameras go only to them (PROTOCOL.md: Calls).
+pub(super) fn in_call(peer: &Peer) -> bool {
+    peer.voice_state.lock().unwrap().is_some_and(|s| s.on)
+}
+
+/// They left the call: our screen and camera stop going to them.
+pub(super) fn detach_call(app: &Arc<App>, peer: &Arc<Peer>) {
+    let mut changed = false;
+    if let Some(share) = app.share.lock().unwrap().as_ref() {
+        share.remove_outputs(&peer.key);
+    }
+    if let Some(m) = peer.media.lock().unwrap().as_ref() {
+        for t in &m.transceivers {
+            t.set_property("direction", WebRTCRTPTransceiverDirection::Inactive);
+        }
+        changed = true;
+    }
+    if let Some(camera) = app.camera.lock().unwrap().as_ref() {
+        camera.remove_output(&peer.key);
+    }
+    if let Some((_, t)) = peer.camera_out.lock().unwrap().as_ref() {
+        t.set_property("direction", WebRTCRTPTransceiverDirection::Inactive);
+        changed = true;
+    }
+    if changed {
+        negotiate(app, peer);
+    }
+}
+
+/// Send our screen and its audio to this peer, if we're sharing, they're in the call, and it's
+/// our turn to offer (PROTOCOL.md).
 pub(super) fn attach_media(app: &Arc<App>, peer: &Arc<Peer>) {
-    if !peer.can_offer.load(Ordering::SeqCst) {
-        return; // after we've answered their first offer
+    if !peer.can_offer.load(Ordering::SeqCst) || !in_call(peer) {
+        return; // after we've answered their first offer; in the call
     }
     let guard = app.share.lock().unwrap();
     let Some(share) = guard.as_ref() else { return };
+    // already going to them: nothing changes, no new offer (as attach_voice)
+    let mut unchanged = false;
     let existing = peer.media.lock().unwrap().as_ref().map(|m| {
+        unchanged = m.transceivers.iter().all(|t| t.property::<WebRTCRTPTransceiverDirection>("direction") == WebRTCRTPTransceiverDirection::Sendonly);
         for t in &m.transceivers {
             t.set_property("direction", WebRTCRTPTransceiverDirection::Sendonly);
         }
@@ -211,7 +249,9 @@ pub(super) fn attach_media(app: &Arc<App>, peer: &Arc<Peer>) {
     };
     share.add_outputs(&peer.key, &inputs);
     drop(guard);
-    negotiate(app, peer);
+    if !unchanged {
+        negotiate(app, peer);
+    }
 }
 
 /// Inside this peer's pipeline: appsrc (our H.264 / Opus) → RTP packets → webrtcbin.

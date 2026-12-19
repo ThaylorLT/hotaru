@@ -83,7 +83,8 @@
   button.danger { background: transparent; border-color: var(--danger); color: var(--danger); }
   button.danger:hover { background: var(--danger-hover); }
   .icon-btn { display: inline-flex; background: none; border: none; padding: 2px; color: var(--dim); }
-  .icon-btn:hover { background: none; color: var(--text); }
+  .icon-btn:hover, .icon-btn.on { background: none; color: var(--accent); }
+  #roomLabel .icon-btn:hover, #roomLabel .icon-btn.on { color: var(--accent); }
   input { background: var(--field); border: 1px solid var(--line); border-radius: var(--radius); padding: 5px 8px; outline: none; }
   input:focus { border-color: var(--accent); }
   .ic { width: 14px; height: 14px; flex: none; vertical-align: -2px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
@@ -138,12 +139,31 @@
   #callBar button.decline { background: var(--danger); border-color: var(--danger); color: #fff; }
   #myCode { flex: 1; font-size: 13px; align-self: center; letter-spacing: .5px; }
   #vpFriend { width: 100%; margin-bottom: 4px; }
-  #sideTitle .icon-btn { display: none; }
-  #app.rooms-view #sideTitle .icon-btn { display: inline-flex; }
   #roomsTitle .icon-btn { display: inline-flex; }
   #addRoomBtn.on .ic, #addFriendBtn.on .ic { color: var(--accent); }
-  #rooms { flex: 1; overflow-y: auto; padding: 0 8px; display: flex; flex-direction: column; gap: 4px; }
-  #rooms[hidden] { display: none; }
+  /* home: friends and rooms side by side (stacked on narrow screens); the room stays behind it */
+  #home { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 14px; padding: 20px; overflow-y: auto; background: var(--room-bg, var(--bg)); }
+  #home[hidden] { display: none; }
+  #app.home-view #tabs, #app.home-view #stage, #app.home-view #splitter, #app.home-view #chat, #app.home-view #noRoom { display: none !important; }
+  #app.no-room { grid-template-columns: minmax(0, 1fr); }
+  #app.no-room #side { display: none; }
+  .home-head { display: flex; align-items: center; gap: 10px; }
+  .home-title { font-size: 20px; font-weight: 600; flex: 1; }
+  #homeName { color: var(--dim); }
+  .home-head .icon-btn .ic { width: 18px; height: 18px; }
+  #callPanel .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); flex: none; }
+  #callPanel { display: flex; align-items: center; gap: 8px; padding: 0 0 6px 4px; margin-bottom: 3px; border-bottom: 1px solid var(--line); }
+  #callPanel[hidden] { display: none; }
+  #callBack { flex: 1; min-width: 0; text-align: left; background: none; border: 0; padding: 4px 0; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+  #callBack:hover { color: var(--accent); }
+  #callLeave:hover { color: var(--bad) !important; }
+  /* another room open beside the call's: over this page, the whole window */
+  .room-frame { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; z-index: 40; background: var(--bg); }
+  .room-frame.off { visibility: hidden; pointer-events: none; }
+  .home-cols { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .home-cols .card { min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; padding: 10px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); }
+  .card-title { display: flex; align-items: center; justify-content: space-between; font-size: 12px !important; margin: 0 0 4px !important; padding: 0 0 0 2px !important; }
+  .card-title .icon-btn .ic { width: 16px; height: 16px; }
   #addForm { display: flex; flex-direction: column; gap: 5px; margin-bottom: 6px; }
   #addForm[hidden] { display: none; }
   #addError { color: var(--bad); font-size: 12px; }
@@ -151,7 +171,9 @@
   #roomList { display: flex; flex-direction: column; gap: 4px; }
   .room-row { touch-action: none; user-select: none; display: flex; align-items: center; gap: 4px; height: 28px; padding: 0 5px 0 8px; border: 1px solid var(--line); border-radius: 3px; background: var(--btn-bg); cursor: pointer; }
   .room-row:hover { background: var(--btn-hover-bg, var(--panel2)); }
-  .room-row.current { border-color: var(--accent); cursor: default; }
+  .room-row.current { border-color: var(--accent); }
+  .room-row .in-call { flex: none; display: flex; align-items: center; gap: 5px; font-size: 12px; font-weight: normal; color: var(--ok); margin-right: 4px; }
+  .room-row .in-call::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
   .room-row span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .room-row .icon-btn:hover .ic { color: var(--danger); }
   #noRooms { color: var(--dim); font-size: 12px; }
@@ -216,6 +238,7 @@
   [data-theme="aero"] #empty { color: #9fcbeacc; }
   #stage.single .tile:not(.focus) { display: none; }
   #empty { color: var(--dim); align-self: center; justify-self: center; }
+  #stage.outside .tile:not([data-peer="me"]) { display: none; }
   .tile { position: relative; min-width: 0; min-height: 0; container-type: size; display: grid; place-items: center; }
   .frame { position: relative; aspect-ratio: var(--ar, 1.7778); width: min(100cqw, calc(100cqh * var(--ar, 1.7778))); background: #000; }
   .frame video { width: 100%; height: 100%; display: block; object-fit: contain; }
@@ -388,7 +411,7 @@
     #app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) 22px; }
     #side { border-right: none; border-bottom: 1px solid var(--line); }
     #members { max-height: 88px; }
-    #rooms { max-height: 140px; }
+    .home-cols { grid-template-columns: minmax(0, 1fr); }
     #controls { flex-direction: row; }
     #tools { flex: 4; }
     #voiceBtn, #leaveVoiceBtn { flex: 3; }
@@ -428,6 +451,8 @@
   <symbol id="i-maximize" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
   <symbol id="i-bookmark" viewBox="0 0 24 24"><path d="M18 21l-6-4-6 4V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z"/></symbol>
   <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/></symbol>
+  <symbol id="i-leave" viewBox="0 0 24 24"><path d="M10 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h5M15 8l4 4-4 4M19 12H9"/></symbol>
  <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M9 3h6l-1 6 4 3v2H6v-2l4-3z"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
@@ -455,25 +480,12 @@
 
 <div id="app">
   <aside id="side">
-    <div id="roomLabel"><svg class="ic in-room"><use href="#i-lock"/></svg><span id="roomName">hotaru</span><button id="copyBtn" class="icon-btn in-room" title="Copy room link"><svg class="ic"><use href="#i-link"/></svg></button><button class="icon-btn theme-btn" title="Settings"></button><button id="roomsBtn" class="icon-btn in-room" title="Rooms"><svg class="ic"><use href="#i-bookmark"/></svg></button></div>
-    <div class="section" id="sideTitle"><span>In this room</span><button id="addFriendBtn" class="icon-btn" title="Add a friend by their friend code"><svg class="ic"><use href="#i-plus"/></svg></button></div>
+    <div id="roomLabel"><svg class="ic in-room"><use href="#i-lock"/></svg><span id="roomName">hotaru</span><button id="copyBtn" class="icon-btn in-room" title="Copy room link"><svg class="ic"><use href="#i-link"/></svg></button><button class="icon-btn theme-btn" title="Settings"></button><button id="roomsBtn" class="icon-btn in-room" title="Home: friends and rooms"><svg class="ic"><use href="#i-home"/></svg></button></div>
+    <div class="section" id="sideTitle"><span>In this room</span></div>
     <div id="members"></div>
-    <!-- the rooms we've been in (this browser), newest first; the + makes or joins one -->
-    <div id="rooms" hidden>
-      <!-- friends: requests to us (✓ / ✗), friends (online first), ours waiting; the + (a code) -->
-      <div id="friends">
-        <form id="friendForm" hidden><input id="friendInput" placeholder="Their friend code" maxlength="40" autocomplete="off"><button id="friendBtn" class="primary">Send friend request</button><small id="friendError"></small></form>
-        <div id="friendList"></div>
-        <small id="noFriends">No friends yet: + adds one by their code (yours is in Settings).</small>
-        <small id="friendsOff" hidden></small>
-      </div>
-      <div class="section" id="roomsTitle"><span>Rooms</span><button id="addRoomBtn" class="icon-btn" title="New room, or one a friend sent"><svg class="ic"><use href="#i-plus"/></svg></button></div>
-      <form id="addForm" hidden><input id="addInput" placeholder="Room name or room link" maxlength="300" autocomplete="off"><button id="addBtn" class="primary">Create room</button><small id="addError"></small></form>
-      <div id="roomList"></div>
-      <div id="roomMenu" hidden><button type="button" data-do="pin"></button><button type="button" data-do="up">Move up</button><button type="button" data-do="down">Move down</button><button type="button" data-do="remove"></button></div>
-      <small id="noRooms">No rooms yet. Click + to create one, or paste a link a friend sent you.</small>
-    </div>
     <div id="controls">
+      <!-- in a call in another room (it goes on while we look here): back to it, or out of it -->
+      <div id="callPanel" hidden><span class="dot"></span><button id="callBack" title="Back to the call"></button><button id="callLeave" class="icon-btn" title="Leave the call"><svg class="ic"><use href="#i-leave"/></svg></button></div>
       <!-- mic, sound, camera, screen as icons; joining voice as the one wide button -->
       <div id="tools">
         <button id="micBtn" class="dim" title="Mute before joining (Ctrl+Shift+M)"><svg class="ic"><use href="#i-mic"/></svg></button>
@@ -490,6 +502,28 @@
     <div id="tabs"></div>
     <div id="stage"><div id="empty">Nobody is sharing yet.</div></div>
     <div id="noRoom" hidden><span></span></div>
+    <!-- home: friends and rooms side by side; in a room, the way back to it (the room stays) -->
+    <div id="home" hidden>
+      <div class="home-head"><span class="home-title">hotaru</span><span id="homeName"></span><button class="icon-btn theme-btn" title="Settings"></button></div>
+      <div class="home-cols">
+        <section class="card">
+          <div class="section card-title"><span>Friends</span><button id="addFriendBtn" class="icon-btn" title="Add a friend by their friend code"><svg class="ic"><use href="#i-plus"/></svg></button></div>
+        <div id="friends">
+          <form id="friendForm" hidden><input id="friendInput" placeholder="Their friend code" maxlength="40" autocomplete="off"><button id="friendBtn" class="primary">Send friend request</button><small id="friendError"></small></form>
+          <div id="friendList"></div>
+          <small id="noFriends">No friends yet: + adds one by their code (yours is in Settings).</small>
+          <small id="friendsOff" hidden></small>
+        </div>
+        </section>
+        <section class="card" id="rooms">
+          <div class="section card-title" id="roomsTitle"><span>Rooms</span><button id="addRoomBtn" class="icon-btn" title="New room, or one a friend sent"><svg class="ic"><use href="#i-plus"/></svg></button></div>
+          <form id="addForm" hidden><input id="addInput" placeholder="Room name or room link" maxlength="300" autocomplete="off"><button id="addBtn" class="primary">Create room</button><small id="addError"></small></form>
+          <div id="roomList"></div>
+          <div id="roomMenu" hidden><button type="button" data-do="pin"></button><button type="button" data-do="up">Move up</button><button type="button" data-do="down">Move down</button><button type="button" data-do="remove"></button></div>
+          <small id="noRooms">No rooms yet. Click + to create one, or paste a link a friend sent you.</small>
+        </section>
+      </div>
+    </div>
     <div id="splitter" title="Drag to resize"></div>
     <section id="chat">
       <div id="messages"></div>
@@ -703,15 +737,171 @@ addEventListener('pointerup', () => {
 
 function removeRoom(room) {
   saveRooms(savedRooms().filter((r) => r.frag !== room.frag));
-  if (room.frag === joinedFrag) goTo(''); else renderRooms();
+  if (room.frag === viewFrag) goTo('');
+  else { if (!EMBED && room.frag === callFrag()) callCmd('leave'); renderRooms(); }
 }
 function ago(ms) {
   const m = Math.max(0, Math.floor(ms / 60000));
   return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.floor(m / 60)} h ago` : `${Math.floor(m / 1440)} d ago`;
 }
+// ---------- other rooms during a call ----------
+// In a call, other rooms open beside it: the call goes on in its room while we look at another one.
+// Two rooms at most: the call's and the one we look at. This page is one room; another one opens
+// in a frame over it (the same page, ?embed: no friends there, and it asks this page to move on).
+// Joining voice in one ends the call in the other; leaving a room we don't look at (no call in it)
+// leaves it for good. This page's own room can go too: then it's only home and the frames.
+const EMBED = new URLSearchParams(location.search).has('embed');
+const frames = new Map(); // frag → { frag, el, state: { label, voice, people } }
+let viewFrag = '';        // the room we look at ('' none: home)
+let selfGone = false;     // this page's own room left (the call or the view went elsewhere)
+let inBackground = false; // this room is in the background: its call's screens are silent
+let embedCall = null;     // in a frame: the call in the other room, as the page tells us
+const post = (f, msg) => f.el.contentWindow?.postMessage(msg, location.origin);
+
+function setAway(on) {
+  if (inBackground === on) return;
+  inBackground = on;
+  for (const t of document.querySelectorAll('.tile')) t.sound?.apply();
+}
+// a room's state, this page's or a frame's
+function roomState(frag) {
+  if (!frag) return null;
+  if (!EMBED && frames.has(frag)) return frames.get(frag).state;
+  if (frag === joinedFrag && joined) return { label: roomLabel, voice: me.voice, people: peers.size + 1 };
+  return null;
+}
+function callFrag() {
+  if (EMBED) return '';
+  if (!selfGone && joinedFrag && me.voice.on) return joinedFrag;
+  for (const [frag, f] of frames) if (f.state?.voice.on) return frag;
+  return '';
+}
+// the call, when it's in a room other than the one we look at
+function otherCall() {
+  if (EMBED) return embedCall;
+  const call = callFrag();
+  if (!call || call === viewFrag) return null;
+  const s = roomState(call);
+  return s && { label: s.label, people: s.people, muted: s.voice.muted, deaf: s.voice.deaf };
+}
+// mute, deafen, leave: for the call, wherever it is
+function callCmd(cmd) {
+  if (EMBED) return parent.postMessage({ hotaru: 'call-' + cmd }, location.origin);
+  const call = callFrag();
+  if (!call) return;
+  if (frames.has(call)) return post(frames.get(call), { hotaru: cmd });
+  if (cmd === 'mute') setMuted(!(me.voice.muted || me.voice.deaf));
+  else if (cmd === 'deaf') setDeaf(!me.voice.deaf);
+  else if (cmd === 'leave') leaveVoice();
+}
+function shellGo(frag) {
+  const call = callFrag();
+  if (frag) sessionStorage.removeItem('hotaru-stay-out');
+  else sessionStorage.setItem('hotaru-stay-out', '1');
+  if (frag && frag === viewFrag) return showRooms(false);
+  const old = viewFrag;
+  viewFrag = frag;
+  if (old && old !== call) endRoom(old); // the room we looked at: left (the call's stays)
+  if (frag && !(frag === joinedFrag && !selfGone) && !frames.has(frag)) openFrame(frag);
+  history.replaceState(null, '', location.pathname + (frag ? '#' + frag : ''));
+  showRooms(!frag);
+  roomChanged(true);
+}
+function openFrame(frag) {
+  const el = document.createElement('iframe');
+  el.className = 'room-frame';
+  el.allow = 'microphone; camera; display-capture; autoplay; fullscreen; clipboard-write';
+  el.src = location.pathname + '?embed#' + frag;
+  document.body.append(el);
+  frames.set(frag, { frag, el, state: null });
+}
+function endRoom(frag) {
+  const f = frames.get(frag);
+  if (f) { f.el.remove(); frames.delete(frag); }
+  else if (frag === joinedFrag && !selfGone) leaveSelf();
+}
+// this page's room: out of it for good (the frames go on)
+function leaveSelf() {
+  if (me.voice.on) leaveVoice();
+  selfGone = true;
+  joined = false;
+  joinedFrag = '';
+  session++; // (its server connection's events: no longer ours)
+  try { ws?.close(); } catch {}
+  for (const key of [...peers.keys()]) closePeer(key);
+  $('app').classList.remove('in-room');
+  $('app').classList.add('no-room');
+  document.title = 'hotaru';
+}
+// joining voice in `frag`: the call in any other room ends
+function endOtherCalls(frag) {
+  if (!selfGone && joinedFrag && joinedFrag !== frag && me.voice.on) leaveVoice();
+  for (const f of [...frames.values()]) if (f.frag !== frag && f.state?.voice.on) endRoom(f.frag);
+  tidy();
+}
+// rooms neither looked at nor in a call: left
+function tidy() {
+  for (const f of [...frames.values()]) if (f.frag !== viewFrag && !f.state?.voice.on) endRoom(f.frag);
+  if (!selfGone && joinedFrag && joinedFrag !== viewFrag && !me.voice.on) leaveSelf();
+}
+// something changed in a room: the page tidies up and tells the room we look at about the call
+let lastSent = '';
+function roomChanged(force = false) {
+  if (EMBED) {
+    const state = roomState(joinedFrag);
+    const msg = JSON.stringify(state);
+    if (state && (force || msg !== lastSent)) { lastSent = msg; parent.postMessage({ hotaru: 'state', state }, location.origin); }
+    renderCallPanel();
+    return;
+  }
+  if (!frames.size && !selfGone && viewFrag === joinedFrag) { renderCallPanel(); return; } // (the usual case: one room)
+  tidy();
+  const c = otherCall();
+  const msg = JSON.stringify(c);
+  const f = frames.get(viewFrag);
+  if (f && (force || msg !== f.sent)) { f.sent = msg; post(f, { hotaru: 'call', call: c }); }
+  renderCallPanel();
+  if (!$('home').hidden) renderHomeBar();
+}
+function renderCallPanel() {
+  const c = !me.voice.on && otherCall();
+  $('callPanel').hidden = !c;
+  if (c) $('callBack').textContent = `In call: ${c.label} · ${c.people}`;
+}
+$('callBack').onclick = () => (EMBED ? parent.postMessage({ hotaru: 'call-back' }, location.origin) : goTo(callFrag()));
+$('callLeave').onclick = () => callCmd('leave');
+window.addEventListener('message', (e) => {
+  const d = e.data;
+  if (e.origin !== location.origin || !d?.hotaru) return;
+  if (EMBED) {
+    if (e.source !== parent) return;
+    if (d.hotaru === 'call') { embedCall = d.call; applyVoice(); }
+    else if (d.hotaru === 'away') setAway(d.on);
+    else if (d.hotaru === 'mute') setMuted(!(me.voice.muted || me.voice.deaf));
+    else if (d.hotaru === 'deaf') setDeaf(!me.voice.deaf);
+    else if (d.hotaru === 'leave') leaveVoice();
+    return;
+  }
+  const f = [...frames.values()].find((x) => x.el.contentWindow === e.source);
+  if (!f) return;
+  if (d.hotaru === 'go') goTo(d.frag);
+  else if (d.hotaru === 'home') showRooms(true);
+  else if (d.hotaru === 'call-back') goTo(callFrag());
+  else if (d.hotaru.startsWith('call-')) callCmd(d.hotaru.slice(5));
+  else if (d.hotaru === 'state') {
+    const first = !f.state, was = f.state?.voice.on;
+    f.state = d.state;
+    if (d.state.voice.on && !was) endOtherCalls(f.frag);
+    roomChanged(first); // (a frame still loading missed what we said before)
+    applyVoice();
+  }
+});
+
 // to another room: a fresh page for it (everything of this one goes away cleanly); none: the
 // rooms list, without going back into the newest one
 function goTo(frag) {
+  if (EMBED) return parent.postMessage({ hotaru: 'go', frag }, location.origin);
+  if (callFrag()) return shellGo(frag);
   if (frag) sessionStorage.removeItem('hotaru-stay-out');
   else sessionStorage.setItem('hotaru-stay-out', '1');
   if (!frag) return location.replace(location.pathname); // (dropping the # loads the page anew)
@@ -719,11 +909,13 @@ function goTo(frag) {
   location.reload();
 }
 function renderRooms() {
+  shownCall = callFrag();
   const list = $('roomList');
   list.replaceChildren();
   const rooms = savedRooms();
   rooms.forEach((room, i) => {
-    const current = joinedFrag === room.frag;
+    const current = viewFrag === room.frag;
+    const inCall = room.frag === callFrag();
     const row = document.createElement('div');
     row.className = 'room-row' + (current ? ' current' : '');
     const text = document.createElement('span');
@@ -744,7 +936,9 @@ function renderRooms() {
       pin.classList.add('pin');
       row.append(pin);
     }
-    row.append(text, x);
+    row.append(text);
+    if (inCall) row.append(Object.assign(document.createElement('b'), { className: 'in-call', textContent: 'in call' }));
+    row.append(x);
     list.append(row);
   });
   $('noRooms').hidden = rooms.length > 0 || !$('addForm').hidden;
@@ -754,16 +948,33 @@ function renderRooms() {
       : 'Create a room with the + on the left, or paste a link a friend sent you.';
   }
 }
+// home: friends and rooms in the middle of the window. In a room, it stays (its people and the
+// call's buttons in the sidebar) and a bar on top leads back to it; outside one, home is all there is.
 function showRooms(on) {
-  $('app').classList.toggle('rooms-view', on);
-  $('members').hidden = on;
-  $('rooms').hidden = !on;
-  $('sideTitle').firstElementChild.textContent = on ? 'Friends' : 'In this room';
-  $('roomsBtn').replaceChildren(icon(on ? 'users' : 'bookmark'));
-  $('roomsBtn').title = on ? 'People in this room' : 'Rooms';
-  if (on) { renderRooms(); renderFriends(); }
+  if (!on && !EMBED && !viewFrag) return; // no room to go back to
+  if (!EMBED) {
+    // the sidebar is this page's room: not when we look at another (or none)
+    $('app').classList.toggle('no-room', selfGone || !joinedFrag || viewFrag !== joinedFrag);
+    for (const [frag, f] of frames) f.el.classList.toggle('off', on || frag !== viewFrag);
+    for (const [frag, f] of frames) post(f, { hotaru: 'away', on: frag !== viewFrag });
+    setAway(!!viewFrag && viewFrag !== joinedFrag);
+  }
+  $('app').classList.toggle('home-view', on);
+  $('home').hidden = !on;
+  $('roomsBtn').classList.toggle('on', on);
+  $('roomsBtn').title = on ? 'Back to the room' : 'Home: friends and rooms';
+  if (on) { renderRooms(); renderFriends(); renderHomeBar(); }
 }
-$('roomsBtn').onclick = () => showRooms(!$('app').classList.contains('rooms-view'));
+// home's top: our name; the rooms again when the call moved (its room is marked)
+let shownCall = '';
+function renderHomeBar() {
+  $('homeName').textContent = myName;
+  if (callFrag() !== shownCall) renderRooms();
+}
+$('roomsBtn').onclick = () => {
+  if (EMBED) return parent.postMessage({ hotaru: 'home' }, location.origin);
+  showRooms(!$('app').classList.contains('home-view'));
+};
 $('addRoomBtn').onclick = () => {
   const form = $('addForm');
   form.hidden = !form.hidden;
@@ -784,7 +995,7 @@ $('addForm').onsubmit = (e) => {
   if (text.includes('#')) {
     const room = parseFragment(text.slice(text.indexOf('#')));
     if (!room) { $('addError').textContent = "That link isn't a room link."; return; }
-    if (room.frag === joinedFrag) { $('addError').textContent = "You're already in this room."; return; }
+    if (room.frag === viewFrag) { $('addError').textContent = "You're already in this room."; return; }
     goTo(room.frag);
   } else {
     goTo(newFragment(text));
@@ -866,6 +1077,8 @@ function memberRow(name, cls, tag) {
 }
 
 function renderMembers() {
+  roomChanged();
+  if (!$('home').hidden) renderHomeBar();
   const box = $('members');
   const self = memberRow(`${myName} (you)`, 'self connected' + (me.speaking ? ' speaking' : ''), { sharing: !!localStream, camera: !!cameraStream, voice: me.voice, who: myName, me: true });
   self.title = 'Your picture';
@@ -879,7 +1092,7 @@ function renderMembers() {
     const cls = st === 'connected' ? 'connected' : st === 'failed' ? 'failed' : 'connecting';
     const text = [p.relay && 'relay', st === 'failed' && 'failed'].filter(Boolean).join(' · ');
     const talking = p.speaking && p.voiceState?.on && !p.voiceState.muted;
-    const row = memberRow(p.name, cls + ' peer' + (talking ? ' speaking' : ''), { sharing: p.streams.size > 0, camera: p.cameras.size > 0, text, voice: p.voiceState, gain: voiceVolumes[p.name] || 0,
+    const row = memberRow(p.name, cls + ' peer' + (talking ? ' speaking' : ''), { sharing: p.streams.size > 0 || !!p.voiceState?.sharing, camera: p.cameras.size > 0 || !!p.voiceState?.camera, text, voice: p.voiceState, gain: voiceVolumes[p.name] || 0,
       voiceOff: mutedVoices.has(p.name), hidden: hiddenScreens.has(p.name) });
     row.title = 'Mute, hide or set their volume';
     row.onclick = (e) => { e.stopPropagation(); openVolume(p, row); };
@@ -909,12 +1122,17 @@ let focus = null; // key of the stream shown alone, or null = all of them
 
 function layout() {
   const stage = $('stage');
-  const tiles = [...stage.querySelectorAll('.tile:not(.hidden-by-me)')];
+  // outside the call, nobody else's screen shows (newer versions don't even send it)
+  stage.classList.toggle('outside', !me.voice.on);
+  const tiles = [...stage.querySelectorAll('.tile:not(.hidden-by-me)')].filter((t) => me.voice.on || t.dataset.peer === 'me');
   if (focus && !tiles.some((t) => t.dataset.key === focus)) focus = null;
   $('empty').style.display = tiles.length ? 'none' : '';
+  const sharing = [...peers.values()].filter((p) => p.streams.size || p.cameras.size || p.voiceState?.sharing || p.voiceState?.camera).map((p) => p.name);
   // only screens we've hidden (the person menu): say so, the same as the app
   const hidden = [...peers.values()].filter((p) => (p.streams.size || p.cameras.size) && hiddenScreens.has(p.name)).map((p) => p.name);
-  $('empty').textContent = !hidden.length ? 'Nobody is sharing yet.' : hidden.length === 1
+  $('empty').textContent = !me.voice.on && sharing.length
+    ? `${sharing.length === 1 ? `${sharing[0]} is` : `${sharing.length} people are`} sharing: join voice to watch.`
+    : !hidden.length ? 'Nobody is sharing yet.' : hidden.length === 1
     ? `${hidden[0]}'s screen is hidden. Click their name to show it.` : 'The screens shared are hidden. Click a name to show one.';
   stage.classList.toggle('single', !!focus);
   tiles.forEach((t) => t.classList.toggle('focus', t.dataset.key === focus));
@@ -1015,7 +1233,7 @@ function showTile(key, stream, label, isLocal, peerId = 'me') {
       sound.src.connect(sound.gain);
     };
     const apply = () => {
-      const on = !sound.muted && sound.level > 0;
+      const on = !sound.muted && sound.level > 0 && me.voice.on && !inBackground;
       const boosted = audioCtx.state === 'running' && sound.gain;
       // up to 100%: cubic, like Linux volume sliders (and the app), so halfway sounds half as
       // loud; above it, straight up to twice the signal
@@ -1579,7 +1797,8 @@ async function enterRoom(frag) {
   $('roomName').textContent = roomLabel;
   $('app').classList.add('in-room');
   $('noRoom').hidden = true;
-  history.replaceState(null, '', location.pathname + '#' + frag);
+  if (!EMBED) viewFrag = frag;
+  history.replaceState(null, '', location.pathname + location.search + '#' + frag);
   await deriveRoom(frag);
   loadHistory(); // this room's chat from before
   iceServers = await fetch('/ice').then((r) => r.json());
@@ -1589,10 +1808,10 @@ function start() {
   myName = localStorage.getItem('telinha-name') || '';
   $('nameEdit').value = myName;
   if (!window.isSecureContext) { $('noRoom').hidden = false; $('noRoom').firstElementChild.textContent = 'hotaru needs HTTPS (or localhost).'; return; }
-  startFriends();
+  if (!EMBED) startFriends();
   const frag = linked ? linked.frag : (!sessionStorage.getItem('hotaru-stay-out') && savedRooms()[0]?.frag);
   if (frag) enterRoom(frag);
-  else { $('noRoom').hidden = false; showRooms(true); }
+  else { $('app').classList.add('no-room'); showRooms(true); }
 }
 // the first time only: a name, then on (the click also lets the page play sound)
 if (localStorage.getItem('telinha-name')) {
@@ -1627,6 +1846,7 @@ let joined = false, reconnecting = false, retries = 0;
 const RETRY_SECONDS = [2, 4, 8, 15, 30];
 
 function connect() {
+  if (selfGone) return;
   const mine = ++session;
   const sock = new WebSocket(location.origin.replace(/^http/, 'ws'));
   ws = sock;
@@ -1700,7 +1920,7 @@ async function onServerMessage(msg) {
 }
 
 $('copyBtn').onclick = async () => {
-  await navigator.clipboard.writeText(location.href);
+  await navigator.clipboard.writeText(location.origin + location.pathname + '#' + joinedFrag);
   const b = $('copyBtn');
   b.replaceChildren(icon('check'));
   b.classList.add('copied');
@@ -1934,7 +2154,11 @@ async function onSignal(from, data) {
 }
 
 // ---------- screen sharing ----------
+// Screens (and cameras) are part of the call: they go only to people in voice, and only while we
+// are (PROTOCOL.md: Calls). Someone joining voice gets ours; leaving, they stop getting it.
+const inCall = (peer) => !!peer.voiceState?.on;
 function addLocalTracks(peer) {
+  if (!localStream || !inCall(peer) || peer.senders?.length || peer.orphan) return;
   peer.senders = localStream.getTracks().map((track) => {
     const isVideo = track.kind === 'video';
     const { sender } = peer.pc.addTransceiver(track, {
@@ -1956,6 +2180,7 @@ function addLocalTracks(peer) {
 
 $('shareBtn').onclick = async () => {
   if (!navigator.mediaDevices?.getDisplayMedia) return alert("This browser can't share its screen.");
+  if (!me.voice.on) return addSystem('Join voice to share your screen: screens are for the people in the call.');
   try {
     localStream = await navigator.mediaDevices.getDisplayMedia({
       video: { width: { ideal: WIDTH }, height: { ideal: HEIGHT }, frameRate: { ideal: FPS, max: FPS } },
@@ -1970,6 +2195,7 @@ $('shareBtn').onclick = async () => {
   peers.forEach((p) => { if (!p.deferTracks) addLocalTracks(p); });
   $('shareBtn').style.display = 'none';
   $('stopBtn').style.display = '';
+  announceVoice();
   renderMembers();
 };
 
@@ -1985,9 +2211,18 @@ function stopShare() {
   localStream = null;
   $('shareBtn').style.display = '';
   $('stopBtn').style.display = 'none';
+  announceVoice();
   renderMembers();
 }
 $('stopBtn').onclick = stopShare;
+
+// they left voice: our screen and camera stop going to them
+function dropCallTracks(peer) {
+  for (const s of peer.senders || []) { try { peer.pc.removeTrack(s); } catch {} }
+  peer.senders = [];
+  if (peer.cameraSender) { try { peer.pc.removeTrack(peer.cameraSender); } catch {} }
+  peer.cameraSender = null;
+}
 
 // ---------- camera (PROTOCOL.md: Camera) ----------
 // Our camera goes as one more video track, in a stream of its own (its id renamed to start with
@@ -1996,7 +2231,7 @@ const CAMERA = 'hotaru-camera-';
 let cameraStream = null;
 const cameraIds = new Set();
 function addCameraTrack(peer) {
-  if (!cameraStream || peer.cameraSender || peer.orphan) return;
+  if (!cameraStream || peer.cameraSender || peer.orphan || !inCall(peer)) return;
   const [track] = cameraStream.getVideoTracks();
   peer.cameraSender = peer.pc.addTransceiver(track, {
     direction: 'sendonly', streams: [cameraStream], sendEncodings: [{ maxBitrate: 1_500_000, maxFramerate: 30 }],
@@ -2016,6 +2251,7 @@ function showCamera(peer, stream, key) {
 }
 async function startCamera() {
   if (!navigator.mediaDevices?.getUserMedia) return addSystem("This browser can't use a camera.");
+  if (!me.voice.on) return addSystem('Join voice to turn your camera on: cameras are for the people in the call.');
   $('camBtn').disabled = true;
   $('camBtn').title = 'Starting camera…';
   try {
@@ -2032,6 +2268,7 @@ async function startCamera() {
   for (const p of peers.values()) if (!p.deferTracks) addCameraTrack(p);
   $('camBtn').title = 'Turn off camera';
   $('camBtn').classList.add('on');
+  announceVoice();
   renderMembers();
 }
 function stopCamera() {
@@ -2046,6 +2283,7 @@ function stopCamera() {
   cameraStream = null;
   $('camBtn').title = 'Turn on camera';
   $('camBtn').classList.remove('on');
+  announceVoice();
   renderMembers();
 }
 $('camBtn').onclick = () => (cameraStream ? stopCamera() : startCamera());
@@ -2258,37 +2496,55 @@ document.addEventListener('click', () => { $('volPop').hidden = true; volPeer = 
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { $('volPop').hidden = true; volPeer = null; } });
 
 function onVoiceState(peer, m) {
-  const st = { on: !!m.on, muted: !!m.muted, deaf: !!m.deaf };
+  const st = { on: !!m.on, muted: !!m.muted, deaf: !!m.deaf, sharing: !!m.sharing, camera: !!m.camera };
+  const wasOn = inCall(peer);
   const key = peer.cid || peer.key;
   const was = voiceSeen.get(key);
   // the first state we hear is how things are; after that, changes are news
   if (was !== undefined && was !== st.on) addNotice(`${peer.name} ${st.on ? 'joined' : 'left'} voice`);
   voiceSeen.set(key, st.on);
   peer.voiceState = st;
+  // they joined the call: our screen and camera go to them now; they left: no longer
+  if (st.on && !wasOn && !peer.deferTracks) { addLocalTracks(peer); addCameraTrack(peer); }
+  if (!st.on && wasOn) dropCallTracks(peer);
   renderMembers();
+  layout();
 }
 
+// with whether we share a screen or a camera: people outside the call see it in the list
 function announceVoice() {
-  for (const p of peers.values()) dcSend(p, { type: 'voice', ...me.voice });
+  for (const p of peers.values()) dcSend(p, { type: 'voice', ...me.voice, sharing: !!localStream, camera: !!cameraStream });
 }
 
 // the mic sends sound only while we're neither muted nor deafened
 function applyVoice() {
   voiceStream?.getAudioTracks().forEach((t) => { t.enabled = !(me.voice.muted || me.voice.deaf) && gate.open; });
   for (const p of peers.values()) applyVoiceVolume(p);
-  const { on, muted, deaf } = me.voice;
+  const { on } = me.voice;
+  const elsewhere = !on && otherCall(); // in a call in another room: its mute and deafen
+  const { muted, deaf } = elsewhere || me.voice;
   $('voiceBtn').style.display = on ? 'none' : '';
   $('leaveVoiceBtn').style.display = on ? '' : 'none';
   // out of voice they still work: you join already muted or deafened
   $('micBtn').replaceChildren(icon(muted || deaf ? 'mic-off' : 'mic'));
   $('micBtn').classList.toggle('off', muted || deaf);
-  $('micBtn').classList.toggle('dim', !on);
+  $('micBtn').classList.toggle('dim', !on && !elsewhere);
   $('micBtn').title = (muted || deaf ? 'Unmute' : on ? 'Mute' : 'Mute before joining') + ' (Ctrl+Shift+M)';
   $('deafBtn').replaceChildren(icon(deaf ? 'headphones-off' : 'headphones'));
   $('deafBtn').classList.toggle('off', deaf);
-  $('deafBtn').classList.toggle('dim', !on);
+  $('deafBtn').classList.toggle('dim', !on && !elsewhere);
   $('deafBtn').title = (deaf ? 'Undeafen' : on ? 'Deafen' : 'Deafen before joining') + ' (Ctrl+Shift+D)';
+  // sharing and the camera are for the people in the call
+  $('shareBtn').disabled = !on;
+  $('shareBtn').title = on ? 'Share screen' : 'Join voice to share your screen';
+  if (!cameraStream) {
+    $('camBtn').disabled = !on;
+    $('camBtn').title = on ? 'Turn on camera' : 'Join voice to turn your camera on';
+  }
+  // others' screens: seen and heard only in the call
+  for (const t of document.querySelectorAll('.tile')) t.sound?.apply();
   renderMembers();
+  layout();
 }
 
 // ---- when the microphone goes out: voice activity above a sensitivity, or push-to-talk ----
@@ -2399,6 +2655,7 @@ window.addEventListener('blur', () => { gate.talking = false; }); // a key let g
 
 async function joinVoice() {
   if (voiceStream || !joined) return;
+  if (!EMBED) endOtherCalls(joinedFrag); // (a room in a frame: its page does it, on our state)
   try {
     voiceStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
     noMic = false;
@@ -2421,6 +2678,9 @@ async function joinVoice() {
 
 function leaveVoice() {
   if (!voiceStream) return;
+  // screens and cameras are part of the call: leaving it ends ours
+  stopShare();
+  stopCamera();
   for (const p of peers.values()) {
     if (p.voiceSender) { try { p.pc.removeTrack(p.voiceSender); } catch {} }
     p.voiceSender = null;
@@ -2458,13 +2718,15 @@ function setDeaf(deaf) {
 
 $('voiceBtn').onclick = joinVoice;
 $('leaveVoiceBtn').onclick = leaveVoice;
-$('micBtn').onclick = () => setMuted(!(me.voice.muted || me.voice.deaf));
-$('deafBtn').onclick = () => setDeaf(!me.voice.deaf);
+const toggleMute = () => (!me.voice.on && otherCall() ? callCmd('mute') : setMuted(!(me.voice.muted || me.voice.deaf)));
+const toggleDeaf = () => (!me.voice.on && otherCall() ? callCmd('deaf') : setDeaf(!me.voice.deaf));
+$('micBtn').onclick = toggleMute;
+$('deafBtn').onclick = toggleDeaf;
 document.addEventListener('keydown', (e) => {
   if (!joined || !e.ctrlKey || !e.shiftKey) return; // out of voice too: join already muted
   const k = e.key.toLowerCase();
-  if (k === 'm') { e.preventDefault(); setMuted(!(me.voice.muted || me.voice.deaf)); }
-  else if (k === 'd') { e.preventDefault(); setDeaf(!me.voice.deaf); }
+  if (k === 'm') { e.preventDefault(); toggleMute(); }
+  else if (k === 'd') { e.preventDefault(); toggleDeaf(); }
 });
 applyVoice();
 

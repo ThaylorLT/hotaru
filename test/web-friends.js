@@ -90,6 +90,7 @@ const rows = (p) => p.$$eval('#friendList .friend-row', (els) => els.map((e) => 
     check('goes offline', !!(await until(async () => (await rows(a)).find((r) => r.startsWith('bia|offline')))), JSON.stringify(await rows(a)));
 
     // a third: in a room together, ana adds cai from the person menu
+    await a.evaluate(() => leaveVoice()); // (in a call, a new room would open beside it)
     await a.$eval('#addRoomBtn', (x) => x.click());
     await a.$eval('#addInput', (e) => { e.value = 'pals'; });
     await Promise.all([a.waitForNavigation(), a.$eval('#addBtn', (x) => x.click())]);

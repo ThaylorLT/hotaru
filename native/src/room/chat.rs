@@ -164,6 +164,7 @@ pub(super) fn setup_chat_channel(app: &Arc<App>, peer: &Arc<Peer>, dc: WebRTCDat
             // their friend code, for "Add friend" (checked when the server hands over their keys)
             let Some(peer) = weak_voice_peer.upgrade() else { return };
             if let Some(code) = frame["code"].as_str().and_then(crate::friends::normalize_code) {
+                *peer.code.lock().unwrap() = code.clone();
                 app.ui.event(Event::PeerCode { name: peer.name(), code });
             }
             return;
@@ -184,10 +185,49 @@ pub(super) fn setup_chat_channel(app: &Arc<App>, peer: &Arc<Peer>, dc: WebRTCDat
                 on: frame["on"].as_bool().unwrap_or(false),
                 muted: frame["muted"].as_bool().unwrap_or(false),
                 deaf: frame["deaf"].as_bool().unwrap_or(false),
+                sharing: frame["sharing"].as_bool().unwrap_or(false),
+                camera: frame["camera"].as_bool().unwrap_or(false),
             };
-            let changed = peer.voice_state.lock().unwrap().replace(state) != Some(state);
-            if changed {
+            let before = peer.voice_state.lock().unwrap().replace(state);
+            if before != Some(state) {
                 app.ui.event(Event::VoiceState { id: peer.key.clone(), name: peer.name(), state });
+            }
+            // they joined the call: our screen and camera go to them now; they left: no longer
+            let was_on = before.is_some_and(|s| s.on);
+            if state.on != was_on {
+                let (app, peer) = (app.clone(), peer.clone());
+                app.runtime.clone().spawn(async move {
+                    if state.on {
+                        // joining the call, their side adds its voice to our connection: let that
+                        // offer go through first (their voice arriving says it has). Both sides
+                        // offering at once mixes up webrtcbin's m-lines, and between two apps neither
+                        // can take its offer back (upstream behavior; PROTOCOL.md: WebRTC)
+                        for _ in 0..80 {
+                            if peer.voice_in.lock().unwrap().is_some() {
+                                break;
+                            }
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                        }
+                        for _ in 0..50 {
+                            if peer.signaling_state() == WebRTCSignalingState::Stable {
+                                break;
+                            }
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                        }
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                        if !super::media::in_call(&peer) {
+                            return; // left again meanwhile
+                        }
+                        let app2 = app.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            super::media::attach_media(&app2, &peer);
+                            super::camera::attach_camera(&app2, &peer);
+                        })
+                        .await;
+                    } else {
+                        let _ = tokio::task::spawn_blocking(move || super::media::detach_call(&app, &peer)).await;
+                    }
+                });
             }
             return;
         }

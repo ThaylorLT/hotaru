@@ -86,8 +86,13 @@ export component MainWindow inherits Window {
     callback call-no();
     callback copy-friend-code();
     in property <bool> code-copied;
-    in-out property <bool> saved-view: false; // the sidebar: false = who's in this room, true = rooms
-    property <bool> show-rooms: root.saved-view || !root.in-room;
+    in-out property <bool> saved-view: false; // home (friends and rooms) instead of the room we're in
+    // a call going on in another room (the window shows this one): its name ("" = none) and size
+    in property <string> call-room;
+    in property <int> call-people;
+    callback call-room-back();
+    callback call-room-leave();
+    property <bool> show-home: root.saved-view || !root.in-room;
     in property <string> room-label;
     in property <[Member]> members;
     in property <[Tile]> tiles;
@@ -345,9 +350,10 @@ export component MainWindow inherits Window {
         VerticalLayout {
             HorizontalLayout {
                 vertical-stretch: 1;
-                // sidebar
+                // sidebar: the room's people and the call's buttons (none on home outside a room)
                 Rectangle {
-                    width: 220px;
+                    width: root.in-room ? 220px : 0px;
+                    visible: root.in-room;
                     background: Theme.panel;
                     VerticalLayout {
                         Rectangle {
@@ -386,8 +392,8 @@ export component MainWindow inherits Window {
                                 if root.in-room: VerticalLayout {
                                     alignment: center;
                                     IconBtn {
-                                        // shows where a click goes: to the rooms, or back to the people
-                                        icon: root.saved-view ? @image-url("icons/users.svg") : @image-url("icons/bookmark.svg");
+                                        // home: friends and rooms (the room stays; its bar there leads back)
+                                        icon: @image-url("icons/home.svg");
                                         size: 16px;
                                         tint: root.saved-view ? Theme.accent : Theme.dim;
                                         clicked => {
@@ -403,7 +409,7 @@ export component MainWindow inherits Window {
                             padding-left: 10px;
                             padding-right: 8px;
                             Text {
-                                text: root.show-rooms ? "FRIENDS" : "IN THIS ROOM";
+                                text: "IN THIS ROOM";
                                 color: Theme.dim;
                                 font-size: 11px;
                                 font-weight: 600;
@@ -411,100 +417,10 @@ export component MainWindow inherits Window {
                                 height: 24px;
                                 vertical-alignment: bottom;
                                 horizontal-stretch: 1;
-                            }
-                            // add a friend by their code
-                            if root.show-rooms: VerticalLayout {
-                                alignment: end;
-                                IconBtn {
-                                    icon: @image-url("icons/plus.svg");
-                                    size: 16px;
-                                    tint: root.adding-friend ? Theme.accent : Theme.dim;
-                                    clicked => {
-                                        root.adding-friend = !root.adding-friend;
-                                        root.friend-text = "";
-                                    }
-                                }
-                            }
-                        }
-                        // friends: who's online, requests (✓ / ✗), and the + 's field
-                        if root.show-rooms: VerticalLayout {
-                            padding-left: 6px;
-                            padding-right: 6px;
-                            padding-bottom: 4px;
-                            spacing: 2px;
-                            if root.adding-friend: VerticalLayout {
-                                padding-left: 2px;
-                                padding-right: 2px;
-                                padding-bottom: 4px;
-                                spacing: 5px;
-                                Field {
-                                    init => { self.focus-it(); }
-                                    text <=> root.friend-text;
-                                    placeholder: "Their friend code";
-                                    accepted => { root.add-friend(root.friend-text); }
-                                }
-                                Btn {
-                                    text: "Send friend request";
-                                    primary: true;
-                                    clicked => { root.add-friend(root.friend-text); }
-                                }
-                                if root.friend-error != "": Text {
-                                    text: root.friend-error;
-                                    color: Theme.bad;
-                                    font-size: 12px;
-                                    wrap: word-wrap;
-                                }
-                            }
-                            if root.friend-rows.length == 0 && !root.adding-friend: Text {
-                                text: "No friends yet: + adds one by their code (yours is in Settings → Profile).";
-                                color: Theme.dim;
-                                font-size: 12px;
-                                wrap: word-wrap;
-                            }
-                            for f[i] in root.friend-rows: FriendRowView {
-                                friend: f;
-                                yes => { root.friend-yes(i); }
-                                no => { root.friend-no(i); }
-                                open => { root.friend-open(i); }
-                                call => { root.friend-call(i); }
-                            }
-                            if !root.friends-online && root.friend-rows.length > 0: Text {
-                                text: "Not connected: online status will show once it is.";
-                                color: Theme.dim;
-                                font-size: 11px;
-                                wrap: word-wrap;
-                            }
-                        }
-                        // rooms: their own title, and the + for a new room (or one a friend sent)
-                        if root.show-rooms: HorizontalLayout {
-                            padding-left: 10px;
-                            padding-right: 8px;
-                            Text {
-                                text: "ROOMS";
-                                color: Theme.dim;
-                                font-size: 11px;
-                                font-weight: 600;
-                                letter-spacing: 0.5px;
-                                height: 24px;
-                                vertical-alignment: bottom;
-                                horizontal-stretch: 1;
-                            }
-                            VerticalLayout {
-                                alignment: end;
-                                IconBtn {
-                                    icon: @image-url("icons/plus.svg");
-                                    size: 16px;
-                                    tint: root.adding ? Theme.accent : Theme.dim;
-                                    clicked => {
-                                        root.adding = !root.adding;
-                                        root.add-text = "";
-                                        root.add-edited("");
-                                    }
-                                }
                             }
                         }
                         Rectangle { height: 3px; }
-                        if !root.show-rooms: ScrollView {
+                        ScrollView {
                             vertical-stretch: 1;
                             VerticalLayout {
                                 alignment: start;
@@ -513,104 +429,6 @@ export component MainWindow inherits Window {
                                     voice-volume(percent) => { root.voice-volume(m.id, percent); }
                                     toggle(what) => { root.person-toggle(m.id, what); }
                                     change-picture => { root.choose-avatar(); }
-                                }
-                            }
-                        }
-                        // the rooms we've been in: click one to go there
-                        if root.show-rooms: VerticalLayout {
-                            vertical-stretch: 1;
-                            // the + : a room name makes a new room, a link joins that one
-                            if root.adding: VerticalLayout {
-                                padding-left: 8px;
-                                padding-right: 8px;
-                                padding-bottom: 6px;
-                                spacing: 5px;
-                                Field {
-                                    init => { self.focus-it(); }
-                                    text <=> root.add-text;
-                                    placeholder: "Room name or room link";
-                                    accepted => { root.add-room(root.add-text); }
-                                    edited(text) => { root.add-edited(text); }
-                                }
-                                Btn {
-                                    text: root.add-is-link ? "Join room" : "Create room";
-                                    primary: true;
-                                    clicked => { root.add-room(root.add-text); }
-                                }
-                                if root.add-error != "": Text {
-                                    text: root.add-error;
-                                    color: Theme.bad;
-                                    font-size: 12px;
-                                    wrap: word-wrap;
-                                }
-                            }
-                            ScrollView {
-                                vertical-stretch: 1;
-                                Rectangle {
-                                VerticalLayout {
-                                    padding-left: 8px;
-                                    padding-right: 8px;
-                                    spacing: 4px;
-                                    alignment: start;
-                                    if root.saved-rooms.length == 0 && !root.adding: Text {
-                                        text: "No rooms yet. Click + to create one, or paste a link a friend sent you.";
-                                        color: Theme.dim;
-                                        font-size: 12px;
-                                        wrap: word-wrap;
-                                    }
-                                    for r[i] in root.saved-rooms: SavedRoomRow {
-                                        text: r.text;
-                                        current: r.current && root.in-room;
-                                        clicked => {
-                                            if !(r.current && root.in-room) { root.switch-room(i); }
-                                            root.saved-view = false;
-                                        }
-                                        remove => { root.forget-room(i); }
-                                        pinned: r.pinned;
-                                        can-up: r.can-up;
-                                        can-down: r.can-down;
-                                        pin(on) => { root.pin-room(i, on); }
-                                        move(by) => { root.move-room(i, by); }
-                                        dragged: root.drag-from == i;
-                                        drag(dy) => {
-                                            root.drag-from = i;
-                                            root.drag-dy = dy;
-                                        }
-                                        dropped(dy) => {
-                                            root.drag-dy = dy;
-                                            if root.drag-to != i { root.drop-room(i, root.drag-to); }
-                                            root.drag-from = -1;
-                                        }
-                                    }
-                                }
-                                // while dragging: where it would land (a line), and the room itself under the mouse
-                                if root.drag-from >= 0: Rectangle {
-                                    x: 8px;
-                                    width: parent.width - 16px;
-                                    y: (root.drag-to > root.drag-from ? (root.drag-to + 1) * 32px - 3px : root.drag-to * 32px - 3px) + (root.drag-to == 0 && root.drag-to <= root.drag-from ? 2px : 0px);
-                                    height: 2px;
-                                    background: Theme.accent;
-                                }
-                                if root.drag-from >= 0: Rectangle {
-                                    x: 8px;
-                                    width: parent.width - 16px;
-                                    y: root.drag-from * 32px + root.drag-dy;
-                                    height: 28px;
-                                    border-radius: Theme.radius;
-                                    border-width: 1px;
-                                    border-color: Theme.accent;
-                                    background: Theme.popup;
-                                    drop-shadow-blur: 6px;
-                                    drop-shadow-color: #00000060;
-                                    Text {
-                                        x: 8px;
-                                        width: parent.width - 16px;
-                                        text: root.saved-rooms[root.drag-from].text;
-                                        color: Theme.text;
-                                        font-size: Theme.font;
-                                        overflow: elide;
-                                    }
-                                }
                                 }
                             }
                         }
@@ -646,6 +464,42 @@ export component MainWindow inherits Window {
                                 }
                             }
                         }
+                        // the call in another room: one click back to it, or leave it
+                        if root.call-room != "" && !root.in-voice: Rectangle {
+                            height: 36px;
+                            background: Theme.panel;
+                            Rectangle { y: 0; height: 1px; background: Theme.line; }
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 6px;
+                                spacing: 6px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Theme.ok; }
+                                }
+                                call-name := Text {
+                                    text: "In call: " + root.call-room + " · " + root.call-people;
+                                    color: call-ta.has-hover ? Theme.accent : Theme.text;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                    call-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.call-room-back(); }
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    IconBtn {
+                                        icon: @image-url("icons/leave.svg");
+                                        size: 15px;
+                                        hover-tint: Theme.bad;
+                                        clicked => { root.call-room-leave(); }
+                                    }
+                                }
+                            }
+                        }
                         if root.in-room: Rectangle { height: 1px; background: Theme.line; }
                         // mic, sound, camera, screen as icons; joining voice as the one wide button
                         tools := Rectangle {
@@ -668,15 +522,18 @@ export component MainWindow inherits Window {
                                         dim: !root.in-voice;
                                         clicked => { root.toggle-deaf(); }
                                     }
+                                    // camera and screen: for the people in the call (dim outside it)
                                     cam := ToolBtn {
                                         icon: @image-url("icons/camera.svg");
                                         on: root.camera-on;
+                                        dim: !root.in-voice && !root.camera-on;
                                         enabled: !root.camera-busy;
                                         clicked => { root.toggle-camera(); }
                                     }
                                     screen := ToolBtn {
                                         icon: @image-url("icons/screen.svg");
                                         on: root.sharing;
+                                        dim: !root.in-voice && !root.sharing;
                                         enabled: !root.share-busy;
                                         clicked => {
                                             if root.sharing { share-popup.show(); } else { root.share(); }
@@ -695,8 +552,8 @@ export component MainWindow inherits Window {
                             property <string> tip:
                                 mic.hovered ? ((root.voice-muted || root.voice-deaf ? "Unmute" : root.in-voice ? "Mute" : "Mute before joining") + " (Ctrl+Shift+M)")
                                 : sound.hovered ? ((root.voice-deaf ? "Undeafen" : root.in-voice ? "Deafen" : "Deafen before joining") + " (Ctrl+Shift+D)")
-                                : cam.hovered ? (root.camera-busy ? "Starting camera…" : root.camera-on ? "Turn off camera" : "Turn on camera")
-                                : screen.hovered ? (root.share-busy ? "Pick a screen…" : root.sharing ? "Switch or stop sharing" : "Share screen")
+                                : cam.hovered ? (root.camera-busy ? "Starting camera…" : root.camera-on ? "Turn off camera" : root.in-voice ? "Turn on camera" : "Join voice to turn your camera on")
+                                : screen.hovered ? (root.share-busy ? "Pick a screen…" : root.sharing ? "Switch or stop sharing" : root.in-voice ? "Share screen" : "Join voice to share your screen")
                                 : "";
                             if tools.tip != "": Rectangle {
                                 x: (parent.width - self.width) / 2;
@@ -741,253 +598,523 @@ export component MainWindow inherits Window {
                     Rectangle { x: parent.width - 1px; width: 1px; background: Theme.line; }
                 }
 
-                // center: tabs, screens, chat
-                VerticalLayout {
+                // center: the home screen, or the room (tabs, screens, chat); both stay, one shows
+                Rectangle {
                     horizontal-stretch: 1;
+                    VerticalLayout {
+                        visible: !root.show-home;
+                        width: parent.width;
+                        height: parent.height;
 
-                    Rectangle {
-                        height: 25px;
-                        background: Theme.panel;
-                        HorizontalLayout {
-                            alignment: start;
-                            for tab in root.tabs: TabButton {
-                                label: tab.label;
-                                active: tab.id == root.focused-id;
-                                clicked => {
-                                    root.focused-id = tab.id;
+                        Rectangle {
+                            height: 25px;
+                            background: Theme.panel;
+                            HorizontalLayout {
+                                alignment: start;
+                                for tab in root.tabs: TabButton {
+                                    label: tab.label;
+                                    active: tab.id == root.focused-id;
+                                    clicked => {
+                                        root.focused-id = tab.id;
+                                        root.focus-changed();
+                                    }
+                                }
+                            }
+                            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+                        }
+                        stage := Rectangle {
+                            vertical-stretch: 1;
+                            min-height: 60px;
+                            background: Theme.stage-bg;
+                            property <int> count: root.focused-id == "" ? root.tiles.length : 1;
+                            property <int> cols: count <= 1 ? 1 : count <= 4 ? 2 : 3;
+                            property <int> rows: ceil(count / cols);
+                            property <length> gap: 6px;
+                            property <length> cell-w: (self.width - gap * (cols + 1)) / cols;
+                            property <length> cell-h: (self.height - gap * (rows + 1)) / max(1, rows);
+                            if root.tiles.length == 0: Text {
+                                text: root.hidden-note != "" ? root.hidden-note : "Nobody is sharing yet.";
+                                color: Theme.glossy ? #9fcbeacc : Theme.dim;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            for tile[i] in root.tiles: TileView {
+                                property <int> slot: root.focused-id == "" ? i : 0;
+                                visible: root.focused-id == "" || tile.id == root.focused-id;
+                                tile: tile;
+                                focused: root.focused-id != "";
+                                x: stage.gap + mod(slot, stage.cols) * (stage.cell-w + stage.gap);
+                                y: stage.gap + floor(slot / stage.cols) * (stage.cell-h + stage.gap);
+                                width: stage.cell-w;
+                                height: stage.cell-h;
+                                toggle-focus => {
+                                    root.focused-id = root.focused-id == "" ? tile.id : "";
                                     root.focus-changed();
                                 }
+                                toggle-fullscreen => { root.enter-fullscreen(tile.id); }
+                                pop-out => { root.pop-out(tile.id); }
+                                volume-changed(v) => { root.set-volume(tile.id, v, false); }
+                                // unmuting from 0 brings it back to half, like the website
+                                toggle-mute => { root.set-volume(tile.id, tile.volume == 0 ? 1 : tile.volume, !(tile.muted || tile.volume == 0)); }
                             }
                         }
-                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
-                    }
-                    stage := Rectangle {
-                        vertical-stretch: 1;
-                        min-height: 60px;
-                        background: Theme.stage-bg;
-                        property <int> count: root.focused-id == "" ? root.tiles.length : 1;
-                        property <int> cols: count <= 1 ? 1 : count <= 4 ? 2 : 3;
-                        property <int> rows: ceil(count / cols);
-                        property <length> gap: 6px;
-                        property <length> cell-w: (self.width - gap * (cols + 1)) / cols;
-                        property <length> cell-h: (self.height - gap * (rows + 1)) / max(1, rows);
-                        if root.tiles.length == 0: Text {
-                            text: root.hidden-note != "" ? root.hidden-note : "Nobody is sharing yet.";
-                            color: Theme.glossy ? #9fcbeacc : Theme.dim;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
-                        for tile[i] in root.tiles: TileView {
-                            property <int> slot: root.focused-id == "" ? i : 0;
-                            visible: root.focused-id == "" || tile.id == root.focused-id;
-                            tile: tile;
-                            focused: root.focused-id != "";
-                            x: stage.gap + mod(slot, stage.cols) * (stage.cell-w + stage.gap);
-                            y: stage.gap + floor(slot / stage.cols) * (stage.cell-h + stage.gap);
-                            width: stage.cell-w;
-                            height: stage.cell-h;
-                            toggle-focus => {
-                                root.focused-id = root.focused-id == "" ? tile.id : "";
-                                root.focus-changed();
-                            }
-                            toggle-fullscreen => { root.enter-fullscreen(tile.id); }
-                            pop-out => { root.pop-out(tile.id); }
-                            volume-changed(v) => { root.set-volume(tile.id, v, false); }
-                            // unmuting from 0 brings it back to half, like the website
-                            toggle-mute => { root.set-volume(tile.id, tile.volume == 0 ? 1 : tile.volume, !(tile.muted || tile.volume == 0)); }
-                        }
-                    }
-                    // between the screens and the chat: drag it to make the chat taller or shorter
-                    Rectangle {
-                        height: 5px;
-                        background: split.has-hover || split.pressed ? Theme.panel2 : Theme.panel;
-                        Rectangle { y: 0; height: 1px; background: Theme.line; }
-                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
-                        split := TouchArea {
-                            mouse-cursor: row-resize;
-                            moved => {
-                                if self.pressed {
-                                    root.chat-height = clamp(root.chat-height - (self.mouse-y - self.pressed-y), 60px, max(60px, root.height - 220px));
-                                }
-                            }
-                            pointer-event(e) => {
-                                if e.kind == PointerEventKind.up && e.button == PointerEventButton.left {
-                                    root.chat-resized(root.chat-height / 1px);
-                                }
-                            }
-                        }
-                    }
-                    // chat
-                    VerticalLayout {
-                        height: min(root.chat-height, max(60px, root.height - 220px));
-                        chat-scroll := ScrollView {
-                            vertical-stretch: 1;
-                            scrolled => {
-                                if self.visible-height > 40px {
-                                    root.chat-stuck = self.content-y <= self.visible-height - self.content-height + 40px;
-                                }
-                            }
-                            // new lines, a window coming back from minimized: still at the bottom
-                            changed content-height => { if root.chat-stuck { root.scroll-chat-to-bottom(); } }
-                            changed visible-height => { if root.chat-stuck { root.scroll-chat-to-bottom(); } }
-                            VerticalLayout {
-                                padding-top: 3px;
-                                padding-bottom: 6px;
-                                alignment: start;
-                                for line in root.lines: ChatRow {
-                                    line: line;
-                                    flash: root.jump-id != "" && line.id == root.jump-id;
-                                    file-action(action) => { root.file-action(line.id, action); }
-                                    reply => { root.reply-to(line.id); chat-field.focus-it(); }
-                                    copy-text => { root.copy-line(line.id); }
-                                    jump(id) => { root.jump-to(id); }
-                                    flashed(y) => { root.chat-stuck = false; chat-scroll.content-y = max(min(0px, chat-scroll.visible-height - chat-scroll.content-height), min(0px, - y + 30px)); }
-                                }
-                            }
-                        }
+                        // between the screens and the chat: drag it to make the chat taller or shorter
                         Rectangle {
-                            height: 37px;
-                            background: Theme.panel;
+                            height: 5px;
+                            background: split.has-hover || split.pressed ? Theme.panel2 : Theme.panel;
                             Rectangle { y: 0; height: 1px; background: Theme.line; }
-                            IconBtn {
-                                x: 8px;
-                                y: (parent.height - self.height) / 2;
-                                size: 16px;
-                                icon: @image-url("icons/attach.svg");
-                                clicked => { root.attach-file(); }
-                            }
-                            emoji-btn := IconBtn {
-                                x: 32px;
-                                y: (parent.height - self.height) / 2;
-                                size: 16px;
-                                icon: @image-url("icons/smile.svg");
-                                clicked => { root.emoji-open = !root.emoji-open; }
-                            }
-                            // answering a message: above the message box (over "is typing")
-                            if root.replying-name != "": Rectangle {
-                                x: 0px;
-                                y: -self.height;
-                                width: parent.width;
-                                height: 24px;
-                                background: Theme.panel2;
-                                border-width: 1px;
-                                border-color: Theme.line;
-                                HorizontalLayout {
-                                    padding-left: 10px;
-                                    padding-right: 4px;
-                                    spacing: 5px;
-                                    Text { text: "Replying to"; color: Theme.dim; font-size: 12px; vertical-alignment: center; }
-                                    Text { text: root.replying-name; color: Theme.text; font-size: 12px; font-weight: 600; vertical-alignment: center; }
-                                    Text { text: root.replying-text; color: Theme.dim; font-size: 12px; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
-                                    Rectangle {
-                                        width: 22px;
-                                        border-radius: 3px;
-                                        background: cx.has-hover ? Theme.hover : transparent;
-                                        Icon { source: @image-url("icons/x.svg"); width: 12px; height: 12px; }
-                                        cx := TouchArea {
-                                            mouse-cursor: pointer;
-                                            clicked => { root.cancel-reply(); }
-                                        }
+                            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+                            split := TouchArea {
+                                mouse-cursor: row-resize;
+                                moved => {
+                                    if self.pressed {
+                                        root.chat-height = clamp(root.chat-height - (self.mouse-y - self.pressed-y), 60px, max(60px, root.height - 220px));
+                                    }
+                                }
+                                pointer-event(e) => {
+                                    if e.kind == PointerEventKind.up && e.button == PointerEventButton.left {
+                                        root.chat-resized(root.chat-height / 1px);
                                     }
                                 }
                             }
-                            // who is typing: just above the message box, over the chat's last line
-                            if root.typing != "": Rectangle {
-                                x: 6px;
-                                y: -self.height - 2px - (root.replying-name != "" ? 24px : 0px);
-                                width: typing-row.preferred-width + 12px;
-                                height: 18px;
+                        }
+                        // chat
+                        VerticalLayout {
+                            height: min(root.chat-height, max(60px, root.height - 220px));
+                            chat-scroll := ScrollView {
+                                vertical-stretch: 1;
+                                scrolled => {
+                                    if self.visible-height > 40px {
+                                        root.chat-stuck = self.content-y <= self.visible-height - self.content-height + 40px;
+                                    }
+                                }
+                                // new lines, a window coming back from minimized: still at the bottom
+                                changed content-height => { if root.chat-stuck { root.scroll-chat-to-bottom(); } }
+                                changed visible-height => { if root.chat-stuck { root.scroll-chat-to-bottom(); } }
+                                VerticalLayout {
+                                    padding-top: 3px;
+                                    padding-bottom: 6px;
+                                    alignment: start;
+                                    for line in root.lines: ChatRow {
+                                        line: line;
+                                        flash: root.jump-id != "" && line.id == root.jump-id;
+                                        file-action(action) => { root.file-action(line.id, action); }
+                                        reply => { root.reply-to(line.id); chat-field.focus-it(); }
+                                        copy-text => { root.copy-line(line.id); }
+                                        jump(id) => { root.jump-to(id); }
+                                        flashed(y) => { root.chat-stuck = false; chat-scroll.content-y = max(min(0px, chat-scroll.visible-height - chat-scroll.content-height), min(0px, - y + 30px)); }
+                                    }
+                                }
+                            }
+                            Rectangle {
+                                height: 37px;
                                 background: Theme.panel;
-                                border-radius: 3px;
-                                typing-row := HorizontalLayout {
-                                    x: 6px;
-                                    Text { text: root.typing; color: Theme.dim; font-size: 11px; vertical-alignment: center; }
-                                    // three dots taking turns to light up
-                                    for i in 3: Text {
-                                        text: ".";
-                                        color: Theme.dim;
-                                        font-size: 11px;
-                                        font-weight: 700;
-                                        vertical-alignment: center;
-                                        opacity: mod(animation-tick() / 1ms - i * 200, 1200) < 400 ? 1 : 0.3;
-                                    }
+                                Rectangle { y: 0; height: 1px; background: Theme.line; }
+                                IconBtn {
+                                    x: 8px;
+                                    y: (parent.height - self.height) / 2;
+                                    size: 16px;
+                                    icon: @image-url("icons/attach.svg");
+                                    clicked => { root.attach-file(); }
                                 }
-                            }
-                            // the emoji picker: just above the message box (drawn over the chat)
-                            if root.emoji-open: Rectangle {
-                                x: 4px;
-                                y: -self.height - 4px;
-                                width: 8 * 32px + 12px;
-                                height: ceil(root.emoji.length / 8) * 32px + 12px;
-                                background: Theme.popup;
-                                border-width: 1px;
-                                border-color: Theme.line;
-                                border-radius: 4px;
-                                drop-shadow-blur: 8px;
-                                drop-shadow-color: #00000060;
-                                TouchArea { } // clicks between the emoji don't reach the chat
-                                for e[i] in root.emoji: Rectangle {
-                                    x: 6px + mod(i, 8) * 32px;
-                                    y: 6px + floor(i / 8) * 32px;
-                                    width: 32px;
-                                    height: 32px;
-                                    border-radius: 4px;
-                                    background: eta.has-hover ? Theme.hover : transparent;
-                                    Text { text: e; font-size: 18px; horizontal-alignment: center; vertical-alignment: center; }
-                                    eta := TouchArea {
-                                        mouse-cursor: pointer;
-                                        clicked => {
-                                            chat-field.add(e);
-                                            root.emoji-open = false;
-                                        }
-                                    }
+                                emoji-btn := IconBtn {
+                                    x: 32px;
+                                    y: (parent.height - self.height) / 2;
+                                    size: 16px;
+                                    icon: @image-url("icons/smile.svg");
+                                    clicked => { root.emoji-open = !root.emoji-open; }
                                 }
-                            }
-                            // shortcode suggestions: just above the message box
-                            if root.suggestions.length > 0: Rectangle {
-                                x: 58px;
-                                y: -self.height - 4px;
-                                width: min(280px, parent.width - 64px);
-                                height: root.suggestions.length * 28px + 8px;
-                                background: Theme.popup;
-                                border-width: 1px;
-                                border-color: Theme.line;
-                                border-radius: 4px;
-                                drop-shadow-blur: 8px;
-                                drop-shadow-color: #00000060;
-                                for s[i] in root.suggestions: Rectangle {
-                                    x: 4px;
-                                    y: 4px + i * 28px;
-                                    width: parent.width - 8px;
-                                    height: 28px;
-                                    border-radius: 3px;
-                                    background: i == root.suggestion-index ? Theme.hover : (sta.has-hover ? Theme.panel2 : transparent);
+                                // answering a message: above the message box (over "is typing")
+                                if root.replying-name != "": Rectangle {
+                                    x: 0px;
+                                    y: -self.height;
+                                    width: parent.width;
+                                    height: 24px;
+                                    background: Theme.panel2;
+                                    border-width: 1px;
+                                    border-color: Theme.line;
                                     HorizontalLayout {
-                                        padding-left: 6px;
-                                        spacing: 8px;
-                                        Text { text: s.emoji; font-size: 17px; vertical-alignment: center; width: 22px; }
-                                        Text { text: ":" + s.name + ":"; color: Theme.text; font-size: Theme.font; vertical-alignment: center; }
+                                        padding-left: 10px;
+                                        padding-right: 4px;
+                                        spacing: 5px;
+                                        Text { text: "Replying to"; color: Theme.dim; font-size: 12px; vertical-alignment: center; }
+                                        Text { text: root.replying-name; color: Theme.text; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                                        Text { text: root.replying-text; color: Theme.dim; font-size: 12px; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                                        Rectangle {
+                                            width: 22px;
+                                            border-radius: 3px;
+                                            background: cx.has-hover ? Theme.hover : transparent;
+                                            Icon { source: @image-url("icons/x.svg"); width: 12px; height: 12px; }
+                                            cx := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => { root.cancel-reply(); }
+                                            }
+                                        }
                                     }
-                                    sta := TouchArea {
-                                        mouse-cursor: pointer;
-                                        clicked => {
-                                            chat-field.set-text(s.completed);
-                                            root.chat-edited(s.completed);
+                                }
+                                // who is typing: just above the message box, over the chat's last line
+                                if root.typing != "": Rectangle {
+                                    x: 6px;
+                                    y: -self.height - 2px - (root.replying-name != "" ? 24px : 0px);
+                                    width: typing-row.preferred-width + 12px;
+                                    height: 18px;
+                                    background: Theme.panel;
+                                    border-radius: 3px;
+                                    typing-row := HorizontalLayout {
+                                        x: 6px;
+                                        Text { text: root.typing; color: Theme.dim; font-size: 11px; vertical-alignment: center; }
+                                        // three dots taking turns to light up
+                                        for i in 3: Text {
+                                            text: ".";
+                                            color: Theme.dim;
+                                            font-size: 11px;
+                                            font-weight: 700;
+                                            vertical-alignment: center;
+                                            opacity: mod(animation-tick() / 1ms - i * 200, 1200) < 400 ? 1 : 0.3;
+                                        }
+                                    }
+                                }
+                                // the emoji picker: just above the message box (drawn over the chat)
+                                if root.emoji-open: Rectangle {
+                                    x: 4px;
+                                    y: -self.height - 4px;
+                                    width: 8 * 32px + 12px;
+                                    height: ceil(root.emoji.length / 8) * 32px + 12px;
+                                    background: Theme.popup;
+                                    border-width: 1px;
+                                    border-color: Theme.line;
+                                    border-radius: 4px;
+                                    drop-shadow-blur: 8px;
+                                    drop-shadow-color: #00000060;
+                                    TouchArea { } // clicks between the emoji don't reach the chat
+                                    for e[i] in root.emoji: Rectangle {
+                                        x: 6px + mod(i, 8) * 32px;
+                                        y: 6px + floor(i / 8) * 32px;
+                                        width: 32px;
+                                        height: 32px;
+                                        border-radius: 4px;
+                                        background: eta.has-hover ? Theme.hover : transparent;
+                                        Text { text: e; font-size: 18px; horizontal-alignment: center; vertical-alignment: center; }
+                                        eta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                chat-field.add(e);
+                                                root.emoji-open = false;
+                                            }
+                                        }
+                                    }
+                                }
+                                // shortcode suggestions: just above the message box
+                                if root.suggestions.length > 0: Rectangle {
+                                    x: 58px;
+                                    y: -self.height - 4px;
+                                    width: min(280px, parent.width - 64px);
+                                    height: root.suggestions.length * 28px + 8px;
+                                    background: Theme.popup;
+                                    border-width: 1px;
+                                    border-color: Theme.line;
+                                    border-radius: 4px;
+                                    drop-shadow-blur: 8px;
+                                    drop-shadow-color: #00000060;
+                                    for s[i] in root.suggestions: Rectangle {
+                                        x: 4px;
+                                        y: 4px + i * 28px;
+                                        width: parent.width - 8px;
+                                        height: 28px;
+                                        border-radius: 3px;
+                                        background: i == root.suggestion-index ? Theme.hover : (sta.has-hover ? Theme.panel2 : transparent);
+                                        HorizontalLayout {
+                                            padding-left: 6px;
+                                            spacing: 8px;
+                                            Text { text: s.emoji; font-size: 17px; vertical-alignment: center; width: 22px; }
+                                            Text { text: ":" + s.name + ":"; color: Theme.text; font-size: Theme.font; vertical-alignment: center; }
+                                        }
+                                        sta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                chat-field.set-text(s.completed);
+                                                root.chat-edited(s.completed);
+                                            }
+                                        }
+                                    }
+                                }
+                                chat-field := Field {
+                                    x: 58px;
+                                    y: (parent.height - self.height) / 2;
+                                    width: parent.width - 64px;
+                                    placeholder: "Message";
+                                    edited(text) => { root.chat-edited(text); }
+                                    accepted(text) => {
+                                        if text != "" {
+                                            root.send-chat(text);
+                                            self.text = "";
+                                            root.chat-edited("");
                                         }
                                     }
                                 }
                             }
-                            chat-field := Field {
-                                x: 58px;
-                                y: (parent.height - self.height) / 2;
-                                width: parent.width - 64px;
-                                placeholder: "Message";
-                                edited(text) => { root.chat-edited(text); }
-                                accepted(text) => {
-                                    if text != "" {
-                                        root.send-chat(text);
-                                        self.text = "";
-                                        root.chat-edited("");
+                        }
+                    }
+                    // home: friends and rooms side by side (and, in a room, the way back to it)
+                    Rectangle {
+                        visible: root.show-home;
+                        width: parent.width;
+                        height: parent.height;
+                        background: Theme.bg;
+                        VerticalLayout {
+                            padding: 20px;
+                            spacing: 14px;
+                            // hotaru, you, the settings
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text {
+                                    text: "hotaru";
+                                    font-size: 20px;
+                                    font-weight: 600;
+                                    color: Theme.text;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                                Text {
+                                    text: root.my-saved-name;
+                                    color: Theme.dim;
+                                    vertical-alignment: center;
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    IconBtn {
+                                        icon: @image-url("icons/settings.svg");
+                                        size: 18px;
+                                        clicked => { root.open-settings(); }
+                                    }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 14px;
+                                vertical-stretch: 1;
+                                // friends: who's online, requests (✓ / ✗), and the + 's field
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 100px;
+                                    border-radius: Theme.radius;
+                                    background: Theme.panel;
+                                    border-width: 1px;
+                                    border-color: Theme.line;
+                                    VerticalLayout {
+                                        padding: 10px;
+                                        spacing: 6px;
+                                        HorizontalLayout {
+                                            padding-left: 4px;
+                                            Text {
+                                                text: "FRIENDS";
+                                                color: Theme.dim;
+                                                font-size: 12px;
+                                                font-weight: 600;
+                                                letter-spacing: 0.5px;
+                                                height: 26px;
+                                                vertical-alignment: center;
+                                                horizontal-stretch: 1;
+                                            }
+                                            // add a friend by their code
+                                            VerticalLayout {
+                                                alignment: center;
+                                                IconBtn {
+                                                    icon: @image-url("icons/plus.svg");
+                                                    size: 16px;
+                                                    tint: root.adding-friend ? Theme.accent : Theme.dim;
+                                                    clicked => {
+                                                        root.adding-friend = !root.adding-friend;
+                                                        root.friend-text = "";
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        VerticalLayout {
+                                            padding-left: 6px;
+                                            padding-right: 6px;
+                                            padding-bottom: 4px;
+                                            spacing: 2px;
+                                            if root.adding-friend: VerticalLayout {
+                                                padding-left: 2px;
+                                                padding-right: 2px;
+                                                padding-bottom: 4px;
+                                                spacing: 5px;
+                                                Field {
+                                                    init => { self.focus-it(); }
+                                                    text <=> root.friend-text;
+                                                    placeholder: "Their friend code";
+                                                    accepted => { root.add-friend(root.friend-text); }
+                                                }
+                                                Btn {
+                                                    text: "Send friend request";
+                                                    primary: true;
+                                                    clicked => { root.add-friend(root.friend-text); }
+                                                }
+                                                if root.friend-error != "": Text {
+                                                    text: root.friend-error;
+                                                    color: Theme.bad;
+                                                    font-size: 12px;
+                                                    wrap: word-wrap;
+                                                }
+                                            }
+                                            if root.friend-rows.length == 0 && !root.adding-friend: Text {
+                                                text: "No friends yet: + adds one by their code (yours is in Settings → Profile).";
+                                                color: Theme.dim;
+                                                font-size: 12px;
+                                                wrap: word-wrap;
+                                            }
+                                            for f[i] in root.friend-rows: FriendRowView {
+                                                friend: f;
+                                                yes => { root.friend-yes(i); }
+                                                no => { root.friend-no(i); }
+                                                open => { root.friend-open(i); }
+                                                call => { root.friend-call(i); }
+                                            }
+                                            if !root.friends-online && root.friend-rows.length > 0: Text {
+                                                text: "Not connected: online status will show once it is.";
+                                                color: Theme.dim;
+                                                font-size: 11px;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+                                        Rectangle { vertical-stretch: 1; }
+                                    }
+                                }
+                                // the rooms we've been in: click one to go there
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    preferred-width: 100px;
+                                    border-radius: Theme.radius;
+                                    background: Theme.panel;
+                                    border-width: 1px;
+                                    border-color: Theme.line;
+                                    VerticalLayout {
+                                        padding: 10px;
+                                        spacing: 6px;
+                                        HorizontalLayout {
+                                            padding-left: 4px;
+                                            Text {
+                                                text: "ROOMS";
+                                                color: Theme.dim;
+                                                font-size: 12px;
+                                                font-weight: 600;
+                                                letter-spacing: 0.5px;
+                                                height: 26px;
+                                                vertical-alignment: center;
+                                                horizontal-stretch: 1;
+                                            }
+                                            VerticalLayout {
+                                                alignment: center;
+                                                IconBtn {
+                                                    icon: @image-url("icons/plus.svg");
+                                                    size: 16px;
+                                                    tint: root.adding ? Theme.accent : Theme.dim;
+                                                    clicked => {
+                                                        root.adding = !root.adding;
+                                                        root.add-text = "";
+                                                        root.add-edited("");
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        VerticalLayout {
+                                            vertical-stretch: 1;
+                                            // the + : a room name makes a new room, a link joins that one
+                                            if root.adding: VerticalLayout {
+                                                padding-left: 8px;
+                                                padding-right: 8px;
+                                                padding-bottom: 6px;
+                                                spacing: 5px;
+                                                Field {
+                                                    init => { self.focus-it(); }
+                                                    text <=> root.add-text;
+                                                    placeholder: "Room name or room link";
+                                                    accepted => { root.add-room(root.add-text); }
+                                                    edited(text) => { root.add-edited(text); }
+                                                }
+                                                Btn {
+                                                    text: root.add-is-link ? "Join room" : "Create room";
+                                                    primary: true;
+                                                    clicked => { root.add-room(root.add-text); }
+                                                }
+                                                if root.add-error != "": Text {
+                                                    text: root.add-error;
+                                                    color: Theme.bad;
+                                                    font-size: 12px;
+                                                    wrap: word-wrap;
+                                                }
+                                            }
+                                            ScrollView {
+                                                vertical-stretch: 1;
+                                                Rectangle {
+                                                VerticalLayout {
+                                                    padding-left: 8px;
+                                                    padding-right: 8px;
+                                                    spacing: 4px;
+                                                    alignment: start;
+                                                    if root.saved-rooms.length == 0 && !root.adding: Text {
+                                                        text: "No rooms yet. Click + to create one, or paste a link a friend sent you.";
+                                                        color: Theme.dim;
+                                                        font-size: 12px;
+                                                        wrap: word-wrap;
+                                                    }
+                                                    for r[i] in root.saved-rooms: SavedRoomRow {
+                                                        text: r.text;
+                                                        current: r.current && root.in-room;
+                                                        in-call: r.in-call;
+                                                        clicked => {
+                                                            if !(r.current && root.in-room) { root.switch-room(i); }
+                                                            root.saved-view = false;
+                                                        }
+                                                        remove => { root.forget-room(i); }
+                                                        pinned: r.pinned;
+                                                        can-up: r.can-up;
+                                                        can-down: r.can-down;
+                                                        pin(on) => { root.pin-room(i, on); }
+                                                        move(by) => { root.move-room(i, by); }
+                                                        dragged: root.drag-from == i;
+                                                        drag(dy) => {
+                                                            root.drag-from = i;
+                                                            root.drag-dy = dy;
+                                                        }
+                                                        dropped(dy) => {
+                                                            root.drag-dy = dy;
+                                                            if root.drag-to != i { root.drop-room(i, root.drag-to); }
+                                                            root.drag-from = -1;
+                                                        }
+                                                    }
+                                                }
+                                                // while dragging: where it would land (a line), and the room itself under the mouse
+                                                if root.drag-from >= 0: Rectangle {
+                                                    x: 8px;
+                                                    width: parent.width - 16px;
+                                                    y: (root.drag-to > root.drag-from ? (root.drag-to + 1) * 32px - 3px : root.drag-to * 32px - 3px) + (root.drag-to == 0 && root.drag-to <= root.drag-from ? 2px : 0px);
+                                                    height: 2px;
+                                                    background: Theme.accent;
+                                                }
+                                                if root.drag-from >= 0: Rectangle {
+                                                    x: 8px;
+                                                    width: parent.width - 16px;
+                                                    y: root.drag-from * 32px + root.drag-dy;
+                                                    height: 28px;
+                                                    border-radius: Theme.radius;
+                                                    border-width: 1px;
+                                                    border-color: Theme.accent;
+                                                    background: Theme.popup;
+                                                    drop-shadow-blur: 6px;
+                                                    drop-shadow-color: #00000060;
+                                                    Text {
+                                                        x: 8px;
+                                                        width: parent.width - 16px;
+                                                        text: root.saved-rooms[root.drag-from].text;
+                                                        color: Theme.text;
+                                                        font-size: Theme.font;
+                                                        overflow: elide;
+                                                    }
+                                                }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }

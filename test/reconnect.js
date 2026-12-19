@@ -35,7 +35,7 @@ const fakeDisplay = () => {
 };
 
 function startNative(link, name) {
-  const proc = spawn(BIN, ['join', link, '--name', name], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, HOTARU_FAKE_SCREEN: '1' } });
+  const proc = spawn(BIN, ['join', link, '--name', name], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, HOTARU_FAKE_SCREEN: '1', HOTARU_FAKE_MIC: '1' } });
   const lines = [];
   for (const stream of [proc.stdout, proc.stderr]) {
     let buf = '';
@@ -72,6 +72,8 @@ function startNative(link, name) {
       await Promise.all([page.waitForNavigation(), page.$eval('#addBtn', (b) => b.click())]);
     }
     await page.waitForFunction(() => joined, { timeout: 15000 });
+    await page.$eval('#voiceBtn', (b) => b.click()); // in the call: screens go to the people in it
+    await page.waitForFunction(() => me.voice.on, { timeout: 10000 });
     return page;
   };
   const frames = (p, label) => p.evaluate((label) => {
@@ -96,6 +98,14 @@ function startNative(link, name) {
     n2 = startNative(link, 'Nativo2');
     const b = await open(link, 'Bia');
     check('everyone connects', !!(await until(async () => n1.has(/connected to Bia/) && n2.has(/connected to Bia/) && await settled(a, ['Nativo', 'Nativo2', 'Bia']), 30000)));
+    // one after the other: two apps changing their connection at the very same moment collide, and
+    // webrtcbin can't take back an offer (PROTOCOL.md: WebRTC)
+    n1.say('/voice');
+    await until(() => n1.has(/\[voice\] you: in voice/) && n2.has(/\[voice\] Nativo: in voice/));
+    await sleep(1500);
+    n2.say('/voice');
+    await until(() => n2.has(/\[voice\] you: in voice/) && n1.has(/\[voice\] Nativo2: in voice/));
+    await sleep(1500);
     n1.say('/share');
     await b.$eval('#shareBtn', (x) => x.click());
     const tilesInfo = (p) => p.evaluate(() => [...document.querySelectorAll('.tile')].map((t) => { const v = t.querySelector('video'); return `${t.dataset.key}:${t.querySelector(".label").textContent}:${v?.videoWidth}x${v?.videoHeight}:${v?.getVideoPlaybackQuality().totalVideoFrames}:${v?.paused}:${v?.readyState}`; }));

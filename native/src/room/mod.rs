@@ -307,6 +307,8 @@ struct Peer {
     voice_state: Mutex<Option<VoiceState>>,
     /// their profile picture, as they last sent it
     avatar: Mutex<String>,
+    /// their friend code, as they told us ("" until they do)
+    code: Mutex<String>,
     /// how loud we play their voice (Command::VoiceVolume)
     voice_gain: Mutex<f64>,
 }
@@ -376,6 +378,7 @@ pub async fn join(args: impl Iterator<Item = String>) -> Result<()> {
                 "/typing" => Command::Typing, // (for tests: the window sends it while you type)
                 cmd if cmd.starts_with("/avatar") => Command::Avatar(cmd[7..].trim().into()), // (tests)
                 "/leavevoice" => Command::LeaveVoice,
+                "/resync" => Command::Resync,
                 "/mute" => Command::Mute(true),
                 "/unmute" => Command::Mute(false),
                 "/deaf" => Command::Deafen(true),
@@ -511,6 +514,7 @@ pub async fn run(opts: Options, ui: Arc<dyn Frontend>, mut commands: mpsc::Unbou
                 Command::CameraOn(name) => start_camera(&worker, &name),
                 Command::CameraOff => stop_camera(&worker, "turned off"),
                 Command::Leave => break,
+                Command::Resync => resync(&worker),
                 Command::Settings(media) => change_settings(&worker, media),
                 Command::Rebuild(name) => {
                     if let Some(peer) = worker.all_peers().into_iter().find(|p| p.name() == name) {
@@ -773,4 +777,52 @@ async fn fetch_ice(origin: &str, ui: &dyn Frontend) -> Ice {
     }
     ui.event(Event::Info("room", format!("relay (TURN) {}", if ice.turn.is_empty() { "not available" } else { "available" })));
     ice
+}
+
+/// `Command::Resync`: the room as it is now, told again (the window shows it again).
+fn resync(app: &Arc<App>) {
+    let ui = &app.ui;
+    ui.event(Event::Joined { label: app.room.label.clone(), name: app.name.clone() });
+    // ours first: their screens show only once the window knows we're in the call
+    ui.event(Event::VoiceState { id: crate::events::ME.into(), name: app.name.clone(), state: *app.voice_state.lock().unwrap() });
+    for m in app.chat.lock().unwrap().log.iter().cloned() {
+        let mine = m.name == app.name;
+        ui.event(Event::Chat { msg: m, mine });
+    }
+    for peer in app.all_peers() {
+        let name = peer.name();
+        if name.is_empty() || name == "…" {
+            continue; // no hello yet: told when it comes
+        }
+        ui.event(Event::Peer { id: peer.key.clone(), name: name.clone(), change: PeerChange::Here });
+        if peer.webrtc.property::<gst_webrtc::WebRTCPeerConnectionState>("connection-state") == gst_webrtc::WebRTCPeerConnectionState::Connected {
+            ui.event(Event::Peer { id: peer.key.clone(), name: name.clone(), change: PeerChange::Connected });
+        }
+        if let Some(state) = *peer.voice_state.lock().unwrap() {
+            ui.event(Event::VoiceState { id: peer.key.clone(), name: name.clone(), state });
+        }
+        let avatar = peer.avatar.lock().unwrap().clone();
+        if !avatar.is_empty() {
+            ui.event(Event::Avatar { name: name.clone(), data: avatar });
+        }
+        let code = peer.code.lock().unwrap().clone();
+        if !code.is_empty() {
+            ui.event(Event::PeerCode { name: name.clone(), code });
+        }
+        let kinds: Vec<String> = peer.branches.lock().unwrap().keys().cloned().collect();
+        for kind in kinds {
+            match kind.as_str() {
+                "voice" => ui.event(Event::Hearing { name: name.clone() }),
+                "camera" => ui.event(Event::RemoteMedia { id: format!("{}/camera", peer.key), name: name.clone(), kind }),
+                _ => ui.event(Event::RemoteMedia { id: peer.key.clone(), name: name.clone(), kind }),
+            }
+        }
+    }
+    if let Some(share) = app.share.lock().unwrap().as_ref() {
+        ui.event(Event::Sharing { description: share.description.clone() });
+    }
+    if let Some(camera) = app.camera.lock().unwrap().as_ref() {
+        ui.event(Event::CameraOn { name: camera.name.clone() });
+    }
+    ui.event(Event::Resynced);
 }

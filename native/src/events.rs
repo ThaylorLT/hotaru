@@ -40,12 +40,15 @@ pub struct FileInfo {
     pub h: u32,
 }
 
-/// Someone's voice (PROTOCOL.md: Voice): in it, mic off, hearing nobody.
+/// Someone's voice (PROTOCOL.md: Voice): in it, mic off, hearing nobody; and whether they share a
+/// screen or a camera (which go only to people in the call, so the others learn it from this).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct VoiceState {
     pub on: bool,
     pub muted: bool,
     pub deaf: bool,
+    pub sharing: bool,
+    pub camera: bool,
 }
 
 /// The id `Event::VoiceState` and `Event::Speaking` use for ourselves.
@@ -156,6 +159,8 @@ pub enum Event {
     PickSource { sources: Vec<Source>, reply: oneshot::Sender<Option<usize>> },
     /// the room is over: we left, or the server connection dropped
     Closed { reason: String },
+    /// the end of a `Command::Resync`: everything as it is now has been told again
+    Resynced,
     /// A GIF shared in chat, downloaded by itself to play there (not into Downloads).
     Preview { id: String, path: std::path::PathBuf },
 }
@@ -208,6 +213,9 @@ pub enum Command {
     Settings(MediaSettings),
     /// tests (the terminal's /rebuild NAME): act as if our connection to them failed
     Rebuild(String),
+    /// tell everything again as it is now: who's here, voices, pictures, screens, the chat (the
+    /// window came back to this room after showing another one while it went on), then `Resynced`
+    Resync,
 }
 
 /// The settings menu's audio and stream choices.
@@ -392,6 +400,7 @@ impl Frontend for Terminal {
                 self.ask("share what?", &choices, "cancelled", reply, Some);
             }
             Event::Closed { reason } => println!("[room] {reason}"),
+            Event::Resynced => println!("[room] told again"),
         }
     }
 }
