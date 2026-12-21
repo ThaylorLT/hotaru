@@ -1754,22 +1754,19 @@ export component MainWindow inherits Window {
             }
         }
     }
-    // no room: what happened, and where to go (the sidebar's rooms)
-    if !root.in-room: Rectangle {
-        x: 220px;
+    // joining a room or showing a join error (don't cover the home screen otherwise)
+    if !root.in-room && (root.joining || root.join-error != ""): Rectangle {
+        x: 0;
         y: 0;
-        width: parent.width - 220px;
+        width: parent.width;
         height: parent.height - 22px;
         background: Theme.stage-bg;
-        TouchArea { } // nothing of the room underneath
+        TouchArea { } // nothing underneath while connecting or showing an error
         VerticalLayout {
             alignment: center;
             spacing: 10px;
             Text {
-                text: root.joining ? "Connecting…"
-                    : root.join-error != "" ? root.join-error
-                    : root.saved-rooms.length == 0 ? "Create a room with the + on the left, or paste a link a friend sent you."
-                    : "Pick a room on the left, or make a new one with the +.";
+                text: root.joining ? "Connecting…" : root.join-error;
                 color: root.join-error != "" ? Theme.bad : Theme.glossy ? #9fcbeacc : Theme.dim;
                 horizontal-alignment: center;
                 wrap: word-wrap;
