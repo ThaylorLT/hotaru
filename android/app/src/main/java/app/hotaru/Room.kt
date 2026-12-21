@@ -984,6 +984,7 @@ class Room(
     fun leave() {
         scope.launch {
             closed = true
+            micForKey?.let { key -> peers[key]?.let { dcSend(it, JSONObject().put("type", "micUnbound")) } }
             stopShareNow()
             if (me.on) {
                 micTrack?.dispose()

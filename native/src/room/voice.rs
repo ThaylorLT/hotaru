@@ -87,7 +87,9 @@ pub(super) fn join_voice(app: &Arc<App>) {
         Ok(voice) => voice,
         Err(e) => return app.problem("voice", format!("couldn't join voice: {e:#}")),
     };
-    if let Some(why) = voice.mic_missing() {
+    if let Some(why) = voice.mic_missing()
+        && app.phone_mic_cid.lock().unwrap().is_none()
+    {
         app.problem("voice", format!("no microphone, so you're in voice listening only: others can't hear you ({why})"));
     }
     *app.voice.lock().unwrap() = Some(voice);
@@ -149,7 +151,7 @@ pub(super) fn set_voice(app: &Arc<App>, change: impl FnOnce(&mut VoiceState)) {
         next
     };
     if let Some(voice) = app.voice.lock().unwrap().as_ref() {
-        voice.set_muted(state.muted || state.deaf);
+        voice.set_muted(phone_mic.is_some() || state.muted || state.deaf);
     }
     if let Some(mic_cid) = phone_mic {
         let msg = json!({ "type": "micControl", "muted": !state.on || state.muted || state.deaf }).to_string();

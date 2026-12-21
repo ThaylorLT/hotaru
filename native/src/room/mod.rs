@@ -550,6 +550,10 @@ pub async fn run(opts: Options, ui: Arc<dyn Frontend>, mut commands: mpsc::Unbou
                     worker.ui.event(Event::PhoneMicCode { code: String::new() });
                     if let Some(mic_cid) = worker.phone_mic_cid.lock().unwrap().take() {
                         worker.mic_owners.lock().unwrap().remove(&mic_cid);
+                        if let Some(voice) = worker.voice.lock().unwrap().as_ref() {
+                            let vs = *worker.voice_state.lock().unwrap();
+                            voice.set_muted(vs.muted || vs.deaf);
+                        }
                         broadcast(&worker, &json!({ "type": "micUnbound" }).to_string());
                         let peer_key = worker
                             .peers
@@ -778,6 +782,10 @@ fn close_peer(app: &Arc<App>, peer: &Arc<Peer>, change: PeerChange) {
         };
         app.mic_owners.lock().unwrap().retain(|mcid, owner| mcid != &peer_cid && owner != &peer_cid);
         if was_ours {
+            if let Some(voice) = app.voice.lock().unwrap().as_ref() {
+                let vs = *app.voice_state.lock().unwrap();
+                voice.set_muted(vs.muted || vs.deaf);
+            }
             broadcast(app, &json!({ "type": "micUnbound" }).to_string());
             app.ui.event(Event::PhoneMicBound { name: String::new() });
         }

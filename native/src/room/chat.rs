@@ -253,6 +253,9 @@ pub(super) fn setup_chat_channel(app: &Arc<App>, peer: &Arc<Peer>, dc: WebRTCDat
                     return;
                 }
                 *app.phone_mic_cid.lock().unwrap() = Some(mic_cid.clone());
+                if let Some(voice) = app.voice.lock().unwrap().as_ref() {
+                    voice.set_muted(true);
+                }
                 app.mic_owners.lock().unwrap().insert(mic_cid.clone(), app.cid.clone());
                 broadcast(&app, &json!({ "type": "micBound", "micCid": mic_cid }).to_string());
                 let muted = {
@@ -338,6 +341,10 @@ pub(super) fn setup_chat_channel(app: &Arc<App>, peer: &Arc<Peer>, dc: WebRTCDat
                 }
             };
             if was_ours {
+                if let Some(voice) = app.voice.lock().unwrap().as_ref() {
+                    let vs = *app.voice_state.lock().unwrap();
+                    voice.set_muted(vs.muted || vs.deaf);
+                }
                 broadcast(&app, &json!({ "type": "micUnbound" }).to_string());
                 app.ui.event(Event::PhoneMicBound { name: String::new() });
             }

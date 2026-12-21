@@ -2059,7 +2059,9 @@ function closePeer(key) {
     if (wasOurs) {
       phoneMicCid = null;
       phoneMicName = '';
+      phoneMicLastMuted = null;
       for (const q of peers.values()) if (q !== p) dcSend(q, { type: 'micUnbound' });
+      applyVoice();
       renderPhoneMic();
     }
     micOwners.delete(p.cid);
@@ -2482,6 +2484,7 @@ function disablePhoneMic() {
     phoneMicCid = null;
     phoneMicName = '';
     for (const p of peers.values()) dcSend(p, { type: 'micUnbound' });
+    applyVoice();
     renderMembers();
   }
   renderPhoneMic();
@@ -2504,6 +2507,7 @@ function onMicRequest(peer, code) {
   phoneMicName = peer.name;
   micOwners.set(peer.cid, cid);
   for (const p of peers.values()) dcSend(p, { type: 'micBound', micCid: peer.cid });
+  applyVoice();
   syncPhoneMicControl(true);
   renderPhoneMic();
   renderMembers();
@@ -2664,17 +2668,13 @@ function onVoiceState(peer, m) {
 
 // with whether we share a screen or a camera: people outside the call see it in the list
 function announceVoice() {
-  for (const p of peers.values()) {
-    dcSend(p, { type: 'voice', ...me.voice, sharing: !!localStream, camera: !!cameraStream });
-    if (phoneMicCid && p.cid === phoneMicCid) {
-      dcSend(p, { type: 'micControl', muted: !me.voice.on || me.voice.muted || me.voice.deaf });
-    }
-  }
+  for (const p of peers.values()) dcSend(p, { type: 'voice', ...me.voice, sharing: !!localStream, camera: !!cameraStream });
+  syncPhoneMicControl();
 }
 
-// the mic sends sound only while we're neither muted nor deafened
+// the mic sends sound only while we're neither muted nor deafened (muted locally while a phone mic is bound)
 function applyVoice() {
-  voiceStream?.getAudioTracks().forEach((t) => { t.enabled = !(me.voice.muted || me.voice.deaf) && gate.open; });
+  voiceStream?.getAudioTracks().forEach((t) => { t.enabled = !phoneMicCid && !(me.voice.muted || me.voice.deaf) && gate.open; });
   syncPhoneMicControl();
   for (const p of peers.values()) applyVoiceVolume(p);
   const { on } = me.voice;
@@ -2820,8 +2820,10 @@ async function joinVoice() {
     // no microphone (or no permission): in voice anyway, listening only, sending silence
     noMic = true;
     voiceStream = audioCtx.createMediaStreamDestination().stream;
-    me.voice.muted = true;
-    addSystem(`No microphone (${e.name === 'NotAllowedError' ? 'permission denied' : e.message || e.name}), so you're in voice listening only: others can't hear you.`);
+    if (!phoneMicCid) {
+      me.voice.muted = true;
+      addSystem(`No microphone (${e.name === 'NotAllowedError' ? 'permission denied' : e.message || e.name}), so you're in voice listening only: others can't hear you.`);
+    }
   }
   voiceIds.add(voiceStream.id);
   startGate();
@@ -2857,7 +2859,7 @@ function leaveVoice() {
 
 let noMic = false; // in voice without a microphone: listening only, muted
 function setMuted(muted) {
-  if (noMic && !muted) {
+  if (noMic && !phoneMicCid && !muted) {
     addSystem("No microphone: allow it in the browser (the icon in the address bar), then join voice again.");
     return;
   }
