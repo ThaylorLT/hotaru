@@ -679,7 +679,7 @@ class Room(
         friendCode?.let { dcSend(peer, JSONObject().put("type", "id").put("code", it)) }
     }
 
-    private fun voiceJson() = JSONObject().put("type", "voice").put("on", me.on).put("muted", me.muted).put("deaf", me.deaf)
+    private fun voiceJson() = JSONObject().put("type", "voice").put("on", me.on && micForKey == null).put("muted", me.muted).put("deaf", me.deaf)
 
     private fun onChannel(peer: Peer, m: JSONObject) {
         when (m.optString("type")) {

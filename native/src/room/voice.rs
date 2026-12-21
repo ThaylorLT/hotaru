@@ -152,7 +152,7 @@ pub(super) fn set_voice(app: &Arc<App>, change: impl FnOnce(&mut VoiceState)) {
         voice.set_muted(state.muted || state.deaf);
     }
     if let Some(mic_cid) = phone_mic {
-        let msg = json!({ "type": "micControl", "muted": state.muted || state.deaf }).to_string();
+        let msg = json!({ "type": "micControl", "muted": !state.on || state.muted || state.deaf }).to_string();
         for peer in app.all_peers() {
             if *peer.cid.lock().unwrap() == mic_cid {
                 if let Some(dc) = peer.dc.lock().unwrap().as_ref() {

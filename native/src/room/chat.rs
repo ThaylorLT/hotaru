@@ -257,7 +257,7 @@ pub(super) fn setup_chat_channel(app: &Arc<App>, peer: &Arc<Peer>, dc: WebRTCDat
                 broadcast(&app, &json!({ "type": "micBound", "micCid": mic_cid }).to_string());
                 let muted = {
                     let vs = app.voice_state.lock().unwrap();
-                    vs.muted || vs.deaf
+                    !vs.on || vs.muted || vs.deaf
                 };
                 dc.send_string(Some(&json!({ "type": "micControl", "muted": muted }).to_string()));
                 app.ui.event(Event::PhoneMicCode { code: String::new() });

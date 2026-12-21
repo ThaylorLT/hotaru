@@ -493,9 +493,11 @@
         <button id="camBtn" title="Turn on camera"><svg class="ic"><use href="#i-camera"/></svg></button>
         <button id="shareBtn" title="Share screen"><svg class="ic"><use href="#i-screen"/></svg></button>
         <button id="stopBtn" class="on" title="Stop sharing" style="display:none"><svg class="ic"><use href="#i-screen"/></svg></button>
+        <button id="phoneMicBtn" title="Use phone as microphone"><svg class="ic"><use href="#i-mic"/></svg></button>
       </div>
       <button id="voiceBtn">Join voice</button>
       <button id="leaveVoiceBtn" class="danger" style="display:none">Leave voice</button>
+      <div id="phoneMicBar" hidden style="margin-top:6px;font-size:12px;color:var(--dim);display:flex;align-items:center;gap:6px;flex-wrap:wrap"></div>
     </div>
   </aside>
   <main id="center">
@@ -1080,25 +1082,29 @@ function renderMembers() {
   roomChanged();
   if (!$('home').hidden) renderHomeBar();
   const box = $('members');
-  const self = memberRow(`${myName} (you)`, 'self connected' + (me.speaking ? ' speaking' : ''), { sharing: !!localStream, camera: !!cameraStream, voice: me.voice, who: myName, me: true });
+  const myPhoneSpeaking = !!(phoneMicCid && [...peers.values()].some((q) => q.cid === phoneMicCid && q.speaking));
+  const self = memberRow(`${myName} (you)`, 'self connected' + (me.speaking || myPhoneSpeaking ? ' speaking' : ''), { sharing: !!localStream, camera: !!cameraStream, voice: me.voice, who: myName, me: true });
   self.title = 'Your picture';
   self.onclick = (e) => { e.stopPropagation(); openVolume(null, self); };
   box.replaceChildren(self);
-  let ok = 0, relayed = 0;
+  let ok = 0, relayed = 0, visible = 0;
   for (const p of peers.values()) {
+    if (p.cid && micOwners.has(p.cid)) continue;
+    visible++;
     const st = p.pc.connectionState;
     if (st === 'connected') ok++;
     if (p.relay) relayed++;
     const cls = st === 'connected' ? 'connected' : st === 'failed' ? 'failed' : 'connecting';
     const text = [p.relay && 'relay', st === 'failed' && 'failed'].filter(Boolean).join(' · ');
-    const talking = p.speaking && p.voiceState?.on && !p.voiceState.muted;
+    const phoneSpeaking = !!(p.cid && [...peers.values()].some((q) => q.cid && micOwners.get(q.cid) === p.cid && q.speaking));
+    const talking = (p.speaking || phoneSpeaking) && p.voiceState?.on && !p.voiceState.muted;
     const row = memberRow(p.name, cls + ' peer' + (talking ? ' speaking' : ''), { sharing: p.streams.size > 0 || !!p.voiceState?.sharing, camera: p.cameras.size > 0 || !!p.voiceState?.camera, text, voice: p.voiceState, gain: voiceVolumes[p.name] || 0,
       voiceOff: mutedVoices.has(p.name), hidden: hiddenScreens.has(p.name) });
     row.title = 'Mute, hide or set their volume';
     row.onclick = (e) => { e.stopPropagation(); openVolume(p, row); };
     box.append(row);
   }
-  $('stConn').textContent = `${peers.size + 1} in room · ${ok}/${peers.size} connected` + (relayed ? ` · ${relayed} via relay` : '');
+  $('stConn').textContent = `${visible + 1} in room · ${ok}/${visible} connected` + (relayed ? ` · ${relayed} via relay` : '');
   $('stShare').replaceChildren(...(localStream ? [icon('screen'), 'Sharing your screen'] : []));
 }
 
@@ -2013,6 +2019,7 @@ function setupChannel(peer, dc) {
     dcSend(peer, { type: 'voice', ...me.voice });
     if (myAvatar) dcSend(peer, { type: 'avatar', data: myAvatar });
     if (friends.me) dcSend(peer, { type: 'id', code: friends.me.code });
+    if (phoneMicCid) dcSend(peer, { type: 'micBound', micCid: phoneMicCid });
   };
   if (dc.readyState === 'open') syncHistory(); else dc.onopen = syncHistory;
   // no server is left to say an old connection's person left: its chat channel closing does
@@ -2027,6 +2034,9 @@ function setupChannel(peer, dc) {
     else if (m.type === 'typing') onTyping(peer);
     else if (m.type === 'avatar') onAvatar(peer, m.data);
     else if (m.type === 'id') { const code = normalizeCode(m.code); if (code && peer.name) { friends.peerCodes.set(peer.name, code); if (volPeer === peer) showVolume(); } }
+    else if (m.type === 'micRequest') onMicRequest(peer, m.code);
+    else if (m.type === 'micBound') onMicBound(peer, m.micCid);
+    else if (m.type === 'micUnbound') onMicUnbound(peer);
     else if (m.type === 'file-get') serveFile(peer, m.id, m.tid);
     else if (m.type === 'file-cancel') { const job = sending.get(m.tid); if (job) job.stop = true; }
     else if (m.type === 'file-error') failDownload(m.tid, String(m.reason || "they couldn't send it").slice(0, 200));
@@ -2036,6 +2046,17 @@ function setupChannel(peer, dc) {
 function closePeer(key) {
   const p = peers.get(key);
   if (!p) return;
+  if (p.cid) {
+    const wasOurs = phoneMicCid === p.cid;
+    if (wasOurs) {
+      phoneMicCid = null;
+      phoneMicName = '';
+      for (const q of peers.values()) if (q !== p) dcSend(q, { type: 'micUnbound' });
+      renderPhoneMic();
+    }
+    micOwners.delete(p.cid);
+    for (const [mcid, owner] of [...micOwners.entries()]) if (owner === p.cid) micOwners.delete(mcid);
+  }
   detachVoice(p);
   p.streams.forEach(removeTile);
   p.cameras.forEach(removeTile);
@@ -2395,13 +2416,105 @@ try {
   }
 } catch {}
 
+// Phone-as-microphone pairing (PROTOCOL.md: Phone microphone)
+let phoneMicCode = '', phoneMicCid = null, phoneMicName = '';
+const micOwners = new Map(); // micCid -> ownerCid
+
+function micVoiceName(peer) {
+  if (peer.cid && micOwners.has(peer.cid)) {
+    const ownerCid = micOwners.get(peer.cid);
+    for (const q of peers.values()) if (q.cid === ownerCid) return q.name;
+  }
+  return peer.name;
+}
+
+function renderPhoneMic() {
+  const bar = $('phoneMicBar');
+  if (!bar) return;
+  $('phoneMicBtn')?.classList.toggle('on', !!(phoneMicCode || phoneMicCid));
+  if (phoneMicCid) {
+    bar.hidden = false;
+    bar.innerHTML = `<span style="color:var(--accent)">Phone mic: ${esc(phoneMicName || 'connected')}</span> <button id="pmDisc" class="danger" style="padding:2px 6px;font-size:11px">Disconnect</button>`;
+    $('pmDisc').onclick = disablePhoneMic;
+  } else if (phoneMicCode) {
+    bar.hidden = false;
+    bar.innerHTML = `<span>Code: <b style="color:var(--accent);letter-spacing:2px">${phoneMicCode}</b></span> <button id="pmNew" style="padding:2px 6px;font-size:11px">New</button> <button id="pmCancel" style="padding:2px 6px;font-size:11px">Cancel</button>`;
+    $('pmNew').onclick = enablePhoneMic;
+    $('pmCancel').onclick = disablePhoneMic;
+  } else {
+    bar.hidden = true;
+    bar.textContent = '';
+  }
+}
+
+function enablePhoneMic() {
+  const buf = new Uint8Array(3);
+  crypto.getRandomValues(buf);
+  phoneMicCode = [...buf].map((b) => b.toString(16).padStart(2, '0')).join('').toUpperCase();
+  renderPhoneMic();
+}
+
+function disablePhoneMic() {
+  phoneMicCode = '';
+  if (phoneMicCid) {
+    micOwners.delete(phoneMicCid);
+    phoneMicCid = null;
+    phoneMicName = '';
+    for (const p of peers.values()) dcSend(p, { type: 'micUnbound' });
+    renderMembers();
+  }
+  renderPhoneMic();
+}
+
+function onMicRequest(peer, code) {
+  const clean = String(code || '').trim().toUpperCase();
+  if (!phoneMicCode || clean !== phoneMicCode || !peer.cid) {
+    dcSend(peer, { type: 'micReject' });
+    return;
+  }
+  phoneMicCode = '';
+  phoneMicCid = peer.cid;
+  phoneMicName = peer.name;
+  micOwners.set(peer.cid, cid);
+  for (const p of peers.values()) dcSend(p, { type: 'micBound', micCid: peer.cid });
+  dcSend(peer, { type: 'micControl', muted: !me.voice.on || me.voice.muted || me.voice.deaf });
+  renderPhoneMic();
+  renderMembers();
+}
+
+function onMicBound(peer, micCid) {
+  if (!micCid) return;
+  micOwners.set(micCid, peer.cid || peer.key);
+  for (const p of peers.values()) if (p.cid === micCid) applyVoiceVolume(p);
+  renderMembers();
+}
+
+function onMicUnbound(peer) {
+  if (peer.cid && phoneMicCid === peer.cid) {
+    phoneMicCid = null;
+    phoneMicName = '';
+    for (const p of peers.values()) dcSend(p, { type: 'micUnbound' });
+    renderPhoneMic();
+  }
+  if (peer.cid) micOwners.delete(peer.cid);
+  for (const [mcid, owner] of [...micOwners.entries()]) {
+    if (owner === peer.cid || owner === peer.key) micOwners.delete(mcid);
+  }
+  renderMembers();
+}
+
+$('phoneMicBtn')?.addEventListener('click', () => {
+  if (phoneMicCode || phoneMicCid) disablePhoneMic(); else enablePhoneMic();
+});
+
 // their voice through the gain node while Web Audio runs; until the browser allows that, the
 // element plays it (up to 100%)
 function applyVoiceVolume(peer) {
   const v = peer.voiceIn;
   if (!v) return;
-  // heard once we're in voice, unless muted for us
-  const g = me.voice.deaf || !me.voice.on || mutedVoices.has(peer.name) ? 0 : dbGain(voiceVolumes[peer.name] || 0);
+  // heard once we're in voice, unless muted for us (bound phone mics inherit their owner's volume/mute)
+  const who = micVoiceName(peer);
+  const g = me.voice.deaf || !me.voice.on || mutedVoices.has(who) ? 0 : dbGain(voiceVolumes[who] || 0);
   if (audioCtx.state === 'running') {
     v.el.muted = true;
     v.gain.gain.value = g;
@@ -2455,7 +2568,7 @@ function setVoiceVolume(name, n) {
   n = clampDb(n);
   if (n) voiceVolumes[name] = n; else delete voiceVolumes[name];
   localStorage.setItem('hotaru-voice-db', JSON.stringify(voiceVolumes));
-  for (const p of peers.values()) if (p.name === name) applyVoiceVolume(p);
+  for (const p of peers.values()) if (micVoiceName(p) === name) applyVoiceVolume(p);
   showVolume();
   renderMembers();
 }
@@ -2513,7 +2626,12 @@ function onVoiceState(peer, m) {
 
 // with whether we share a screen or a camera: people outside the call see it in the list
 function announceVoice() {
-  for (const p of peers.values()) dcSend(p, { type: 'voice', ...me.voice, sharing: !!localStream, camera: !!cameraStream });
+  for (const p of peers.values()) {
+    dcSend(p, { type: 'voice', ...me.voice, sharing: !!localStream, camera: !!cameraStream });
+    if (phoneMicCid && p.cid === phoneMicCid) {
+      dcSend(p, { type: 'micControl', muted: !me.voice.on || me.voice.muted || me.voice.deaf });
+    }
+  }
 }
 
 // the mic sends sound only while we're neither muted nor deafened

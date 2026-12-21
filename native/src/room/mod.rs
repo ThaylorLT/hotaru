@@ -505,6 +505,27 @@ pub async fn run(opts: Options, ui: Arc<dyn Frontend>, mut commands: mpsc::Unbou
                         if let Some(volume) = peer.voice_in.lock().unwrap().as_ref() {
                             volume.set_property("volume", gain);
                         }
+                        let owner_cid = peer.cid.lock().unwrap().clone();
+                        if !owner_cid.is_empty() {
+                            let bound_cids: Vec<String> = worker
+                                .mic_owners
+                                .lock()
+                                .unwrap()
+                                .iter()
+                                .filter(|(_, owner)| *owner == &owner_cid)
+                                .map(|(mcid, _)| mcid.clone())
+                                .collect();
+                            for mcid in bound_cids {
+                                for p in worker.all_peers() {
+                                    if *p.cid.lock().unwrap() == mcid {
+                                        *p.voice_gain.lock().unwrap() = gain;
+                                        if let Some(volume) = p.voice_in.lock().unwrap().as_ref() {
+                                            volume.set_property("volume", gain);
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 Command::LeaveVoice => leave_voice(&worker),
@@ -740,6 +761,23 @@ fn drop_orphan(app: &Arc<App>, peer: &Arc<Peer>, change: PeerChange) {
 /// Close a current connection (they left, or a newer connection of theirs replaced it).
 fn close_peer(app: &Arc<App>, peer: &Arc<Peer>, change: PeerChange) {
     let name = peer.name();
+    let peer_cid = peer.cid.lock().unwrap().clone();
+    if !peer_cid.is_empty() {
+        let was_ours = {
+            let mut ours = app.phone_mic_cid.lock().unwrap();
+            if ours.as_deref() == Some(peer_cid.as_str()) {
+                *ours = None;
+                true
+            } else {
+                false
+            }
+        };
+        app.mic_owners.lock().unwrap().retain(|mcid, owner| mcid != &peer_cid && owner != &peer_cid);
+        if was_ours {
+            broadcast(app, &json!({ "type": "micUnbound" }).to_string());
+            app.ui.event(Event::PhoneMicBound { name: String::new() });
+        }
+    }
     if name != "…" {
         app.ui.event(Event::Peer { id: peer.key.clone(), name, change });
     }

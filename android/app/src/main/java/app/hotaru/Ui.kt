@@ -312,11 +312,19 @@ fun RoomScreen(room: Room, actions: RoomActions) {
                 ) { Text("Disconnect") }
             }
         } else {
+            val remoteMembers = s.members.filter { !it.me }
             Row(Modifier.fillMaxWidth().background(C.panel).padding(6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 val v = s.voice
                 ControlButton(if (v.muted || v.deaf) R.drawable.ic_mic_off else R.drawable.ic_mic, on = v.muted || v.deaf) { room.setMuted(!(v.muted || v.deaf)) }
                 ControlButton(if (v.deaf) R.drawable.ic_headphones_off else R.drawable.ic_headphones, on = v.deaf) { room.setDeaf(!v.deaf) }
                 ControlButton(R.drawable.ic_screen, on = s.sharing, onColor = C.accent) { if (s.sharing) actions.stopShare() else actions.share() }
+                if (remoteMembers.isNotEmpty()) {
+                    ControlButton(R.drawable.ic_phone, on = false, onColor = C.accent) {
+                        room.clearMicError()
+                        micCode = ""
+                        micTarget = remoteMembers.first()
+                    }
+                }
                 if (v.on) {
                     OutlinedButton(shape = Square, onClick = actions.leaveVoice, modifier = Modifier.weight(1f).height(44.dp), colors = ButtonDefaults.outlinedButtonColors(contentColor = C.danger)) { Text("Leave voice") }
                 } else {
@@ -328,12 +336,30 @@ fun RoomScreen(room: Room, actions: RoomActions) {
 
     // security code pop-up to pair as another member's microphone
     micTarget?.let { target ->
+        val remotes = s.members.filter { !it.me }
         Dialog(onDismissRequest = { micTarget = null; room.clearMicError() }) {
             Column(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(C.panel).border(1.dp, C.line, RoundedCornerShape(8.dp)).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text("Use phone as ${target.name}'s microphone", color = C.text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                if (remotes.size > 1) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(remotes, key = { it.key }) { m ->
+                            val selected = m.key == target.key
+                            Text(
+                                m.name,
+                                color = if (selected) C.onAccent else C.text,
+                                fontSize = 12.sp,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (selected) C.accent else C.panel2)
+                                    .clickable { micTarget = m; room.clearMicError() }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                }
                 Text("Enter the 6-character security code shown on ${target.name}'s device.", color = C.dim, fontSize = 12.sp)
                 val submit = { actions.useAsMic(target.key, micCode) }
                 Field(

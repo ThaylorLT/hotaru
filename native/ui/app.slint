@@ -551,6 +551,42 @@ export component MainWindow inherits Window {
                                         if root.in-voice { root.leave-voice(); } else { root.join-voice(); }
                                     }
                                 }
+                                if root.phone-mic-bound != "": HorizontalLayout {
+                                    spacing: 6px;
+                                    Text {
+                                        text: "Phone mic: " + root.phone-mic-bound;
+                                        color: Theme.accent;
+                                        font-size: 12px;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        horizontal-stretch: 1;
+                                    }
+                                    Btn {
+                                        text: "Disconnect";
+                                        danger: true;
+                                        clicked => { root.disable-phone-mic(); }
+                                    }
+                                }
+                                if root.phone-mic-bound == "" && root.phone-mic-code != "": HorizontalLayout {
+                                    spacing: 6px;
+                                    Text {
+                                        text: "Code: " + root.phone-mic-code;
+                                        color: Theme.accent;
+                                        font-size: 13px;
+                                        font-weight: 700;
+                                        letter-spacing: 1px;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                    }
+                                    Btn {
+                                        text: "Cancel";
+                                        clicked => { root.disable-phone-mic(); }
+                                    }
+                                }
+                                if root.phone-mic-bound == "" && root.phone-mic-code == "": Btn {
+                                    text: "Use phone as mic";
+                                    clicked => { root.enable-phone-mic(); }
+                                }
                             }
                             // what the hovered icon does, just above the row
                             property <string> tip:

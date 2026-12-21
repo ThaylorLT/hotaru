@@ -236,8 +236,26 @@ pub(super) fn create_peer(app: &Arc<App>, id: &str, initiator: bool) -> Result<A
             match msg.view() {
                 // their voice's level: speaking or not
                 gst::MessageView::Element(e) if msg.src().is_some_and(|s| s.name().starts_with("voicemeter")) => {
-                    if let (Some(change), Some((_, peer))) = (e.structure().and_then(|s| meter.update(s)), get()) {
-                        ui.event(Event::Speaking { id: peer.key.clone(), speaking: change });
+                    if let (Some(change), Some((app, peer))) = (e.structure().and_then(|s| meter.update(s)), get()) {
+                        let speaking_id = {
+                            let peer_cid = peer.cid.lock().unwrap().clone();
+                            let owner_cid = if !peer_cid.is_empty() {
+                                app.mic_owners.lock().unwrap().get(&peer_cid).cloned()
+                            } else {
+                                None
+                            };
+                            match owner_cid {
+                                Some(ocid) if ocid == app.cid => crate::events::ME.to_string(),
+                                Some(ocid) => app
+                                    .all_peers()
+                                    .into_iter()
+                                    .find(|p| *p.cid.lock().unwrap() == ocid)
+                                    .map(|p| p.key.clone())
+                                    .unwrap_or_else(|| peer.key.clone()),
+                                None => peer.key.clone(),
+                            }
+                        };
+                        ui.event(Event::Speaking { id: speaking_id, speaking: change });
                     }
                 }
                 // the chat transport errors out whenever someone leaves abruptly: that's
