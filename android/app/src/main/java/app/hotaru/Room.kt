@@ -715,6 +715,8 @@ class Room(
                     peer.voiceSender?.let { try { peer.pc.removeTrack(it) } catch (e: Exception) {} }
                     peer.voiceSender = null
                     joinVoiceNow()
+                    applyVolumes()
+                    announceVoice()
                     onPhoneMicBound?.invoke()
                     system("Acting as ${peer.name}'s microphone.")
                 }
@@ -886,6 +888,9 @@ class Room(
     fun setMuted(muted: Boolean) = scope.launch {
         me = me.copy(muted = muted, deaf = if (!muted) false else me.deaf)
         micTrack?.setEnabled(!(me.muted || me.deaf))
+        micForKey?.let { key ->
+            peers[key]?.let { dcSend(it, JSONObject().put("type", "micControl").put("muted", me.muted)) }
+        }
         announceVoice()
     }
 

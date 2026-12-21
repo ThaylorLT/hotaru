@@ -831,6 +831,13 @@ function leaveSelf() {
   session++; // (its server connection's events: no longer ours)
   try { ws?.close(); } catch {}
   for (const key of [...peers.keys()]) closePeer(key);
+  phoneMicCode = '';
+  phoneMicCid = null;
+  phoneMicName = '';
+  phoneMicAttempts = 0;
+  phoneMicLastMuted = null;
+  micOwners.clear();
+  renderPhoneMic();
   $('app').classList.remove('in-room');
   $('app').classList.add('no-room');
   document.title = 'hotaru';
@@ -2037,6 +2044,7 @@ function setupChannel(peer, dc) {
     else if (m.type === 'micRequest') onMicRequest(peer, m.code);
     else if (m.type === 'micBound') onMicBound(peer, m.micCid);
     else if (m.type === 'micUnbound') onMicUnbound(peer);
+    else if (m.type === 'micControl') onMicControl(peer, !!m.muted);
     else if (m.type === 'file-get') serveFile(peer, m.id, m.tid);
     else if (m.type === 'file-cancel') { const job = sending.get(m.tid); if (job) job.stop = true; }
     else if (m.type === 'file-error') failDownload(m.tid, String(m.reason || "they couldn't send it").slice(0, 200));
@@ -2417,7 +2425,7 @@ try {
 } catch {}
 
 // Phone-as-microphone pairing (PROTOCOL.md: Phone microphone)
-let phoneMicCode = '', phoneMicCid = null, phoneMicName = '';
+let phoneMicCode = '', phoneMicCid = null, phoneMicName = '', phoneMicAttempts = 0, phoneMicLastMuted = null;
 const micOwners = new Map(); // micCid -> ownerCid
 
 function micVoiceName(peer) {
@@ -2426,6 +2434,16 @@ function micVoiceName(peer) {
     for (const q of peers.values()) if (q.cid === ownerCid) return q.name;
   }
   return peer.name;
+}
+
+function syncPhoneMicControl(force = false) {
+  if (!phoneMicCid) return;
+  const muted = !me.voice.on || me.voice.muted || me.voice.deaf || !gate.open;
+  if (!force && muted === phoneMicLastMuted) return;
+  phoneMicLastMuted = muted;
+  for (const p of peers.values()) {
+    if (p.cid === phoneMicCid) dcSend(p, { type: 'micControl', muted });
+  }
 }
 
 function renderPhoneMic() {
@@ -2451,11 +2469,14 @@ function enablePhoneMic() {
   const buf = new Uint8Array(3);
   crypto.getRandomValues(buf);
   phoneMicCode = [...buf].map((b) => b.toString(16).padStart(2, '0')).join('').toUpperCase();
+  phoneMicAttempts = 0;
   renderPhoneMic();
 }
 
 function disablePhoneMic() {
   phoneMicCode = '';
+  phoneMicAttempts = 0;
+  phoneMicLastMuted = null;
   if (phoneMicCid) {
     micOwners.delete(phoneMicCid);
     phoneMicCid = null;
@@ -2470,15 +2491,32 @@ function onMicRequest(peer, code) {
   const clean = String(code || '').trim().toUpperCase();
   if (!phoneMicCode || clean !== phoneMicCode || !peer.cid) {
     dcSend(peer, { type: 'micReject' });
+    if (phoneMicCode && ++phoneMicAttempts >= 5) {
+      phoneMicCode = '';
+      phoneMicAttempts = 0;
+      renderPhoneMic();
+    }
     return;
   }
   phoneMicCode = '';
+  phoneMicAttempts = 0;
   phoneMicCid = peer.cid;
   phoneMicName = peer.name;
   micOwners.set(peer.cid, cid);
   for (const p of peers.values()) dcSend(p, { type: 'micBound', micCid: peer.cid });
-  dcSend(peer, { type: 'micControl', muted: !me.voice.on || me.voice.muted || me.voice.deaf });
+  syncPhoneMicControl(true);
   renderPhoneMic();
+  renderMembers();
+}
+
+function onMicControl(peer, muted) {
+  if (!phoneMicCid || peer.cid !== phoneMicCid) return;
+  if (me.voice.muted === muted) return;
+  me.voice.muted = muted;
+  if (!muted) me.voice.deaf = false;
+  phoneMicLastMuted = muted;
+  applyVoice();
+  announceVoice();
   renderMembers();
 }
 
@@ -2590,7 +2628,7 @@ $('vpMute').onchange = () => {
   const name = volPeer.name;
   if ($('vpMute').checked) mutedVoices.add(name); else mutedVoices.delete(name);
   localStorage.setItem('hotaru-voice-muted', JSON.stringify([...mutedVoices]));
-  for (const p of peers.values()) if (p.name === name) applyVoiceVolume(p);
+  for (const p of peers.values()) if (micVoiceName(p) === name) applyVoiceVolume(p);
   renderMembers();
 };
 $('vpHide').onchange = () => {
@@ -2637,6 +2675,7 @@ function announceVoice() {
 // the mic sends sound only while we're neither muted nor deafened
 function applyVoice() {
   voiceStream?.getAudioTracks().forEach((t) => { t.enabled = !(me.voice.muted || me.voice.deaf) && gate.open; });
+  syncPhoneMicControl();
   for (const p of peers.values()) applyVoiceVolume(p);
   const { on } = me.voice;
   const elsewhere = !on && otherCall(); // in a call in another room: its mute and deafen

@@ -164,7 +164,7 @@ pub(super) fn on_signal(app: &Arc<App>, from: &str, data: Value) {
         if let Some(old) = &stale {
             close_peer(app, old, PeerChange::Replaced);
         }
-        *peer.cid.lock().unwrap() = cid;
+        *peer.cid.lock().unwrap() = cid.clone();
         if let Some(old) = &replaces {
             drop_orphan(app, old, PeerChange::Replaced);
         } else if let Some((old_key, old_name)) = &was_gone {
@@ -176,6 +176,16 @@ pub(super) fn on_signal(app: &Arc<App>, from: &str, data: Value) {
             (false, false) => PeerChange::Here,
         };
         app.ui.event(Event::Peer { id: peer.key.clone(), name, change });
+        if let Some(owner_cid) = app.mic_owners.lock().unwrap().get(&cid).cloned() {
+            app.ui.event(Event::PeerMicHidden { id: peer.key.clone(), hidden: true });
+            if let Some(owner) = app.all_peers().into_iter().find(|p| *p.cid.lock().unwrap() == owner_cid) {
+                let gain = *owner.voice_gain.lock().unwrap();
+                *peer.voice_gain.lock().unwrap() = gain;
+                if let Some(vol) = peer.voice_in.lock().unwrap().as_ref() {
+                    vol.set_property("volume", gain);
+                }
+            }
+        }
     } else if data.get("cameraOff").is_some() {
         app.ui.event(Event::RemoteCameraOff { id: format!("{}/camera", peer.key), name: peer.name() });
     } else if data.get("stopped").is_some() {

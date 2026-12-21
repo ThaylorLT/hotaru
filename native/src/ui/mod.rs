@@ -807,6 +807,7 @@ impl View {
         self.my_name = name.to_string();
         self.link = link.to_string();
         self.peers.clear();
+        self.mic_hidden.clear();
         self.chat.clear();
         self.lines.set_vec(Vec::new());
         self.take_reply();
@@ -821,6 +822,8 @@ impl View {
             ui.set_focused_id("".into());
             ui.set_sharing(false);
             ui.set_share_busy(false);
+            ui.set_phone_mic_code("".into());
+            ui.set_phone_mic_bound("".into());
             ui.set_notice("Connecting…".into());
             ui.set_in_room(true);
         }
@@ -1379,6 +1382,9 @@ impl View {
                 self.source_question = None;
                 self.voice = VoiceState::default();
                 self.speaking = false;
+                self.mic_hidden.clear();
+                ui.set_phone_mic_code("".into());
+                ui.set_phone_mic_bound("".into());
                 self.typing.clear();
                 self.show_typing();
                 if let Some(link) = self.pending_join.take() {

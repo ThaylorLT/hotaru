@@ -265,6 +265,12 @@ pub(super) fn setup_chat_channel(app: &Arc<App>, peer: &Arc<Peer>, dc: WebRTCDat
                 app.ui.event(Event::PeerMicHidden { id: peer.key.clone(), hidden: true });
             } else {
                 dc.send_string(Some(&json!({ "type": "micReject" }).to_string()));
+                let has_code = app.phone_mic_code.lock().unwrap().is_some();
+                if has_code && app.phone_mic_attempts.fetch_add(1, Ordering::SeqCst) + 1 >= 5 {
+                    *app.phone_mic_code.lock().unwrap() = None;
+                    app.phone_mic_attempts.store(0, Ordering::SeqCst);
+                    app.ui.event(Event::PhoneMicCode { code: String::new() });
+                }
             }
             return;
         }
@@ -274,16 +280,36 @@ pub(super) fn setup_chat_channel(app: &Arc<App>, peer: &Arc<Peer>, dc: WebRTCDat
                 let raw_cid = peer.cid.lock().unwrap().clone();
                 let owner_cid = if raw_cid.is_empty() { peer.key.clone() } else { raw_cid };
                 app.mic_owners.lock().unwrap().insert(mic_cid.to_string(), owner_cid);
-                let target_key = app
+                let owner_gain = *peer.voice_gain.lock().unwrap();
+                let target = app
                     .peers
                     .lock()
                     .unwrap()
                     .values()
                     .find(|p| p.cid.lock().unwrap().as_str() == mic_cid)
-                    .map(|p| p.key.clone());
-                if let Some(id) = target_key {
-                    app.ui.event(Event::PeerMicHidden { id, hidden: true });
+                    .cloned();
+                if let Some(target) = target {
+                    *target.voice_gain.lock().unwrap() = owner_gain;
+                    if let Some(vol) = target.voice_in.lock().unwrap().as_ref() {
+                        vol.set_property("volume", owner_gain);
+                    }
+                    app.ui.event(Event::PeerMicHidden { id: target.key.clone(), hidden: true });
                 }
+            }
+            return;
+        }
+        if frame["type"] == "micControl" {
+            let Some(peer) = weak_voice_peer.upgrade() else { return };
+            let peer_cid = peer.cid.lock().unwrap().clone();
+            let is_ours = !peer_cid.is_empty() && app.phone_mic_cid.lock().unwrap().as_deref() == Some(peer_cid.as_str());
+            if is_ours {
+                let muted = frame["muted"].as_bool().unwrap_or(false);
+                set_voice(&app, |v| {
+                    v.muted = muted;
+                    if !muted {
+                        v.deaf = false;
+                    }
+                });
             }
             return;
         }
